@@ -29,6 +29,8 @@
 'use strict';
 
 const arenaVerify = require('./arena_verify');
+// Load-time safe (dhive library + arena.js): only indexedThrough is used here.
+const arenaTailer = require('./arena_tailer');
 const arenaStandings = require('./arena_standings');
 const arenaPools = require('./arena_pools');
 const arenaRewards = require('./arena_rewards');
@@ -205,6 +207,9 @@ function nextOccurrence(ch, nowMs) {
 		entry: { mode: 'free' },
 		scoring: SCORING_OVERRIDES[base] || ch.scoring,
 		rewards: ch.rewards || null,
+		// Carry the badge rule forward too, or every later round silently falls back
+		// to 'winner' (found in the #193 review).
+		...(ch.badge_rule ? { badge_rule: ch.badge_rule } : {}),
 		parent_id: base,
 		...presentationOf(ch),
 	};
@@ -244,7 +249,16 @@ async function resolveDueChallenges(db, opts = {}) {
 		.limit(limit)
 		.toArray();
 
-	let resolved = 0, settled = 0, recurred = 0, failed = 0, skipped = 0, budgetExhausted = 0;
+	let resolved = 0, settled = 0, recurred = 0, failed = 0, skipped = 0, budgetExhausted = 0, awaitingTailer = 0;
+	// Chain time the arena index is complete up to — read once per sweep, lazily.
+	let indexedThroughMs;
+	const tailerCaughtUpTo = async () => {
+		if (indexedThroughMs === undefined) {
+			const t = opts.indexedThrough !== undefined ? opts.indexedThrough : await arenaTailer.indexedThrough(db);
+			indexedThroughMs = t ? new Date(t).getTime() : null;
+		}
+		return indexedThroughMs;
+	};
 
 	for (const ch of candidates) {
 		// Results to announce once this challenge's settlement steps are done.
@@ -255,6 +269,19 @@ async function resolveDueChallenges(db, opts = {}) {
 			if (Date.parse(ch.window.end) > nowMs) { skipped++; continue; }
 
 			const prior = await resolutionsC.findOne({ challenge_id: ch.id });
+			// A self-reported routine challenge is scored from on-chain check-ins the
+			// TAILER indexes. Don't score it until the index is complete past
+			// window.end, or a last-day check-in still in the tailer's backlog would be
+			// missed (and then refused once the resolution exists). Not counted as a
+			// failure: it resolves on the first sweep after the tailer catches up.
+			if (!prior && arenaVerify.isSelfReportedMetric(ch.scoring && ch.scoring.metric)) {
+				const through = await tailerCaughtUpTo();
+				if (!(through >= Date.parse(ch.window.end))) {
+					awaitingTailer++; skipped++;
+					log(`arena resolve: ${ch.id} waits for the tailer (indexed through ${through ? new Date(through).toISOString() : 'unknown'})`);
+					continue;
+				}
+			}
 			let resolution;
 			if (prior) {
 				resolution = { ok: true, noop: true, settlePayload: prior.settlePayload };
@@ -282,6 +309,11 @@ async function resolveDueChallenges(db, opts = {}) {
 				} else {
 					prizes = arenaRewards.prizesForStandings(ch, standings);
 				}
+				// A SELF-REPORTED metric (routine_completion check-ins) never pays AFIT,
+				// whatever its schedule or pool says — backstop to the ingest rejection in
+				// arena.validateArenaOp. Any funded pool is then refunded in full by the normal
+				// unpaid-refund path. Badges below are still granted.
+				if (arenaVerify.isSelfReportedMetric(ch.scoring && ch.scoring.metric)) prizes = [];
 				// Award the creator-defined badge(s) to the finishers named by the
 				// challenge's badge_rule (winner / top3 / all) — the step that turns a
 				// badge-only contest's rewards.badges into an actual grant at settlement.
@@ -432,7 +464,7 @@ async function resolveDueChallenges(db, opts = {}) {
 		}
 	}
 
-	const summary = { ok: true, processed: candidates.length, resolved, settled, recurred, failed, skipped, budgetExhausted };
+	const summary = { ok: true, processed: candidates.length, resolved, settled, recurred, failed, skipped, budgetExhausted, awaitingTailer };
 	log(`arena resolve: processed=${summary.processed} resolved=${resolved} settled=${settled} recurred=${recurred} skipped=${skipped} failed=${failed}`);
 	return summary;
 }
@@ -860,11 +892,21 @@ async function autoEnrollRecurrences(db, opts = {}) {
 			// applied to user rosters; a squad series is carried unpruned but still capped.
 			const isUserRoster = (target.participants_kind || 'user') === 'user';
 			const since = new Date(nowMs - lookbackDays * DAY_MS);
+			// A self-reported routine series proves activity by a recent CHECK-IN on any
+			// series challenge, not a step post (its players may never post steps).
+			const routineSeries = arenaVerify.isSelfReportedMetric(target.scoring && target.scoring.metric);
+			const completionsC = db.collection(arenaVerify.COLLECTIONS.ROUTINE_COMPLETIONS);
 			const active = [];
 			for (const entity of candidates) {
 				if (!isUserRoster) { active.push({ entity, at: 0 }); continue; }
-				// Most recent report inside the lookback: proves activity AND gives the
-				// recency key the cap ranks on. Served by {author:1, date:1}.
+				// Most recent activity inside the lookback: proves activity AND gives the
+				// recency key the cap ranks on. Served by {author:1, date:1} for posts.
+				if (routineSeries) {
+					const recent = await completionsC.find({ challenge_id: { $in: [...seriesIds] }, entity, at: { $gte: since } })
+						.sort({ at: -1 }).limit(1).toArray();
+					if (recent.length) active.push({ entity, at: Date.parse(recent[0].at) || 0 });
+					continue;
+				}
 				const recent = await verifiedC.find({ author: entity, date: { $gte: since } })
 					.sort({ date: -1 }).limit(1).toArray();
 				if (recent.length) active.push({ entity, at: Date.parse(recent[0].date) || 0 });

@@ -41,6 +41,28 @@ Do **not** run `scripts/seed_arena_contests.js` against the live DB again: it wr
 index-only rows, and `indexArenaOp` rejects a `challenge_create` for an existing id
 (it never overwrites provenance), so a stray seed would block the real op.
 
+### Routine challenges: self-reported check-ins (Trello #184/#186/#187)
+
+Scoring metric `routine_completion` (mobility/strength routines, ~no steps) is
+scored from `routine_completions`, not `verified_posts`. A participant checks in
+by broadcasting `actifit_arena` op `{ op: 'checkin', v: 1, challenge_id }`; the
+tailer records ONE completion per UTC day, using the SIGNER as the participant
+and the BLOCK time as the check-in time (never a client value). The app reads
+`GET /arena/challenges/:id/checkins/:user` for feedback. The source is
+**self-reported**, so it never pays AFIT: ingest rejects `rewards.afit > 0` on
+it and settlement zeroes AFIT for it (badge-only, until a verified
+completion source exists). Do not weaken this. On a routine challenge
+`scoring.threshold` is the minimum number of completed days to earn the badge
+(e.g. 10 of 14); `badge_rule: 'all'` gives it to every finisher.
+
+Settlement of a routine challenge **waits for the tailer**: it is only scored
+once `arena_tailer_state.cursor.block_time` is past `window.end`, so a last-day
+check-in still in the tailer's backlog is never missed. If the tailer is down,
+routine challenges stay unsettled (resolve summary `awaitingTailer` > 0, logged
+"waits for the tailer") and settle on the first sweep after it catches up — not
+a failure, and nothing to repair by hand. A check-in indexed after a challenge
+is resolved is refused (only a held op replayed late can hit this).
+
 ### Arena notifications
 
 `arena_notify.js` sends results (`arena_results`) and closing-soon reminders
@@ -60,6 +82,10 @@ twice after keys built into the Android app were harvested from the APK, so:
 build their own prompts (no generic relay), need a session, and count against
 `ai_limits` (per account per UTC day, plus a global cap). `ai_enabled: false`
 switches them off. Never log prompts or answers (health data).
+`gemini_model` must be one the key's project may use: Google limits retired models (2.5)
+to projects that used them before, and a new key gets `404 NOT_FOUND` (logged as
+`ai chat: Gemini HTTP 404 NOT_FOUND`). The thinking setting differs by model family
+(`thinkingFor`: 2.0 none, 2.5 a budget, Gemini 3 a level). Errors use 500, never 502/504: Cloudflare swaps those for its own page.
 
 ## Conventions
 
