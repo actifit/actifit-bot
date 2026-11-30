@@ -144,6 +144,37 @@ describe('arena_jobs.resolveDueChallenges', () => {
 	});
 });
 
+// PR #195 review: a recurring default carrying a metric that ingest no longer
+// accepts must NOT be broadcast and marked rolled (the indexer would drop it and
+// the series would end silently). It is skipped, logged, and left un-marked.
+describe('arena_jobs.resolveDueChallenges: invalid next occurrence is not rolled (#195)', () => {
+	test('legacy metric: settles, but no challenge_create broadcast and no recurred_to', async () => {
+		const db = seed();
+		await db.collection('challenges').updateOne({ id: 'def_weekly_step_league' }, { $set: { scoring: { metric: 'Steps', rule: 'max' } } });
+		const sent = [];
+		const logs = [];
+		const res = await jobs.resolveDueChallenges(db, {
+			now: NOW, log: (m) => logs.push(m),
+			broadcastOp: async (op) => { sent.push(op); return { id: 'trx_' + op.op }; },
+		});
+		expect(res.resolved).toBe(1);
+		expect(sent.find((o) => o.op === 'settle')).toBeTruthy();
+		expect(sent.find((o) => o.op === 'challenge_create')).toBeFalsy();
+		expect(res.recurred).toBe(0);
+		const marker = await db.collection('challenge_resolutions').findOne({ challenge_id: 'def_weekly_step_league' });
+		expect(marker.recurred_to).toBeFalsy();
+		expect(logs.join('\n')).toMatch(/NOT rolled, invalid next op: .*unknown scoring.metric/);
+	});
+
+	test('a valid metric still rolls as before', async () => {
+		const db = seed();
+		const sent = [];
+		const res = await jobs.resolveDueChallenges(db, { now: NOW, broadcastOp: async (op) => { sent.push(op); return { id: 'trx_' + op.op }; } });
+		expect(res.recurred).toBe(1);
+		expect(sent.find((o) => o.op === 'challenge_create')).toBeTruthy();
+	});
+});
+
 describe('arena_jobs.nextOccurrence / isRecurringDefault', () => {
 	test('isRecurringDefault only for def_* with a known recurrence', () => {
 		expect(jobs.isRecurringDefault({ id: 'def_daily_focus', recurrence: 'Daily' })).toBe(true);

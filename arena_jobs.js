@@ -28,6 +28,7 @@
 
 'use strict';
 
+const arena = require('./arena');
 const arenaVerify = require('./arena_verify');
 // Load-time safe (dhive library + arena.js): only indexedThrough is used here.
 const arenaTailer = require('./arena_tailer');
@@ -440,7 +441,13 @@ async function resolveDueChallenges(db, opts = {}) {
 							siblings.some((s) => s.id === next.id) ||
 							siblings.some((s) => s.window && Date.parse(s.window.start) >= Date.parse(ch.window.end))
 						);
-						if (next && !alreadyRolled) {
+						// Validate before broadcasting: the indexer would reject an invalid op
+						// (e.g. a legacy scoring.metric no longer accepted), but only AFTER it
+						// is on chain and recurred_to is set, silently ending the series.
+						const nextCheck = next && !alreadyRolled ? arena.validateArenaOp(next) : null;
+						if (nextCheck && !nextCheck.valid) {
+							log(`arena resolve: recurrence ${ch.id} NOT rolled, invalid next op: ${nextCheck.errors.join('; ')}`);
+						} else if (next && !alreadyRolled) {
 							try {
 								await broadcast(next);
 								recurred++;
