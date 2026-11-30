@@ -458,8 +458,9 @@ describe('arena_verify.verifyChallenge — routine_completion end-to-end (#186)'
     expect(res).toEqual({ ok: true, participants: 2, flagged: 0 });
     const alice = await db.collection('challenge_participants').findOne({ challenge_id: 'ch_mob', entity: 'alice' });
     expect(alice.score).toMatchObject({ verified: 4, days: 4, streak: 3, metric: 'routine_completion', source: 'routine_completions' });
+    expect(alice.score.completed_days).toEqual(['2026-08-01', '2026-08-02', '2026-08-03', '2026-08-05']);
     const bob = await db.collection('challenge_participants').findOne({ challenge_id: 'ch_mob', entity: 'bob' });
-    expect(bob.score).toMatchObject({ verified: 0, days: 0, streak: 0 });
+    expect(bob.score).toMatchObject({ verified: 0, days: 0, streak: 0, completed_days: [] });
   });
 
   test('step challenges are unchanged by the new source', async () => {
@@ -467,5 +468,15 @@ describe('arena_verify.verifyChallenge — routine_completion end-to-end (#186)'
     await verify.verifyChallenge(db, 'ch_steps');
     const alice = await db.collection('challenge_participants').findOne({ challenge_id: 'ch_steps', entity: 'alice' });
     expect(alice.score).toMatchObject({ verified: 12000, metric: 'activity_count', source: 'verified_posts' });
+    expect(alice.score.completed_days).toBeUndefined(); // step challenges carry no day list
+  });
+
+  test('completedDays keeps only positive days and caps at the most recent 62', () => {
+    const per_day = Array.from({ length: 70 }, (_, i) => ({ day: `d${String(i).padStart(2, '0')}`, value: i === 69 ? 0 : 1 }));
+    const out = verify.completedDays({ per_day });
+    expect(out).toHaveLength(62);
+    expect(out[0]).toBe('d07');
+    expect(out[61]).toBe('d68');
+    expect(verify.completedDays(null)).toEqual([]);
   });
 });
