@@ -269,6 +269,76 @@ describe('arena_api default contests (§7.5)', () => {
   });
 });
 
+// Trello #185: the official 14-Day Mobility Challenge (routine, badge-only).
+describe('arena_api routine contests (#185)', () => {
+  const jobs = require('../arena_jobs');
+  const DAY = 24 * 60 * 60 * 1000;
+  const op = (body, signer = 'actifit') => ({
+    id: arena.ARENA_JSON_ID, json: JSON.stringify(body),
+    required_posting_auths: [signer], required_auths: [],
+    trx_id: `t_${signer}_${body.id}`, block_num: 100, timestamp: AT,
+  });
+
+  test('def_mobility_14d validates and is badge-only, free, official, threshold 10 of 14', () => {
+    const [m] = api.routineContests(NOW);
+    expect(arena.validateArenaOp(m).valid).toBe(true);
+    expect(m).toMatchObject({
+      id: 'def_mobility_14d', type: 'daily_focus', origin_tier: 'official', visibility: 'public',
+      entry: { mode: 'free' }, recurrence: 'Seasonal', badge_rule: 'all',
+      scoring: { metric: 'routine_completion', rule: 'threshold', threshold: 10 },
+      rewards: { afit: 0, badges: ['mobility_14d'] },
+    });
+    for (const k of ['tagline', 'how_it_works', 'prize_summary']) expect(m[k]).not.toMatch(/AFIT|merit/i);
+  });
+
+  test('window starts on the next UTC midnight and runs exactly 14 days', () => {
+    const [m] = api.routineContests(Date.parse('2026-12-01T13:45:00Z'));
+    expect(m.window).toEqual({ start: '2026-12-02T00:00:00.000Z', end: '2026-12-16T00:00:00.000Z', tz: 'UTC' });
+    const [atMidnight] = api.routineContests(Date.parse('2026-12-01T00:00:00Z'));
+    expect(atMidnight.window.start).toBe('2026-12-02T00:00:00.000Z');
+  });
+
+  test('officialContests = the six defaults + the routine one; defaults are unchanged', () => {
+    const ids = api.officialContests(NOW).map((c) => c.id);
+    expect(ids).toHaveLength(7);
+    expect(ids.slice(0, 6)).toEqual(api.defaultContests(NOW).map((c) => c.id));
+    expect(ids).toContain('def_mobility_14d');
+  });
+
+  test('indexes as @actifit with rewards + badge_rule stored; any other signer is refused the def_ id', async () => {
+    const db = createMockDb();
+    const [m] = api.routineContests(NOW);
+    const res = await arena.indexArenaOp(db, op(m), { officialAccount: 'actifit' });
+    expect(res.ok).toBe(true);
+    const ch = await db.collection('challenges').findOne({ id: 'def_mobility_14d' });
+    expect(ch).toMatchObject({ origin_tier: 'official', badge_rule: 'all', state: 'open' });
+    expect(ch.rewards).toEqual({ afit: 0, badges: ['mobility_14d'] });
+    expect(ch.scoring.metric).toBe('routine_completion');
+
+    const db2 = createMockDb();
+    expect((await arena.indexArenaOp(db2, op(m, 'mallory'), { officialAccount: 'actifit' })).ok).toBe(false);
+  });
+
+  test('an AFIT prize on the routine def would be rejected', () => {
+    const [m] = api.routineContests(NOW);
+    expect(arena.validateArenaOp({ ...m, rewards: { afit: 5, badges: ['mobility_14d'] } }).valid).toBe(false);
+  });
+
+  test('the recurrence roll keeps scoring, badge-only rewards, badge_rule and presentation; next window +14d', () => {
+    const [m] = api.routineContests(NOW);
+    const ch = { ...m, state: 'settled' };
+    const next = jobs.nextOccurrence(ch, Date.parse(m.window.end) + 1000);
+    expect(next).toMatchObject({
+      parent_id: 'def_mobility_14d', origin_tier: 'official', badge_rule: 'all', art: 'mobility-14d',
+      scoring: m.scoring, rewards: m.rewards, recurrence: 'Seasonal',
+    });
+    expect(Date.parse(next.window.start) - Date.parse(m.window.start)).toBe(14 * DAY);
+    expect(Date.parse(next.window.end) - Date.parse(next.window.start)).toBe(14 * DAY);
+    expect(next.window.start.endsWith('T00:00:00.000Z')).toBe(true);
+    expect(arena.validateArenaOp(next).valid).toBe(true);
+  });
+});
+
 // Trello #187: check-in status read for a routine challenge.
 describe('arena_api.checkinStatus (#187)', () => {
   const NOWMS = Date.parse('2026-08-05T15:00:00Z');

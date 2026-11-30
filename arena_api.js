@@ -343,6 +343,41 @@ function defaultContests(nowMs) {
 	];
 }
 
+/** Next UTC midnight strictly after `nowMs` (epoch millis). */
+function nextUtcMidnight(nowMs) {
+	return (Math.floor(nowMs / DAY) + 1) * DAY;
+}
+
+/**
+ * Official ROUTINE challenges (Trello #184 Phase A / #185): self-reported daily
+ * check-ins (`routine_completion`), so they are BADGE-ONLY — never AFIT (ingest
+ * and settlement both enforce this). Kept apart from defaultContests so the six
+ * live contests are never re-broadcast when this one ships.
+ *
+ * 14-Day Mobility Challenge: windows start on a UTC midnight (the first full day
+ * after `nowMs`) so day 1 is a whole day; `recurrence: 'Seasonal'` = 14-day cadence;
+ * every member with >= 10 check-in days in the window earns the `mobility_14d`
+ * badge (badge_rule 'all'). The badge art is this challenge's `art`.
+ */
+function routineContests(nowMs) {
+	return [
+		{ op: 'challenge_create', v: 1, id: 'def_mobility_14d', type: 'daily_focus',
+			title: '14-Day Mobility Challenge', window: windowFrom(nextUtcMidnight(nowMs), 14),
+			visibility: 'public', origin_tier: 'official', entry: { mode: 'free' },
+			scoring: { metric: 'routine_completion', rule: 'threshold', threshold: 10 },
+			rewards: { afit: 0, badges: ['mobility_14d'] }, badge_rule: 'all',
+			recurrence: 'Seasonal', art: 'mobility-14d',
+			tagline: 'Five couch-based mobility moves a day for 14 days.',
+			how_it_works: 'Do the daily routine, then tap Check in. One check-in counts per UTC day. Complete any 10 of the 14 days to finish, so a few missed days are fine.',
+			prize_summary: 'Every finisher earns the 14-Day Mobility badge.' },
+	];
+}
+
+/** Every official contest body: the six defaults plus the routine challenges. */
+function officialContests(nowMs) {
+	return [...defaultContests(nowMs), ...routineContests(nowMs)];
+}
+
 /**
  * Seed the default contests by applying official `challenge_create` ops through
  * the F1 indexer — reusing its validation, I1/I6 enforcement, and idempotency
@@ -385,5 +420,7 @@ module.exports = {
 	listEvents,
 	ensureEventsIndexes,
 	defaultContests,
+	routineContests,
+	officialContests,
 	seedDefaultContests,
 };
