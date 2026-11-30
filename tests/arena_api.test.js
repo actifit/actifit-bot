@@ -339,6 +339,45 @@ describe('arena_api routine contests (#185)', () => {
   });
 });
 
+// PR #194 review: the broadcast script's arg rules (irreversible on-chain ops).
+describe('arena_api.selectBroadcastContests (#185)', () => {
+  const sel = (args) => api.selectBroadcastContests(args, NOW);
+  const ids = (r) => r.contests.map((c) => c.id);
+
+  test('--only picks just the routine contest, in both spellings', () => {
+    expect(ids(sel(['--only', 'def_mobility_14d']))).toEqual(['def_mobility_14d']);
+    expect(ids(sel(['--only=def_mobility_14d']))).toEqual(['def_mobility_14d']);
+    expect(sel(['--only', 'def_mobility_14d']).mode).toBe('only');
+  });
+
+  test('--only refuses a live default id unless --force', () => {
+    const r = sel(['--only', 'def_daily_focus']);
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/already live/);
+    expect(sel(['--only', 'def_mobility_14d,def_weekly_step_league']).ok).toBe(false);
+    expect(ids(sel(['--only', 'def_daily_focus', '--force']))).toEqual(['def_daily_focus']);
+  });
+
+  test('bad --only values are errors, never a silent fallback', () => {
+    for (const args of [['--only'], ['--only', '--dry'], ['--only', ',,'], ['--only='], ['--only', 'nope']]) {
+      expect(sel(args).ok).toBe(false);
+    }
+    expect(sel(['--only', 'def_mobility_14d', '--all']).ok).toBe(false);
+    expect(sel(['--all', '--only', 'def_mobility_14d']).ok).toBe(false);
+  });
+
+  test('--all = exactly the six defaults, and needs --confirm-live unless --dry', () => {
+    expect(sel(['--all']).ok).toBe(false);
+    expect(ids(sel(['--all', '--confirm-live']))).toEqual(api.defaultContests(NOW).map((c) => c.id));
+    expect(sel(['--all', '--dry']).contests).toHaveLength(6);
+  });
+
+  test('no flags refuses; --dry alone lists every official contest', () => {
+    expect(sel([]).ok).toBe(false);
+    expect(ids(sel(['--dry']))).toEqual(api.officialContests(NOW).map((c) => c.id));
+  });
+});
+
 // Trello #187: check-in status read for a routine challenge.
 describe('arena_api.checkinStatus (#187)', () => {
   const NOWMS = Date.parse('2026-08-05T15:00:00Z');
