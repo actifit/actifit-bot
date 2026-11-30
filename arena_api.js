@@ -343,6 +343,94 @@ function defaultContests(nowMs) {
 	];
 }
 
+/** Next UTC midnight strictly after `nowMs` (epoch millis). */
+function nextUtcMidnight(nowMs) {
+	return (Math.floor(nowMs / DAY) + 1) * DAY;
+}
+
+/**
+ * Official ROUTINE challenges (Trello #184 Phase A / #185): self-reported daily
+ * check-ins (`routine_completion`), so they are BADGE-ONLY — never AFIT (ingest
+ * and settlement both enforce this). Kept apart from defaultContests so the six
+ * live contests are never re-broadcast when this one ships.
+ *
+ * 14-Day Mobility Challenge: windows start on a UTC midnight (the first full day
+ * after `nowMs`) so day 1 is a whole day; `recurrence: 'Seasonal'` = 14-day cadence;
+ * every member with >= 10 check-in days in the window earns the `mobility_14d`
+ * badge (badge_rule 'all'). The badge art is this challenge's `art`.
+ */
+function routineContests(nowMs) {
+	return [
+		{ op: 'challenge_create', v: 1, id: 'def_mobility_14d', type: 'daily_focus',
+			title: '14-Day Mobility Challenge', window: windowFrom(nextUtcMidnight(nowMs), 14),
+			visibility: 'public', origin_tier: 'official', entry: { mode: 'free' },
+			scoring: { metric: 'routine_completion', rule: 'threshold', threshold: 10 },
+			rewards: { afit: 0, badges: ['mobility_14d'] }, badge_rule: 'all',
+			recurrence: 'Seasonal', art: 'mobility-14d',
+			tagline: 'Five couch-based mobility moves a day for 14 days.',
+			how_it_works: 'Do the daily routine, then tap Check in. One check-in counts per UTC day. Each round starts at 00:00 UTC. Complete any 10 of the 14 days to finish, so a few missed days are fine.',
+			prize_summary: 'Every finisher earns the 14-Day Mobility badge.' },
+	];
+}
+
+/** Every official contest body: the six defaults plus the routine challenges. */
+function officialContests(nowMs) {
+	return [...defaultContests(nowMs), ...routineContests(nowMs)];
+}
+
+/**
+ * Decide which official contests scripts/broadcast_arena_contests.js may send,
+ * from its CLI args. Pure (no I/O) so it is testable. Broadcasts are irreversible,
+ * so anything ambiguous is an error rather than a guess:
+ *   --only <id[,id]> | --only=<id[,id]>  routine contests only; a live default id
+ *                                         needs --force as well
+ *   --all                                  the six defaults; needs --confirm-live
+ *                                          unless --dry (they are already on chain)
+ *   --dry alone                            list every official contest
+ * Returns { ok, contests, mode } or { ok: false, error }.
+ */
+function selectBroadcastContests(args, nowMs) {
+	const a = Array.isArray(args) ? args : [];
+	const has = (f) => a.includes(f);
+	const dry = has('--dry');
+	// A typo'd flag (e.g. --drry) must never fall through to a live broadcast.
+	const KNOWN = ['--dry', '--only', '--all', '--force', '--confirm-live'];
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] === '--only') { i++; continue; }
+		if (a[i].startsWith('--only=')) continue;
+		if (!KNOWN.includes(a[i])) return { ok: false, error: `unknown argument "${a[i]}" (known: ${KNOWN.join(' ')})` };
+	}
+	if (a.filter((x) => x === '--only' || x.startsWith('--only=')).length > 1) return { ok: false, error: 'give --only once, with a comma list if you need several ids' };
+	let onlyRaw = null;
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] === '--only') {
+			const v = a[i + 1];
+			if (v === undefined || v.startsWith('--')) return { ok: false, error: '--only needs a contest id (e.g. --only def_mobility_14d)' };
+			onlyRaw = v;
+		} else if (a[i].startsWith('--only=')) {
+			onlyRaw = a[i].slice('--only='.length);
+		}
+	}
+	const defaults = defaultContests(nowMs);
+	const all = officialContests(nowMs);
+	if (onlyRaw !== null) {
+		if (has('--all')) return { ok: false, error: 'use --only or --all, not both' };
+		const ids = onlyRaw.split(',').map((x) => x.trim()).filter(Boolean);
+		if (!ids.length) return { ok: false, error: '--only needs at least one contest id' };
+		const unknown = ids.filter((id) => !all.some((c) => c.id === id));
+		if (unknown.length) return { ok: false, error: `unknown contest id(s): ${unknown.join(', ')}. Known: ${all.map((c) => c.id).join(', ')}` };
+		const live = ids.filter((id) => defaults.some((c) => c.id === id));
+		if (live.length && !has('--force')) return { ok: false, error: `${live.join(', ')} ${live.length > 1 ? 'are' : 'is'} already live on chain; add --force only if you really mean to re-send` };
+		return { ok: true, mode: 'only', contests: all.filter((c) => ids.includes(c.id)) };
+	}
+	if (has('--all')) {
+		if (!dry && !has('--confirm-live')) return { ok: false, error: '--all re-sends the six live default contests; add --confirm-live if you really mean it' };
+		return { ok: true, mode: 'all', contests: defaults };
+	}
+	if (dry) return { ok: true, mode: 'list', contests: all };
+	return { ok: false, error: 'refusing to broadcast without --only <id[,id]> (or --all --confirm-live for the original six)' };
+}
+
 /**
  * Seed the default contests by applying official `challenge_create` ops through
  * the F1 indexer — reusing its validation, I1/I6 enforcement, and idempotency
@@ -385,5 +473,8 @@ module.exports = {
 	listEvents,
 	ensureEventsIndexes,
 	defaultContests,
+	routineContests,
+	officialContests,
+	selectBroadcastContests,
 	seedDefaultContests,
 };
