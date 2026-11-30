@@ -329,6 +329,14 @@ async function ensureCompletionIndexes(db) {
 	]);
 }
 
+const MAX_COMPLETED_DAYS = 366;
+/** UTC day keys (YYYY-MM-DD, ascending) with a positive value, most recent
+ *  MAX_COMPLETED_DAYS. Pure. */
+function completedDays(score) {
+	const days = ((score && score.per_day) || []).filter((d) => d.value > 0).map((d) => d.day);
+	return days.slice(-MAX_COMPLETED_DAYS);
+}
+
 /**
  * Verify ONE participant: fetch their verified activity, compute the window
  * score, run anti-cheat. Returns the score object + anomalies (no DB write).
@@ -351,6 +359,9 @@ async function verifyParticipant(db, challenge, participant, opts = {}) {
 		raw: score.total,
 		metric: score.metric,
 		source: selfReported ? COLLECTIONS.ROUTINE_COMPLETIONS : COLLECTIONS.VERIFIED_POSTS,
+		// Routine challenges only: the UTC days with a check-in, so clients can draw
+		// each athlete's day calendar. Capped at a year of days.
+		...(selfReported ? { completed_days: completedDays(score) } : {}),
 		anomalies,
 	};
 }
@@ -396,6 +407,7 @@ async function verifyChallenge(db, challengeId, opts = {}) {
 					raw: v.raw,
 					metric: v.metric,
 					source: v.source,
+					...(v.completed_days ? { completed_days: v.completed_days } : {}),
 					as_of: asOf,
 				},
 				anomalies: v.anomalies,
@@ -408,6 +420,7 @@ async function verifyChallenge(db, challengeId, opts = {}) {
 }
 
 module.exports = {
+	completedDays,
 	SCORING_METRICS,
 	COLLECTIONS,
 	ANTICHEAT_FLAG,

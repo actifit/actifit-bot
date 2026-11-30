@@ -458,8 +458,9 @@ describe('arena_verify.verifyChallenge — routine_completion end-to-end (#186)'
     expect(res).toEqual({ ok: true, participants: 2, flagged: 0 });
     const alice = await db.collection('challenge_participants').findOne({ challenge_id: 'ch_mob', entity: 'alice' });
     expect(alice.score).toMatchObject({ verified: 4, days: 4, streak: 3, metric: 'routine_completion', source: 'routine_completions' });
+    expect(alice.score.completed_days).toEqual(['2026-08-01', '2026-08-02', '2026-08-03', '2026-08-05']);
     const bob = await db.collection('challenge_participants').findOne({ challenge_id: 'ch_mob', entity: 'bob' });
-    expect(bob.score).toMatchObject({ verified: 0, days: 0, streak: 0 });
+    expect(bob.score).toMatchObject({ verified: 0, days: 0, streak: 0, completed_days: [] });
   });
 
   test('step challenges are unchanged by the new source', async () => {
@@ -467,5 +468,20 @@ describe('arena_verify.verifyChallenge — routine_completion end-to-end (#186)'
     await verify.verifyChallenge(db, 'ch_steps');
     const alice = await db.collection('challenge_participants').findOne({ challenge_id: 'ch_steps', entity: 'alice' });
     expect(alice.score).toMatchObject({ verified: 12000, metric: 'activity_count', source: 'verified_posts' });
+    expect(alice.score.completed_days).toBeUndefined(); // step challenges carry no day list
+  });
+
+  test('completedDays keeps only positive days, ascending, and caps at the most recent 366', () => {
+    const DAY = 86400000;
+    const base = Date.parse('2026-01-01T00:00:00Z');
+    const per_day = Array.from({ length: 400 }, (_, i) => ({ day: new Date(base + i * DAY).toISOString().slice(0, 10), value: i === 399 ? 0 : 1 }));
+    const out = verify.completedDays({ per_day });
+    expect(out).toHaveLength(366);
+    expect(out[0]).toBe(per_day[33].day);
+    expect(out[365]).toBe(per_day[398].day);
+    // a 90-day routine keeps every day (review: a 62 cap silently dropped days 1-28)
+    expect(verify.completedDays({ per_day: per_day.slice(0, 90) })).toHaveLength(90);
+    expect(verify.completedDays({ per_day: [{ day: '2026-01-02', value: 1 }, { day: '2026-01-03', value: 0 }] })).toEqual(['2026-01-02']);
+    expect(verify.completedDays(null)).toEqual([]);
   });
 });
