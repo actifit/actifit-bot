@@ -131,6 +131,8 @@ async function checkinStatus(db, id, user, opts = {}) {
 		streak: score.streak,
 		checked_in_today: score.per_day.some((d) => d.day === today && d.value > 0),
 		days_remaining,
+		// UTC days (YYYY-MM-DD) with a check-in, for the client's day calendar.
+		completed_days: arenaVerify.completedDays(score),
 	};
 }
 

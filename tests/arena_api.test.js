@@ -416,7 +416,9 @@ describe('arena_api.checkinStatus (#187)', () => {
       challenge_id: 'mob', user: 'bob', participant: true, state: 'active',
       days_completed: 4, streak: 3, checked_in_today: true,
       days_remaining: 10, // Aug 5..14 inclusive (end is Aug 15 00:00, exclusive)
+      completed_days: ['2026-08-01', '2026-08-02', '2026-08-03', '2026-08-05'],
     });
+    expect((await api.checkinStatus(seedDb(), 'mob', 'stranger', { now: NOWMS })).completed_days).toEqual([]);
   });
 
   test('not checked in today; non-participant / left; window closed', async () => {
