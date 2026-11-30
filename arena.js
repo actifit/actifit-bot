@@ -241,6 +241,9 @@ function validateArenaOp(op) {
 			}
 			const scoring = op.scoring || {};
 			if (!isNonEmptyString(scoring.metric)) errors.push('challenge_create: missing scoring.metric');
+			else if (!arenaVerify.SCORING_METRICS.includes(scoring.metric)) {
+				errors.push(`challenge_create: unknown scoring.metric "${scoring.metric}" (allowed: ${arenaVerify.SCORING_METRICS.join(', ')})`);
+			}
 			// I6 — outcome decided by verified effort/goal, never chance.
 			if (!SCORING_RULES.includes(scoring.rule)) {
 				errors.push(`challenge_create: scoring.rule "${scoring.rule}" not allowed (invariant I6)`);
