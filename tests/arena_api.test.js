@@ -362,7 +362,17 @@ describe('arena_api.selectBroadcastContests (#185)', () => {
     for (const args of [['--only'], ['--only', '--dry'], ['--only', ',,'], ['--only='], ['--only', 'nope']]) {
       expect(sel(args).ok).toBe(false);
     }
+    expect(sel(['--only', '--dry']).error).toMatch(/needs a contest id/);
+    expect(sel(['--only', 'def_mobility_14d', '--only=def_mobility_14d']).error).toMatch(/--only once/);
     expect(sel(['--only', 'def_mobility_14d', '--all']).ok).toBe(false);
+  });
+
+  test('an unknown or mistyped flag is refused (never a silent live broadcast)', () => {
+    for (const args of [['--only', 'def_mobility_14d', '--drry'], ['--dryrun'], ['--all', '--confirm-live', '-f'], ['def_mobility_14d']]) {
+      const r = sel(args);
+      expect(r.ok).toBe(false);
+      expect(r.error).toMatch(/unknown argument/);
+    }
     expect(sel(['--all', '--only', 'def_mobility_14d']).ok).toBe(false);
   });
 

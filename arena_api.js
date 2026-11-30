@@ -393,6 +393,14 @@ function selectBroadcastContests(args, nowMs) {
 	const a = Array.isArray(args) ? args : [];
 	const has = (f) => a.includes(f);
 	const dry = has('--dry');
+	// A typo'd flag (e.g. --drry) must never fall through to a live broadcast.
+	const KNOWN = ['--dry', '--only', '--all', '--force', '--confirm-live'];
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] === '--only') { i++; continue; }
+		if (a[i].startsWith('--only=')) continue;
+		if (!KNOWN.includes(a[i])) return { ok: false, error: `unknown argument "${a[i]}" (known: ${KNOWN.join(' ')})` };
+	}
+	if (a.filter((x) => x === '--only' || x.startsWith('--only=')).length > 1) return { ok: false, error: 'give --only once, with a comma list if you need several ids' };
 	let onlyRaw = null;
 	for (let i = 0; i < a.length; i++) {
 		if (a[i] === '--only') {
