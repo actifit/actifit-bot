@@ -471,12 +471,17 @@ describe('arena_verify.verifyChallenge — routine_completion end-to-end (#186)'
     expect(alice.score.completed_days).toBeUndefined(); // step challenges carry no day list
   });
 
-  test('completedDays keeps only positive days and caps at the most recent 62', () => {
-    const per_day = Array.from({ length: 70 }, (_, i) => ({ day: `d${String(i).padStart(2, '0')}`, value: i === 69 ? 0 : 1 }));
+  test('completedDays keeps only positive days, ascending, and caps at the most recent 366', () => {
+    const DAY = 86400000;
+    const base = Date.parse('2026-01-01T00:00:00Z');
+    const per_day = Array.from({ length: 400 }, (_, i) => ({ day: new Date(base + i * DAY).toISOString().slice(0, 10), value: i === 399 ? 0 : 1 }));
     const out = verify.completedDays({ per_day });
-    expect(out).toHaveLength(62);
-    expect(out[0]).toBe('d07');
-    expect(out[61]).toBe('d68');
+    expect(out).toHaveLength(366);
+    expect(out[0]).toBe(per_day[33].day);
+    expect(out[365]).toBe(per_day[398].day);
+    // a 90-day routine keeps every day (review: a 62 cap silently dropped days 1-28)
+    expect(verify.completedDays({ per_day: per_day.slice(0, 90) })).toHaveLength(90);
+    expect(verify.completedDays({ per_day: [{ day: '2026-01-02', value: 1 }, { day: '2026-01-03', value: 0 }] })).toEqual(['2026-01-02']);
     expect(verify.completedDays(null)).toEqual([]);
   });
 });

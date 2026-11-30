@@ -329,7 +329,7 @@ async function ensureCompletionIndexes(db) {
 	]);
 }
 
-const MAX_COMPLETED_DAYS = 62;
+const MAX_COMPLETED_DAYS = 366;
 /** UTC day keys (YYYY-MM-DD, ascending) with a positive value, most recent
  *  MAX_COMPLETED_DAYS. Pure. */
 function completedDays(score) {
@@ -360,7 +360,7 @@ async function verifyParticipant(db, challenge, participant, opts = {}) {
 		metric: score.metric,
 		source: selfReported ? COLLECTIONS.ROUTINE_COMPLETIONS : COLLECTIONS.VERIFIED_POSTS,
 		// Routine challenges only: the UTC days with a check-in, so clients can draw
-		// each athlete's day calendar. Capped (a routine window is a few weeks).
+		// each athlete's day calendar. Capped at a year of days.
 		...(selfReported ? { completed_days: completedDays(score) } : {}),
 		anomalies,
 	};
