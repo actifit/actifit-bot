@@ -58,6 +58,21 @@ describe('arena.validateArenaOp', () => {
     expect(res.valid).toBe(false);
   });
 
+  test('accepts every known scoring metric', () => {
+    for (const metric of ['activity_count', 'steps', 'workout_minutes', 'goal_hit']) {
+      expect(arena.validateArenaOp(createBody({ scoring: { metric, rule: 'max' } })).valid).toBe(true);
+    }
+    expect(arena.validateArenaOp(createBody({ scoring: { metric: 'routine_completion', rule: 'threshold', threshold: 1 } })).valid).toBe(true);
+  });
+
+  test('rejects an unknown scoring metric, incl. a mis-cased self-reported one carrying AFIT (#194 review)', () => {
+    for (const metric of ['Routine_Completion', 'ROUTINE_COMPLETION', 'routine_completion ', 'Steps', 'calories']) {
+      const res = arena.validateArenaOp(createBody({ scoring: { metric, rule: 'threshold', threshold: 1 }, rewards: { afit: 100 } }));
+      expect(res.valid).toBe(false);
+      expect(res.errors.join(' ')).toMatch(/unknown scoring.metric/);
+    }
+  });
+
   test('challenge_update requires a known state', () => {
     expect(arena.validateArenaOp({ op: 'challenge_update', id: 'ch_1', state: 'active' }).valid).toBe(true);
     expect(arena.validateArenaOp({ op: 'challenge_update', id: 'ch_1', state: 'bogus' }).valid).toBe(false);

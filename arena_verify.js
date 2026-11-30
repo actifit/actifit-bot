@@ -58,6 +58,10 @@ const COLLECTIONS = {
 // Metrics scored from a SELF-REPORTED source rather than verified_posts. They must
 // never carry AFIT (ingest rejects it; settlement zeroes it) — see the header.
 const SELF_REPORTED_METRICS = ['routine_completion'];
+// Every scoring metric the engine understands (spec §3.1). Anything else would
+// silently fall back to step counting in metricValue and dodge the
+// self-reported guards (e.g. 'Routine_Completion'), so ingest rejects it.
+const SCORING_METRICS = ['activity_count', 'steps', 'workout_minutes', 'goal_hit', 'routine_completion'];
 
 /** True when `metric` is scored from a self-reported (non-verified) source. */
 function isSelfReportedMetric(metric) {
@@ -404,6 +408,7 @@ async function verifyChallenge(db, challengeId, opts = {}) {
 }
 
 module.exports = {
+	SCORING_METRICS,
 	COLLECTIONS,
 	ANTICHEAT_FLAG,
 	isSelfReportedMetric,
