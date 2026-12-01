@@ -73,6 +73,7 @@ function registerUserPrefsRoutes(app, getDb, opts = {}) {
 
 	app.post('/userCompanion', ...writeMw, opts.auth, async (req, res) => {
 		const user = normalizeUser(req.user._id);
+		if (!isValidUser(user)) return res.status(400).send({ error: 'invalid' });
 		const companion = req.body ? req.body.companion : undefined;
 		if (!isValidCompanion(companion)) return res.status(400).send({ error: 'invalid' });
 		try {
