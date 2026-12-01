@@ -25,6 +25,7 @@ var arenaJobs = require('./arena_jobs');
 var arenaRoutes = require('./arena_routes');
 var signupWithKeys = require('./signup_with_keys');
 var featured = require('./featured');
+const userPrefs = require('./user_prefs');
 const moment = require('moment')
 var crypto = require('crypto');
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
@@ -212,6 +213,7 @@ client.connect()
 
 	  // Challenge Engine (Trello #171): ensure the arena collection indexes.
 	  aiProxy.ensureIndexes(db).catch((e) => console.log('ai_proxy indexes: ' + e.message));
+	  userPrefs.ensureIndexes(db).catch((e) => console.log('user_prefs indexes: ' + e.message));
 
 	  try {
 	    arena.ensureArenaIndexes(db);
@@ -971,6 +973,17 @@ arenaRoutes.registerArenaRoutes(app, () => db, {
 // Actifitter of the Month (Trello #110) — public read of the editorial spotlight
 // (sanitized doc, or null when unset so the web section hides). Rate-limited.
 featured.registerFeaturedRoute(app, () => db, { log: utils.log, limiter: arenaReadRateLimit });
+
+// Spirit animal ("companion") the user picked in the apps, kept per account so every
+// device shows it and other users can see it (user_prefs.js). The save takes the account
+// from the session (checkHdrs), never from the body; the read is public and rate-limited.
+const userPrefsWriteRateLimit = rateLimit({ windowMs: 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
+userPrefs.registerUserPrefsRoutes(app, () => db, {
+	auth: checkHdrs,
+	log: utils.log,
+	readLimiter: arenaReadRateLimit,
+	writeLimiter: userPrefsWriteRateLimit,
+});
 
 app.get('/hivePrice', async function (req, res){
 	let refetch = false;
