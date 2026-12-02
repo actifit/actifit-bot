@@ -56,19 +56,23 @@ beforeEach(() => { global.fetch = jest.fn(async () => ({ json: async () => [] })
 afterAll(() => { global.fetch = realFetch; });
 
 describe('crawler controls', () => {
-	test('robots.txt disallows the background lookups, and nothing else', async () => {
+	test('robots.txt disallows the background lookups, and nothing else, for each crawler group', async () => {
 		const res = await request(app).get('/robots.txt');
 		expect(res.status).toBe(200);
 		expect(res.headers['content-type']).toMatch(/text\/plain/);
-		const lines = res.text.trim().split('\n');
-		expect(lines[0]).toBe('User-agent: *');
-		expect(lines.slice(1).sort()).toEqual([
-			'Disallow: /availableTipBalance',
-			'Disallow: /getPostFullAFITPayReward',
-			'Disallow: /getPostReward',
-			'Disallow: /getUserWalletAddress',
-			'Disallow: /pendingRewards',
-		]);
+		const groups = res.text.trim().split('\n\n').map((g) => g.split('\n'));
+		expect(groups.map((g) => g[0])).toEqual(['User-agent: Googlebot', 'User-agent: Applebot', 'User-agent: bingbot', 'User-agent: *']);
+		for (const g of groups) {
+			expect(g.slice(1).sort()).toEqual([
+				'Disallow: /availableTipBalance',
+				'Disallow: /getPostFullAFITPayReward',
+				'Disallow: /getPostReward',
+				'Disallow: /getRank/',
+				'Disallow: /getUserWalletAddress',
+				'Disallow: /pendingRewards',
+				'Disallow: /user/',
+			]);
+		}
 		expect(res.text).not.toMatch(/Disallow: \/\s*$/m); // never the whole API
 	});
 	test.each(['/getPostReward', '/getPostFullAFITPayReward'])('%s may be cached for five minutes', async (path) => {

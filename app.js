@@ -6694,9 +6694,15 @@ const getPostRewardFunc = async function(user, url, reward_activity){
  * robots.txt keeps them off these lookups (renderers don't fetch disallowed resources);
  * Cloudflare prepends its AI-crawler rules to it. Post rewards change rarely, so they may
  * also be cached for a few minutes. */
-const CRAWLER_DISALLOWED = ['/getPostReward', '/getPostFullAFITPayReward', '/pendingRewards', '/getUserWalletAddress', '/availableTipBalance'];
+const CRAWLER_DISALLOWED = ['/getPostReward', '/getPostFullAFITPayReward', '/pendingRewards', '/getUserWalletAddress', '/availableTipBalance', '/user/', '/getRank/'];
+// Named groups as well as *: Cloudflare puts its own "User-agent: * / Allow: /" group first,
+// and a crawler that reads only the first * group would miss ours; a named group always wins.
+const CRAWLER_GROUPS = ['Googlebot', 'Applebot', 'bingbot', '*'];
+const ROBOTS_TXT = CRAWLER_GROUPS
+	.map((agent) => 'User-agent: ' + agent + '\n' + CRAWLER_DISALLOWED.map((p) => 'Disallow: ' + p).join('\n') + '\n')
+	.join('\n');
 app.get('/robots.txt', (req, res) => {
-	res.type('text/plain').send('User-agent: *\n' + CRAWLER_DISALLOWED.map((p) => 'Disallow: ' + p).join('\n') + '\n');
+	res.type('text/plain').send(ROBOTS_TXT);
 });
 const cacheFiveMinutes = (req, res, next) => { res.set('Cache-Control', 'public, max-age=300'); next(); };
 
