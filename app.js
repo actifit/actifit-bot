@@ -6689,7 +6689,18 @@ const getPostRewardFunc = async function(user, url, reward_activity){
 }
 
 /* end point for getting a post's reward */
-app.get('/getPostReward', async function (req, res) {
+/* Search engines render the site's post pages and fire their background lookups at this
+ * API: in one week Applebot and Googlebot made about 530k such calls, which index nothing.
+ * robots.txt keeps them off these lookups (renderers don't fetch disallowed resources);
+ * Cloudflare prepends its AI-crawler rules to it. Post rewards change rarely, so they may
+ * also be cached for a few minutes. */
+const CRAWLER_DISALLOWED = ['/getPostReward', '/getPostFullAFITPayReward', '/pendingRewards', '/getUserWalletAddress', '/availableTipBalance'];
+app.get('/robots.txt', (req, res) => {
+	res.type('text/plain').send('User-agent: *\n' + CRAWLER_DISALLOWED.map((p) => 'Disallow: ' + p).join('\n') + '\n');
+});
+const cacheFiveMinutes = (req, res, next) => { res.set('Cache-Control', 'public, max-age=300'); next(); };
+
+app.get('/getPostReward', cacheFiveMinutes, async function (req, res) {
 	
 	if (typeof req.query.user!= "undefined" && req.query.user!=null
 		&& typeof req.query.url!= "undefined" && req.query.url!=null){
@@ -6705,7 +6716,7 @@ app.get('/getPostReward', async function (req, res) {
 });
 
 /* end point for retrieving a post's full AFIT Pay reward */
-app.get('/getPostFullAFITPayReward', async function (req, res) {
+app.get('/getPostFullAFITPayReward', cacheFiveMinutes, async function (req, res) {
 	
 	if (typeof req.query.user!= "undefined" && req.query.user!=null
 		&& typeof req.query.url!= "undefined" && req.query.url!=null){
