@@ -102,6 +102,40 @@ describe('phishing accounts list', () => {
 	});
 });
 
+describe('isPhishingAccount (the bot\'s own check, used for notifications)', () => {
+	const { isPhishingAccount } = require('../phishing_accounts');
+
+	test('answers from the same copy the route serves, whatever the name\'s case or "@"', async () => {
+		const calls = fakeHive(names('hive.airdrop'));
+		await currentAccounts(1000);
+		expect(isPhishingAccount('hive.airdrop')).toBe(true);
+		expect(isPhishingAccount('@Hive.Airdrop ')).toBe(true);
+		expect(isPhishingAccount('alice')).toBe(false);
+		expect(calls.length).toBe(1); // no second fetch
+	});
+
+	test('fails open, without waiting, before the list is loaded, and starts the load', async () => {
+		const calls = fakeHive(names('hive.airdrop'));
+		expect(isPhishingAccount('hive.airdrop')).toBe(false);
+		expect(calls.length).toBe(1);
+		await refreshIfDue(); // the load it started
+		expect(isPhishingAccount('hive.airdrop')).toBe(true);
+	});
+
+	test('fails open while Hive is down and nothing was loaded', async () => {
+		jest.spyOn(console, 'log').mockImplementation(() => {});
+		fakeHive([], { failNodes: NODES });
+		isPhishingAccount('hive.airdrop');
+		await refreshIfDue();
+		expect(isPhishingAccount('hive.airdrop')).toBe(false);
+	});
+
+	test.each([undefined, null, 42, {}])('a missing or odd name (%p) is not listed', (v) => {
+		fakeHive([]);
+		expect(isPhishingAccount(v)).toBe(false);
+	});
+});
+
 describe('GET /phishingAccounts', () => {
 	test('serves the names as JSON, cacheable for 5 minutes', async () => {
 		fakeHive(names('hive.airdrop', 'hive.notice'));
