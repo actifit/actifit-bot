@@ -21,6 +21,7 @@ const dhive = require('@hiveio/dhive');
 const keyRotation = require('./key_rotation');
 const signedTx = require('./signed_tx');
 const afitBalance = require('./afit_balance');
+const phishingAccounts = require('./phishing_accounts');
 
 const dblurt = require('dblurt');
 
@@ -2435,6 +2436,13 @@ async function sendFirebaseNotification(db, user, details, url){
 // Never rejects: most callers fire this without awaiting it, and a rejected promise with
 // no handler would take the whole process down. Every failure is logged and returns false.
 async function sendNotification(db, user, action_taker, type, category, details, url){
+	// An account on @hiveio's phishing list (see phishing_accounts.js) gets neither a push nor an
+	// inbox entry: its comment title or transfer memo is the bait, and the website's inbox shows
+	// it unguarded. The comment or transfer itself is still on chain and shown behind a warning.
+	if (phishingAccounts.isPhishingAccount(action_taker)){
+		console.log('notification skipped: action taker is on the phishing list');
+		return false;
+	}
 	//check if user has notifications enabled
 	let setgs = null;
 	try{
