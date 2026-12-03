@@ -2439,8 +2439,9 @@ async function sendNotification(db, user, action_taker, type, category, details,
 	// An account on @hiveio's phishing list (see phishing_accounts.js) gets neither a push nor an
 	// inbox entry: its comment title or transfer memo is the bait, and the website's inbox shows
 	// it unguarded. The comment or transfer itself is still on chain and shown behind a warning.
-	if (phishingAccounts.isPhishingAccount(action_taker)){
-		console.log('notification skipped: action taker is on the phishing list');
+	// ('actifit' is the bot's own sender: no need to load the list for it)
+	if (action_taker !== 'actifit' && phishingAccounts.isPhishingAccount(action_taker)){
+		console.log('notification skipped: action taker ' + action_taker + ' is on the phishing list (' + type + ')');
 		return false;
 	}
 	//check if user has notifications enabled
