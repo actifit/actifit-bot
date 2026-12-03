@@ -25,6 +25,7 @@ var arenaJobs = require('./arena_jobs');
 var arenaRoutes = require('./arena_routes');
 var signupWithKeys = require('./signup_with_keys');
 var featured = require('./featured');
+const phishingAccounts = require('./phishing_accounts');
 const userPrefs = require('./user_prefs');
 const moment = require('moment')
 var crypto = require('crypto');
@@ -973,6 +974,10 @@ arenaRoutes.registerArenaRoutes(app, () => db, {
 // Actifitter of the Month (Trello #110) — public read of the editorial spotlight
 // (sanitized doc, or null when unset so the web section hides). Rate-limited.
 featured.registerFeaturedRoute(app, () => db, { log: utils.log, limiter: arenaReadRateLimit });
+
+// @hiveio's phishing blacklist (hacked / fake-airdrop accounts), cached 10 minutes: the one
+// list the website and both apps use to hide those accounts' content behind a warning.
+phishingAccounts.registerPhishingAccountsRoute(app, { limiter: arenaReadRateLimit });
 
 // Spirit animal ("companion") the user picked in the apps, kept per account so every
 // device shows it and other users can see it (user_prefs.js). The save takes the account
