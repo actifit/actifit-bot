@@ -82,8 +82,12 @@ describe('crawler controls', () => {
 		expect(res.body).toEqual({ token_count: 0 });
 	});
 	test('/phishingAccounts is served, cacheable, and left open to crawlers that render posts', async () => {
-		require('../../phishing_accounts')._test.setPost(async () => ({ data: { result: [{ name: 'hive.airdrop' }] } }));
+		const phishing = require('../../phishing_accounts')._test;
+		phishing.reset();
+		phishing.setPost(async () => ({ data: { result: [{ name: 'hive.airdrop' }] } }));
 		const res = await request(app).get('/phishingAccounts');
+		phishing.reset();
+		phishing.setPost(async () => { throw new Error('no Hive in tests'); }); // never reach the network
 		expect(res.status).toBe(200);
 		expect(res.body).toEqual({ accounts: ['hive.airdrop'] });
 		expect(res.headers['cache-control']).toBe('public, max-age=300');

@@ -43,6 +43,13 @@ describe('phishing accounts list', () => {
 		expect(await currentAccounts(1000)).toEqual(['hive.notice', 'karenb54']);
 	});
 
+	test('requests arriving together share one Hive call', async () => {
+		const calls = fakeHive(names('hive.airdrop'));
+		const [a, b, c] = await Promise.all([currentAccounts(1000), currentAccounts(1000), currentAccounts(1000)]);
+		expect([a, b, c]).toEqual([['hive.airdrop'], ['hive.airdrop'], ['hive.airdrop']]);
+		expect(calls.length).toBe(1);
+	});
+
 	test('tries the second node when the first fails', async () => {
 		const calls = fakeHive(names('airdrop-notice'), { failNodes: [NODES[0]] });
 		expect(await currentAccounts(1000)).toEqual(['airdrop-notice']);
