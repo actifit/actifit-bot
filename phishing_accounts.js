@@ -38,7 +38,7 @@ let post = async (url, body) => {
 	try { return await http.post(url, body, { signal: controller.signal }); } finally { clearTimeout(timer); }
 };
 
-const freshState = () => ({ names: [], loadedAt: 0, failedAt: 0, loading: null });
+const freshState = () => ({ names: [], set: new Set(), loadedAt: 0, failedAt: 0, loading: null });
 let current = freshState();
 
 async function fetchList() {
@@ -77,6 +77,7 @@ function refreshIfDue(now = Date.now()) {
 	s.loading = fetchList()
 		.then((names) => {
 			s.names = names;
+			s.set = new Set(names);
 			s.loadedAt = now;
 			s.failedAt = 0;
 		})
@@ -102,6 +103,15 @@ async function currentAccounts(waitMs = 0) {
 	return current.names;
 }
 
+// The bot's own check (notifications from a listed account are not sent). It reads the same
+// in-memory copy as the route and never waits or throws: before the first load, or while Hive
+// is down with nothing loaded yet, nobody is listed (fail open). A due refresh is started.
+function isPhishingAccount(name) {
+	if (typeof name !== 'string') return false;
+	refreshIfDue();
+	return current.set.has(name.trim().replace(/^@/, '').toLowerCase());
+}
+
 async function handler(req, res) {
 	const accounts = await currentAccounts(FIRST_WAIT_MS);
 	// never let a cache keep the empty fallback once Hive is back
@@ -116,6 +126,7 @@ function registerPhishingAccountsRoute(app, opts = {}) {
 
 module.exports = {
 	registerPhishingAccountsRoute,
+	isPhishingAccount,
 	_test: {
 		handler, currentAccounts, refreshIfDue,
 		reset: () => { current = freshState(); },
