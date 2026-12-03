@@ -81,6 +81,20 @@ describe('crawler controls', () => {
 		expect(res.headers['cache-control']).toBe('public, max-age=300');
 		expect(res.body).toEqual({ token_count: 0 });
 	});
+	test('/phishingAccounts is served, cacheable, and left open to crawlers that render posts', async () => {
+		const phishing = require('../../phishing_accounts')._test;
+		phishing.reset();
+		phishing.setPost(async () => ({ data: { result: [{ name: 'hive.airdrop' }] } }));
+		const res = await request(app).get('/phishingAccounts');
+		phishing.reset();
+		phishing.setPost(async () => { throw new Error('no Hive in tests'); }); // never reach the network
+		expect(res.status).toBe(200);
+		expect(res.body).toEqual({ accounts: ['hive.airdrop'] });
+		expect(res.headers['cache-control']).toBe('public, max-age=300');
+		// a crawler rendering a post page must see the warning too, so robots.txt keeps it open
+		const robots = await request(app).get('/robots.txt');
+		expect(robots.text).not.toMatch(/phishingAccounts/);
+	});
 	test('per-user balances are not marked cacheable', async () => {
 		const res = await request(app).get('/availableTipBalance?user=alice');
 		expect(res.headers['cache-control'] || '').not.toMatch(/max-age=300/);
