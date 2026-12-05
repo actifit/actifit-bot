@@ -31,6 +31,7 @@
 
 const arena = require('./arena');
 const arenaVerify = require('./arena_verify'); // load-time safe
+const arenaRoutines = require('./arena_routines'); // load-time safe (files read lazily)
 
 const COLLECTIONS = {
 	CHALLENGES: 'challenges',
@@ -100,6 +101,14 @@ async function getChallenge(db, id) {
  *   days_completed  completed days in the window (the challenge score)
  *   streak          longest consecutive-day run
  *   days_remaining  UTC days, INCLUDING today, still inside the window
+ * A scheduled routine (metric routine_sessions, Trello #203) adds:
+ *   schedule            { days, sessions } as stored on the challenge
+ *   sessions_completed  = days_completed (only scheduled days count)
+ *   sessions_total      scheduled days in the window
+ *   sessions_remaining  scheduled days from today (included) to the end
+ *   scheduled_today     today is a session day (a check-in today would count)
+ *   next_session        the next session day after today, or null
+ * and `streak` counts consecutive scheduled sessions.
  */
 async function checkinStatus(db, id, user, opts = {}) {
 	const cid = scalar(id);
@@ -117,8 +126,21 @@ async function checkinStatus(db, id, user, opts = {}) {
 	const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
 	const today = dayOf(nowMs);
 	const rows = await arenaVerify.fetchRoutineCompletions(db, cid, entity, ch.window);
-	const score = arenaVerify.computeWindowScore(rows, ch.scoring);
+	const score = arenaVerify.computeWindowScore(rows, ch.scoring, ch.schedule);
 	const p = await db.collection(COLLECTIONS.PARTICIPANTS).findOne({ challenge_id: cid, entity });
+	let scheduled = {};
+	if (ch.scoring.metric === 'routine_sessions') {
+		const sessions = arenaVerify.scheduledDays(ch.schedule, ch.window);
+		const open = nowMs < endMs;
+		scheduled = {
+			schedule: ch.schedule || null,
+			sessions_completed: score.total,
+			sessions_total: sessions.length,
+			sessions_remaining: open ? sessions.filter((d) => d >= today).length : 0,
+			scheduled_today: open && nowMs >= startMs && sessions.includes(today),
+			next_session: (open && sessions.find((d) => d > today)) || null,
+		};
+	}
 	const days_remaining = nowMs >= endMs ? 0
 		: (Date.parse(dayOf(endMs - 1)) - Date.parse(dayOf(Math.max(nowMs, startMs)))) / DAY + 1;
 	return {
@@ -133,6 +155,7 @@ async function checkinStatus(db, id, user, opts = {}) {
 		days_remaining,
 		// UTC days (YYYY-MM-DD) with a check-in, for the client's day calendar.
 		completed_days: arenaVerify.completedDays(score),
+		...scheduled,
 	};
 }
 
@@ -372,6 +395,22 @@ function routineContests(nowMs) {
 			tagline: 'Five couch-based mobility moves a day for 14 days.',
 			how_it_works: 'Do the daily routine, then tap Check in. One check-in counts per UTC day. Each round starts at 00:00 UTC. Complete any 10 of the 14 days to finish, so a few missed days are fine.',
 			prize_summary: 'Every finisher earns the 14-Day Mobility badge.' },
+		// Arena Challenge Series #1 (Trello #203/#204): 4 weeks of isometric holds,
+		// Mon/Wed/Fri (12 sessions), finish = 10. A one-off: 'Series' is not a
+		// recurrence cadence, so it never rolls. Its routine content is served from
+		// arena_routines/hold_strong_v1.json; the broadcast script refuses it until
+		// that file exists. Older apps don't know routine_sessions, so how_it_works
+		// points them to the web player and to an app update.
+		{ op: 'challenge_create', v: 1, id: 'def_hold_strong', type: 'daily_focus',
+			title: 'Hold Strong', window: { start: '2027-01-04T00:00:00.000Z', end: '2027-02-01T00:00:00.000Z', tz: 'UTC' },
+			visibility: 'public', origin_tier: 'official', entry: { mode: 'free' },
+			scoring: { metric: 'routine_sessions', rule: 'threshold', threshold: 10 },
+			routine_id: 'hold_strong_v1', schedule: { days: ['mon', 'wed', 'fri'], sessions: 12 },
+			rewards: { afit: 0, badges: ['hold_strong'] }, badge_rule: 'all',
+			recurrence: 'Series', art: 'hold-strong',
+			tagline: 'Four weeks of strength holds, three short sessions a week.',
+			how_it_works: 'Every Monday, Wednesday and Friday, do the hold routine at your level, then tap Check in. Sessions count on those UTC days only, from 4 to 31 January. Complete any 10 of the 12 sessions to finish. Older app versions do not show the routine player yet: update the app, or do the routine and check in at https://actifit.io/arena/def_hold_strong',
+			prize_summary: 'Every finisher earns the Hold Strong badge.' },
 	];
 }
 
@@ -421,6 +460,10 @@ function selectBroadcastContests(args, nowMs) {
 		if (!ids.length) return { ok: false, error: '--only needs at least one contest id' };
 		const unknown = ids.filter((id) => !all.some((c) => c.id === id));
 		if (unknown.length) return { ok: false, error: `unknown contest id(s): ${unknown.join(', ')}. Known: ${all.map((c) => c.id).join(', ')}` };
+		// A routine challenge whose content file isn't in this build yet would show
+		// clients nothing to do; never put it on chain (a broadcast is permanent).
+		const noContent = all.filter((c) => ids.includes(c.id) && c.routine_id && !arenaRoutines.hasRoutine(c.routine_id));
+		if (noContent.length) return { ok: false, error: `routine content missing for ${noContent.map((c) => `${c.id} (arena_routines/${c.routine_id}.json)`).join(', ')}` };
 		const live = ids.filter((id) => defaults.some((c) => c.id === id));
 		if (live.length && !has('--force')) return { ok: false, error: `${live.join(', ')} ${live.length > 1 ? 'are' : 'is'} already live on chain; add --force only if you really mean to re-send` };
 		return { ok: true, mode: 'only', contests: all.filter((c) => ids.includes(c.id)) };

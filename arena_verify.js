@@ -57,15 +57,48 @@ const COLLECTIONS = {
 
 // Metrics scored from a SELF-REPORTED source rather than verified_posts. They must
 // never carry AFIT (ingest rejects it; settlement zeroes it) — see the header.
-const SELF_REPORTED_METRICS = ['routine_completion'];
+// routine_sessions (Trello #203) is routine_completion on a weekly SCHEDULE: check-ins
+// count only on the challenge's scheduled UTC weekdays (e.g. Mon/Wed/Fri).
+const SELF_REPORTED_METRICS = ['routine_completion', 'routine_sessions'];
 // Every scoring metric the engine understands (spec §3.1). Anything else would
 // silently fall back to step counting in metricValue and dodge the
 // self-reported guards (e.g. 'Routine_Completion'), so ingest rejects it.
-const SCORING_METRICS = ['activity_count', 'steps', 'workout_minutes', 'goal_hit', 'routine_completion'];
+const SCORING_METRICS = ['activity_count', 'steps', 'workout_minutes', 'goal_hit', 'routine_completion', 'routine_sessions'];
 
 /** True when `metric` is scored from a self-reported (non-verified) source. */
 function isSelfReportedMetric(metric) {
 	return SELF_REPORTED_METRICS.includes(metric);
+}
+
+// ---- weekly schedule (routine_sessions) ----------------------------------
+// UTC weekday names, indexed like Date.getUTCDay().
+const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+
+/** True when `schedule.days` is a non-empty list of distinct weekday names. */
+function isValidSchedule(schedule) {
+	const days = schedule && schedule.days;
+	return Array.isArray(days) && days.length > 0 && days.length <= 7
+		&& days.every((d) => WEEKDAYS.includes(d)) && new Set(days).size === days.length;
+}
+
+/** True when the UTC day of `date` is one of the schedule's weekdays. */
+function isScheduledDay(schedule, date) {
+	const t = new Date(date);
+	return isValidSchedule(schedule) && !Number.isNaN(t.getTime()) && schedule.days.includes(WEEKDAYS[t.getUTCDay()]);
+}
+
+/** Every scheduled UTC day key ('YYYY-MM-DD', ascending) that overlaps
+ *  [window.start, window.end): the challenge's sessions. Overlap, not midnight,
+ *  because recordCompletion takes a check-in at any time inside the window. Pure. */
+function scheduledDays(schedule, window) {
+	if (!isValidSchedule(schedule) || !hasValidWindow(window)) return [];
+	const end = Date.parse(window.end);
+	const out = [];
+	let t = Math.floor(Date.parse(window.start) / 86400000) * 86400000;
+	for (let i = 0; t < end && i < 400; t += 86400000, i++) {
+		if (isScheduledDay(schedule, t)) out.push(toDayKey(t));
+	}
+	return out;
 }
 
 const ANTICHEAT_FLAG = 'anticheat_review';
@@ -118,6 +151,7 @@ function metricValue(record, metric) {
 		// One completion record = one completed day. computeWindowScore clamps the
 		// day to 1, so duplicate rows for a day can never count twice.
 		case 'routine_completion':
+		case 'routine_sessions':
 			return 1;
 		case 'steps':
 		case 'activity_count':
@@ -131,16 +165,28 @@ function nextDayKey(day) {
 	return new Date(Date.parse(`${day}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
 }
 
-/** Longest run of consecutive UTC calendar days with a positive value. Pure.
- *  Expects `per_day` sorted ascending with one entry per day, as
+/** The next scheduled day after `day` ('YYYY-MM-DD'), within a week. */
+function nextScheduledDayKey(schedule, day) {
+	let t = Date.parse(`${day}T00:00:00Z`);
+	for (let i = 0; i < 7; i++) {
+		t += 86400000;
+		if (isScheduledDay(schedule, t)) return toDayKey(t);
+	}
+	return null;
+}
+
+/** Longest run of consecutive UTC calendar days with a positive value, or, with
+ *  a schedule, of consecutive SCHEDULED days (Mon→Wed→Fri→Mon is a run of 4).
+ *  Pure. Expects `per_day` sorted ascending with one entry per day, as
  *  computeWindowScore produces it. */
-function longestStreak(per_day) {
+function longestStreak(per_day, schedule) {
+	const next = isValidSchedule(schedule) ? (day) => nextScheduledDayKey(schedule, day) : nextDayKey;
 	let best = 0;
 	let run = 0;
 	let prev = null;
 	for (const d of per_day) {
 		if (!(d.value > 0)) { run = 0; prev = null; continue; }
-		run = prev && nextDayKey(prev) === d.day ? run + 1 : 1;
+		run = prev && next(prev) === d.day ? run + 1 : 1;
 		prev = d.day;
 		if (run > best) best = run;
 	}
@@ -162,14 +208,20 @@ function longestStreak(per_day) {
  * `routine_completion` is boolean per day too: a day with any completion record
  * is 1, never more (so total = number of completed days). `streak` is the longest
  * run of consecutive UTC days with a positive value (any metric).
+ *
+ * `routine_sessions` scores the same way, against a weekly `schedule`: a record on
+ * an unscheduled day never counts (ingest refuses those check-ins already; this is
+ * the second line), and `streak` counts consecutive scheduled sessions.
  */
-function computeWindowScore(records, scoring) {
+function computeWindowScore(records, scoring, schedule) {
 	const metric = (scoring && scoring.metric) || 'activity_count';
 	const isGoal = metric === 'goal_hit';
-	const isCompletion = metric === 'routine_completion';
+	const isCompletion = metric === 'routine_completion' || metric === 'routine_sessions';
+	const sched = metric === 'routine_sessions' ? schedule : null;
 	const threshold = Number(scoring && scoring.threshold) > 0 ? Number(scoring.threshold) : 1;
 	const byDay = new Map();
 	for (const r of records || []) {
+		if (sched && !isScheduledDay(sched, r.date)) continue;
 		const day = toDayKey(r.date);
 		// For goal_hit accumulate the RAW daily quantity (steps) so the threshold can
 		// be applied to the day's total; other metrics accumulate their metric value.
@@ -187,7 +239,7 @@ function computeWindowScore(records, scoring) {
 		.sort((a, b) => (a.day < b.day ? -1 : 1));
 	const total = per_day.reduce((s, d) => s + d.value, 0);
 	const best_day = per_day.reduce((m, d) => Math.max(m, d.value), 0);
-	return { metric, total, days: per_day.length, best_day, streak: longestStreak(per_day), per_day };
+	return { metric, total, days: per_day.length, best_day, streak: longestStreak(per_day, sched), per_day };
 }
 
 /**
@@ -297,7 +349,7 @@ async function fetchRoutineCompletions(db, challengeId, entity, window) {
  * ({trx_id, block_num}) records the on-chain provenance of the first check-in.
  * @returns {Promise<{ok:boolean, created?:boolean, day?:string, reason?:string}>}
  */
-async function recordCompletion(db, { challengeId, entity, window, at, source } = {}) {
+async function recordCompletion(db, { challengeId, entity, window, at, source, schedule } = {}) {
 	if (typeof challengeId !== 'string' || !challengeId) return { ok: false, reason: 'missing challengeId' };
 	if (typeof entity !== 'string' || !entity) return { ok: false, reason: 'missing entity' };
 	if (!hasValidWindow(window)) return { ok: false, reason: 'missing or invalid challenge window' };
@@ -305,6 +357,8 @@ async function recordCompletion(db, { challengeId, entity, window, at, source } 
 	if (Number.isNaN(when.getTime())) return { ok: false, reason: 'invalid at' };
 	const t = when.getTime();
 	if (t < Date.parse(window.start) || t >= Date.parse(window.end)) return { ok: false, reason: 'outside challenge window' };
+	// A scheduled routine (routine_sessions) takes check-ins only on its weekdays.
+	if (schedule !== undefined && schedule !== null && !isScheduledDay(schedule, when)) return { ok: false, reason: 'not a scheduled session day' };
 	const day = toDayKey(when);
 	try {
 		const res = await db.collection(COLLECTIONS.ROUTINE_COMPLETIONS).updateOne(
@@ -347,7 +401,7 @@ async function verifyParticipant(db, challenge, participant, opts = {}) {
 	const records = selfReported
 		? await fetchRoutineCompletions(db, challenge.id, participant.entity, challenge.window)
 		: await fetchVerifiedActivity(db, participant.entity, challenge.window);
-	const score = computeWindowScore(records, challenge.scoring);
+	const score = computeWindowScore(records, challenge.scoring, challenge.schedule);
 	const anomalies = flagAnomalies(score, opts);
 	return {
 		verified: score.total,
@@ -425,6 +479,10 @@ module.exports = {
 	COLLECTIONS,
 	ANTICHEAT_FLAG,
 	isSelfReportedMetric,
+	WEEKDAYS,
+	isValidSchedule,
+	isScheduledDay,
+	scheduledDays,
 	metricValue,
 	computeWindowScore,
 	longestStreak,

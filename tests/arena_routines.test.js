@@ -1,0 +1,289 @@
+/**
+ * Trello #203: routine content served by the bot (GET /arena/routines/:id) and the
+ * scheduled routine metric `routine_sessions` (check-ins only on scheduled UTC
+ * weekdays, e.g. Hold Strong: Mon/Wed/Fri, 12 sessions, finish = 10). Badge-only.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const express = require('express');
+const request = require('supertest');
+const { createMockDb } = require('./helpers/mock-db');
+const arena = require('../arena');
+const api = require('../arena_api');
+const jobs = require('../arena_jobs');
+const verify = require('../arena_verify');
+const routines = require('../arena_routines');
+const { registerArenaRoutes } = require('../arena_routes');
+
+const HOLD = () => api.routineContests(Date.parse('2026-12-06T00:00:00Z')).find((c) => c.id === 'def_hold_strong');
+
+const validRoutine = (over = {}) => ({
+	id: 'test_v1', version: 1, title: 'Test routine', minutes: 10, default_level: 'standard',
+	art: { base: 'https://actifit.io/img/arena/moves/' },
+	levels: { standard: { moves: [{ key: 'plank', name: 'Plank', dose: { type: 'hold', value: 30, sets: 3, rest_s: 30 }, cues: ['Elbows under shoulders'] }] } },
+	...over,
+});
+
+describe('routine content files', () => {
+	test('every file in arena_routines/ is valid and named after its id', () => {
+		const files = fs.readdirSync(routines.ROUTINES_DIR).filter((f) => f.endsWith('.json'));
+		expect(files.length).toBeGreaterThan(0);
+		for (const f of files) {
+			const r = JSON.parse(fs.readFileSync(path.join(routines.ROUTINES_DIR, f), 'utf8'));
+			expect({ file: f, ...routines.validateRoutine(r) }).toEqual({ file: f, valid: true, errors: [] });
+			expect(f).toBe(r.id + '.json');
+		}
+		expect(routines.loadAll().problems).toEqual([]);
+	});
+
+	test('mobility_v1 carries the same five moves the clients bundle today', () => {
+		const m = routines.getRoutine('mobility_v1').body;
+		expect(m.levels.standard.moves.map((x) => x.key)).toEqual(
+			['couch-knee-drop', 'figure4-hip-thrust', 'seated-windshield-wipers', 'couch-hip-lift', 'tabletop-kicks']);
+		expect(m.levels.standard.moves[0].dose).toEqual({ type: 'reps', value: 20, per_side: true });
+	});
+});
+
+describe('validateRoutine', () => {
+	test('accepts a hold routine with sets, rest and a translation', () => {
+		expect(routines.validateRoutine(validRoutine({ i18n: { es: { title: 'Rutina', moves: { plank: { name: 'Plancha', cues: ['Codos'] } } } } })).valid).toBe(true);
+	});
+
+	test('rejects bad shapes', () => {
+		const bad = [
+			validRoutine({ id: 'Bad Id' }),
+			validRoutine({ version: 0 }),
+			validRoutine({ art: { base: 'http://insecure/' } }),
+			validRoutine({ default_level: 'hard' }),
+			validRoutine({ levels: { extreme: validRoutine().levels.standard } }),
+			validRoutine({ levels: { standard: { moves: [] } } }),
+			validRoutine({ levels: { standard: { moves: [{ key: 'p', name: 'P', dose: { type: 'hold', value: 601 }, cues: [] }] } } }),
+			validRoutine({ levels: { standard: { moves: [{ key: 'p', name: 'P', dose: { type: 'jump', value: 1 }, cues: [] }] } } }),
+			validRoutine({ levels: { standard: { moves: [{ key: 'p', name: 'P', dose: { type: 'reps', value: 2.5 }, cues: [] }] } } }),
+			validRoutine({ levels: { standard: { moves: [{ key: 'p', name: 'P', dose: { type: 'reps', value: 5 }, cues: [] }, { key: 'p', name: 'Q', dose: { type: 'reps', value: 5 }, cues: [] }] } } }),
+			validRoutine({ i18n: { 'not a lang': {} } }),
+			validRoutine({ i18n: { es: { moves: { plank: { cues: 'one string' } } } } }),
+			null,
+		];
+		for (const r of bad) expect(routines.validateRoutine(r).valid).toBe(false);
+	});
+
+	test('served routine adds explicit art URLs for every move', () => {
+		const s = routines.servedRoutine(validRoutine());
+		expect(s.art.moves.plank).toEqual({
+			still: 'https://actifit.io/img/arena/moves/plank.svg',
+			loop: 'https://actifit.io/img/arena/moves/plank.webp',
+			loop_sm: 'https://actifit.io/img/arena/moves/plank-sm.webp',
+		});
+		expect(s.i18n).toEqual({});
+	});
+
+	test('an invalid or misnamed file is skipped and reported, never served', () => {
+		const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'routines-'));
+		fs.writeFileSync(path.join(dir, 'test_v1.json'), JSON.stringify(validRoutine()));
+		fs.writeFileSync(path.join(dir, 'other.json'), JSON.stringify(validRoutine()));
+		fs.writeFileSync(path.join(dir, 'broken.json'), '{');
+		const { routines: map, problems } = routines.loadAll(dir);
+		expect([...map.keys()]).toEqual(['test_v1']);
+		expect(problems).toHaveLength(2);
+	});
+});
+
+describe('GET /arena/routines/:id', () => {
+	const app = express();
+	registerArenaRoutes(app, () => createMockDb());
+
+	test('200 with the routine, cache headers and an ETag; 304 when unchanged', async () => {
+		const r = await request(app).get('/arena/routines/mobility_v1');
+		expect(r.status).toBe(200);
+		expect(r.body.id).toBe('mobility_v1');
+		expect(r.headers['cache-control']).toBe('public, max-age=300');
+		expect(r.headers.etag).toMatch(/^"[0-9a-f]{16}"$/);
+		const again = await request(app).get('/arena/routines/mobility_v1').set('If-None-Match', r.headers.etag);
+		expect(again.status).toBe(304);
+	});
+
+	test('404 for an unknown or malformed id (no path tricks)', async () => {
+		for (const id of ['nope_v9', '..%2Fpackage', 'MOBILITY_V1']) {
+			expect((await request(app).get('/arena/routines/' + id)).status).toBe(404);
+		}
+	});
+});
+
+describe('weekly schedule helpers', () => {
+	const MWF = { days: ['mon', 'wed', 'fri'] };
+	test('Hold Strong window holds 12 Mon/Wed/Fri sessions, Jan 4 to Jan 29', () => {
+		const d = verify.scheduledDays(MWF, { start: '2027-01-04T00:00:00Z', end: '2027-02-01T00:00:00Z' });
+		expect(d).toHaveLength(12);
+		expect(d[0]).toBe('2027-01-04');
+		expect(d[11]).toBe('2027-01-29');
+	});
+	test('a window that starts mid-day still includes that day', () => {
+		expect(verify.scheduledDays(MWF, { start: '2027-01-04T15:00:00Z', end: '2027-01-07T00:00:00Z' })).toEqual(['2027-01-04', '2027-01-06']);
+	});
+	test('invalid schedules', () => {
+		for (const s of [null, {}, { days: [] }, { days: ['mon', 'mon'] }, { days: ['monday'] }, { days: 'mon' }]) {
+			expect(verify.isValidSchedule(s)).toBe(false);
+			expect(verify.isScheduledDay(s, '2027-01-04T10:00:00Z')).toBe(false);
+		}
+	});
+	test('scoring counts scheduled days only, and the streak runs across sessions', () => {
+		const rec = (d) => ({ date: new Date(`${d}T10:00:00Z`) });
+		const s = verify.computeWindowScore(
+			[rec('2027-01-04'), rec('2027-01-05'), rec('2027-01-06'), rec('2027-01-08'), rec('2027-01-11'), rec('2027-01-15')],
+			{ metric: 'routine_sessions' }, MWF);
+		expect(s.total).toBe(5); // Tue 5th never counts
+		expect(s.streak).toBe(4); // Mon 4 → Wed 6 → Fri 8 → Mon 11; Wed 13 missed
+	});
+});
+
+describe('routine_sessions challenges (ingest)', () => {
+	const op = (body, signer = 'actifit') => ({
+		id: arena.ARENA_JSON_ID, json: JSON.stringify(body),
+		required_posting_auths: [signer], required_auths: [],
+		trx_id: `t_${body.id || body.challenge_id}_${signer}_${body.op}_${Math.random()}`, block_num: 1, timestamp: '2026-12-06T00:00:00',
+	});
+
+	test('def_hold_strong validates: official, free, badge-only, 10 of 12 Mon/Wed/Fri', () => {
+		const h = HOLD();
+		expect(arena.validateArenaOp(h)).toEqual({ valid: true, errors: [] });
+		expect(h).toMatchObject({
+			scoring: { metric: 'routine_sessions', rule: 'threshold', threshold: 10 },
+			routine_id: 'hold_strong_v1', schedule: { days: ['mon', 'wed', 'fri'], sessions: 12 },
+			rewards: { afit: 0, badges: ['hold_strong'] }, badge_rule: 'all', origin_tier: 'official',
+		});
+		expect(h.how_it_works).toMatch(/https:\/\/actifit\.io\/arena\/def_hold_strong/);
+		expect(h.how_it_works).toMatch(/update the app/);
+		expect(h.how_it_works.length).toBeLessThanOrEqual(2000);
+		for (const k of ['tagline', 'how_it_works', 'prize_summary']) expect(h[k]).not.toMatch(/AFIT|merit/i);
+	});
+
+	test('rules: routine + schedule needed, session count must match, threshold within it, no AFIT', () => {
+		const h = HOLD();
+		const errs = (o) => arena.validateArenaOp({ ...h, ...o }).errors.join(' ');
+		expect(errs({ routine_id: undefined })).toMatch(/needs a routine_id/);
+		expect(errs({ routine_id: 'Hold Strong' })).toMatch(/routine_id must be/);
+		expect(errs({ schedule: undefined })).toMatch(/needs schedule.days/);
+		expect(errs({ schedule: { days: ['mon', 'xyz'], sessions: 12 } })).toMatch(/needs schedule.days/);
+		expect(errs({ schedule: { days: ['mon', 'wed', 'fri'], sessions: 14 } })).toMatch(/must equal the scheduled days in the window \(12\)/);
+		expect(errs({ scoring: { metric: 'routine_sessions', rule: 'threshold', threshold: 13 } })).toMatch(/more than the 12 scheduled sessions/);
+		expect(errs({ rewards: { afit: 5, badges: ['hold_strong'] } })).toMatch(/self-reported and may not carry an AFIT prize/);
+	});
+
+	test('schedule and routine_id are refused on the wrong metrics', () => {
+		const h = HOLD();
+		expect(arena.validateArenaOp({ ...h, scoring: { metric: 'routine_completion', rule: 'threshold', threshold: 10 } }).errors.join(' '))
+			.toMatch(/schedule is only for the routine_sessions metric/);
+		const steps = { ...h, scoring: { metric: 'activity_count', rule: 'max' }, schedule: undefined, rewards: null };
+		expect(arena.validateArenaOp(steps).errors.join(' ')).toMatch(/routine_id is only for routine/);
+		// routine_completion may name a routine (e.g. mobility_v1) without a schedule
+		const [mob] = api.routineContests(Date.parse('2026-12-06T00:00:00Z'));
+		expect(arena.validateArenaOp({ ...mob, routine_id: 'mobility_v1' }).valid).toBe(true);
+	});
+
+	test('ingest stores routine_id and only the whitelisted schedule fields', async () => {
+		const db = createMockDb();
+		const body = { ...HOLD(), schedule: { days: ['mon', 'wed', 'fri'], sessions: 12, evil: { $where: 'x' } } };
+		expect((await arena.indexArenaOp(db, op(body))).ok).toBe(true);
+		const ch = await db.collection('challenges').findOne({ id: 'def_hold_strong' });
+		expect(ch.routine_id).toBe('hold_strong_v1');
+		expect(ch.schedule).toEqual({ days: ['mon', 'wed', 'fri'], sessions: 12 });
+	});
+
+	test('check-ins count on Mon/Wed/Fri only (block time, UTC)', async () => {
+		const db = createMockDb();
+		expect((await arena.indexArenaOp(db, op(HOLD()))).ok).toBe(true);
+		db.collection('challenge_participants').__seed([{ challenge_id: 'def_hold_strong', entity: 'bob', state: 'enrolled', flags: [] }]);
+		const checkin = (ts) => arena.indexArenaOp(db, { ...op({ op: 'checkin', v: 1, challenge_id: 'def_hold_strong' }, 'bob'), timestamp: ts });
+		expect(await checkin('2027-01-04T23:59:00')).toMatchObject({ ok: true, day: '2027-01-04' }); // Mon
+		expect(await checkin('2027-01-05T10:00:00')).toMatchObject({ ok: false, reason: 'not a scheduled session day' }); // Tue
+		expect(await checkin('2027-01-10T10:00:00')).toMatchObject({ ok: false, reason: 'not a scheduled session day' }); // Sun
+		expect(await checkin('2027-01-06T00:00:01')).toMatchObject({ ok: true, day: '2027-01-06' }); // Wed
+		expect(await db.collection('routine_completions').find({}).toArray()).toHaveLength(2);
+	});
+
+	test('a routine_sessions challenge stored without a schedule takes no check-ins (fails closed)', async () => {
+		const db = createMockDb();
+		db.collection('challenges').__seed([{ id: 'x', state: 'active', scoring: { metric: 'routine_sessions', rule: 'threshold', threshold: 1 },
+			window: { start: '2027-01-04T00:00:00Z', end: '2027-02-01T00:00:00Z' } }]);
+		db.collection('challenge_participants').__seed([{ challenge_id: 'x', entity: 'bob', state: 'enrolled', flags: [] }]);
+		const r = await arena.indexArenaOp(db, { ...op({ op: 'checkin', v: 1, challenge_id: 'x' }, 'bob'), timestamp: '2027-01-04T10:00:00' });
+		expect(r).toMatchObject({ ok: false, reason: 'not a scheduled session day' });
+	});
+});
+
+describe('routine_sessions check-in status', () => {
+	function seed() {
+		const db = createMockDb();
+		const h = HOLD();
+		db.collection('challenges').__seed([{ id: 'def_hold_strong', state: 'active', scoring: h.scoring, window: h.window, schedule: h.schedule }]);
+		db.collection('challenge_participants').__seed([{ challenge_id: 'def_hold_strong', entity: 'bob', state: 'enrolled' }]);
+		db.collection('routine_completions').__seed(['2027-01-04', '2027-01-06', '2027-01-08', '2027-01-11'].map((d) =>
+			({ challenge_id: 'def_hold_strong', entity: 'bob', day: d, at: new Date(`${d}T09:00:00Z`) })));
+		return db;
+	}
+
+	test('on a Tuesday: 4 of 12 done, next session Wednesday, 8 left', async () => {
+		const st = await api.checkinStatus(seed(), 'def_hold_strong', 'bob', { now: Date.parse('2027-01-12T12:00:00Z') });
+		expect(st).toMatchObject({
+			days_completed: 4, sessions_completed: 4, sessions_total: 12, sessions_remaining: 8,
+			scheduled_today: false, next_session: '2027-01-13', streak: 4,
+			schedule: { days: ['mon', 'wed', 'fri'], sessions: 12 },
+		});
+	});
+
+	test('on a session day it counts today; after the end nothing is left; before the start nothing is today', async () => {
+		const db = seed();
+		expect(await api.checkinStatus(db, 'def_hold_strong', 'bob', { now: Date.parse('2027-01-13T08:00:00Z') }))
+			.toMatchObject({ scheduled_today: true, sessions_remaining: 8, next_session: '2027-01-15' });
+		expect(await api.checkinStatus(db, 'def_hold_strong', 'bob', { now: Date.parse('2027-01-29T08:00:00Z') }))
+			.toMatchObject({ scheduled_today: true, sessions_remaining: 1, next_session: null });
+		expect(await api.checkinStatus(db, 'def_hold_strong', 'bob', { now: Date.parse('2027-02-01T00:00:00Z') }))
+			.toMatchObject({ scheduled_today: false, sessions_remaining: 0, next_session: null });
+		expect(await api.checkinStatus(db, 'def_hold_strong', 'bob', { now: Date.parse('2027-01-02T08:00:00Z') }))
+			.toMatchObject({ scheduled_today: false, sessions_remaining: 12, next_session: '2027-01-04' });
+	});
+
+	test('a routine_completion challenge has no schedule fields (unchanged)', async () => {
+		const db = createMockDb();
+		db.collection('challenges').__seed([{ id: 'mob', state: 'active', scoring: { metric: 'routine_completion', rule: 'max' },
+			window: { start: '2026-08-01T00:00:00Z', end: '2026-08-15T00:00:00Z' } }]);
+		const st = await api.checkinStatus(db, 'mob', 'bob', { now: Date.parse('2026-08-05T00:00:00Z') });
+		expect(st).not.toHaveProperty('sessions_total');
+		expect(st).not.toHaveProperty('next_session');
+	});
+});
+
+describe('Hold Strong is a one-off; recurring routine challenges keep routine + schedule', () => {
+	test('def_hold_strong never rolls', () => {
+		expect(jobs.nextOccurrence({ ...HOLD(), state: 'settled' }, Date.parse('2027-02-02T00:00:00Z'))).toBeNull();
+	});
+
+	test('a rolled scheduled challenge keeps routine_id and recounts its sessions for the new window', () => {
+		const ch = { ...HOLD(), state: 'settled', recurrence: 'Monthly' };
+		ch.window = { start: '2027-01-04T00:00:00.000Z', end: '2027-02-01T00:00:00.000Z', tz: 'UTC' };
+		const next = jobs.nextOccurrence(ch, Date.parse('2027-02-01T00:00:01Z'));
+		expect(next.routine_id).toBe('hold_strong_v1');
+		expect(next.schedule.days).toEqual(['mon', 'wed', 'fri']);
+		expect(next.schedule.sessions).toBe(verify.scheduledDays(next.schedule, next.window).length);
+		expect(arena.validateArenaOp(next).valid).toBe(true);
+	});
+});
+
+describe('broadcast refuses a routine challenge whose content is missing', () => {
+	afterEach(() => jest.restoreAllMocks());
+	test('def_hold_strong is refused until arena_routines/hold_strong_v1.json exists', () => {
+		const now = Date.parse('2026-12-06T00:00:00Z');
+		jest.spyOn(routines, 'hasRoutine').mockReturnValue(false);
+		const r = api.selectBroadcastContests(['--only', 'def_hold_strong'], now);
+		expect(r).toMatchObject({ ok: false });
+		expect(r.error).toMatch(/routine content missing for def_hold_strong \(arena_routines\/hold_strong_v1\.json\)/);
+		routines.hasRoutine.mockReturnValue(true);
+		expect(api.selectBroadcastContests(['--only', 'def_hold_strong'], now).contests.map((c) => c.id)).toEqual(['def_hold_strong']);
+	});
+
+	test('a contest without routine_id is unaffected', () => {
+		expect(api.selectBroadcastContests(['--only', 'def_mobility_14d'], Date.parse('2026-12-06T00:00:00Z')).ok).toBe(true);
+	});
+});

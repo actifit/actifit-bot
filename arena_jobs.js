@@ -211,6 +211,12 @@ function nextOccurrence(ch, nowMs) {
 		// Carry the badge rule forward too, or every later round silently falls back
 		// to 'winner' (found in the #193 review).
 		...(ch.badge_rule ? { badge_rule: ch.badge_rule } : {}),
+		// Routine content + weekly schedule (Trello #203). The session count is
+		// recounted for the new window: a cadence that isn't whole weeks can change it,
+		// and ingest rejects a schedule whose count doesn't match its window.
+		...(ch.routine_id ? { routine_id: ch.routine_id } : {}),
+		...(ch.schedule ? { schedule: { days: ch.schedule.days,
+			sessions: arenaVerify.scheduledDays(ch.schedule, { start: startIso, end: new Date(nextEnd).toISOString() }).length } } : {}),
 		parent_id: base,
 		...presentationOf(ch),
 	};
