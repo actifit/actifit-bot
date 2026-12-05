@@ -287,3 +287,56 @@ describe('broadcast refuses a routine challenge whose content is missing', () =>
 		expect(api.selectBroadcastContests(['--only', 'def_mobility_14d'], Date.parse('2026-12-06T00:00:00Z')).ok).toBe(true);
 	});
 });
+
+describe('review fixes (#210 round 1)', () => {
+	test('no "check in today" reminder on a non-session last day (Hold Strong ends on a Sunday)', async () => {
+		const notifyMod = require('../arena_notify');
+		const h = HOLD();
+		const seedDb = (window) => {
+			const db = createMockDb();
+			db.collection('challenges').__seed([{ id: 'def_hold_strong', state: 'active', title: 'Hold Strong', origin_tier: 'official', visibility: 'public',
+				scoring: h.scoring, schedule: h.schedule, window }]);
+			db.collection('challenge_participants').__seed([{ challenge_id: 'def_hold_strong', entity: 'bob', state: 'enrolled' }]);
+			return db;
+		};
+		const sent = [];
+		const hook = async (u, m) => { sent.push(m); return true; };
+		const sunday = await notifyMod.notifyClosingSoon(seedDb(h.window), { notify: hook, now: Date.parse('2027-01-31T18:00:00Z') });
+		expect(sunday.notified).toBe(0);
+		// a window that closes on a session day still reminds
+		const wedEnd = { start: '2027-01-04T00:00:00.000Z', end: '2027-01-28T00:00:00.000Z', tz: 'UTC' };
+		const wed = await notifyMod.notifyClosingSoon(seedDb(wedEnd), { notify: hook, now: Date.parse('2027-01-27T18:00:00Z') });
+		expect(wed.notified).toBe(1);
+	});
+
+	test('a window with no scheduled days, or longer than 366 days, is refused', () => {
+		const h = HOLD();
+		const noDays = { ...h, window: { start: '2027-01-05T00:00:00Z', end: '2027-01-07T00:00:00Z' }, schedule: { days: ['fri'], sessions: 0 },
+			scoring: { metric: 'routine_sessions', rule: 'threshold', threshold: 1 } };
+		expect(arena.validateArenaOp(noDays).errors.join(' ')).toMatch(/no scheduled session days/);
+		const long = { ...h, window: { start: '2027-01-04T00:00:00Z', end: '2028-03-01T00:00:00Z' } };
+		expect(arena.validateArenaOp(long).errors.join(' ')).toMatch(/at most 366 days/);
+	});
+
+	test('before a window that opens later today, today is the next session', async () => {
+		const db = createMockDb();
+		const h = HOLD();
+		db.collection('challenges').__seed([{ id: 'x', state: 'open', scoring: h.scoring, schedule: h.schedule,
+			window: { start: '2027-01-06T10:00:00Z', end: '2027-02-01T00:00:00Z' } }]);
+		const st = await api.checkinStatus(db, 'x', 'bob', { now: Date.parse('2027-01-06T09:00:00Z') });
+		expect(st).toMatchObject({ scheduled_today: false, next_session: '2027-01-06' });
+	});
+
+	test('a check-in at exactly window.end is refused even on a scheduled day', async () => {
+		const db = createMockDb();
+		const r = await verify.recordCompletion(db, { challengeId: 'x', entity: 'bob', window: { start: '2027-01-04T00:00:00Z', end: '2027-01-08T00:00:00Z' },
+			at: new Date('2027-01-08T00:00:00Z'), schedule: { days: ['fri'] } });
+		expect(r).toMatchObject({ ok: false, reason: 'outside challenge window' });
+	});
+
+	test('arena_write.buildCreateOp keeps routine_id and schedule', () => {
+		const op = require('../arena_write').buildCreateOp({ id: 'c', type: 'daily_focus', routine_id: 'r_v1', schedule: { days: ['mon'], sessions: 1 } });
+		expect(op).toMatchObject({ routine_id: 'r_v1', schedule: { days: ['mon'], sessions: 1 } });
+		expect(require('../arena_write').buildCreateOp({ id: 'c' })).not.toHaveProperty('routine_id');
+	});
+});

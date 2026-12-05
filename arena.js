@@ -286,7 +286,11 @@ function validateArenaOp(op) {
 					errors.push(`challenge_create: routine_sessions needs schedule.days, distinct weekdays from ${arenaVerify.WEEKDAYS.join(', ')}`);
 				} else {
 					const sessions = arenaVerify.scheduledDays(sched, op.window).length;
-					if (sched.sessions !== sessions) {
+					if (!sessions) {
+						errors.push('challenge_create: the window holds no scheduled session days');
+					} else if (Date.parse(op.window.end) - Date.parse(op.window.start) > 366 * 86400000) {
+						errors.push('challenge_create: a routine_sessions window can be at most 366 days');
+					} else if (sched.sessions !== sessions) {
 						errors.push(`challenge_create: schedule.sessions must equal the scheduled days in the window (${sessions})`);
 					}
 					const th = scoring.threshold;

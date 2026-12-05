@@ -145,6 +145,10 @@ async function notifyClosingSoon(db, opts = {}) {
 		if (!notifiable(ch, minWindowMs)) continue;
 		const end = Date.parse(ch.window.end);
 		if (end <= nowMs || end - nowMs > hoursBefore * HOUR) continue;
+		// A scheduled routine (routine_sessions) refuses check-ins off its weekdays, so
+		// "check in today" would be wrong advice on a non-session last day (Hold Strong
+		// ends on a Sunday).
+		if (ch.scoring && ch.scoring.metric === 'routine_sessions' && !arenaVerify.isScheduledDay(ch.schedule, nowMs)) continue;
 
 		const parts = (await db.collection(arenaApi.COLLECTIONS.PARTICIPANTS).find({ challenge_id: ch.id }).toArray())
 			.filter((p) => p && p.entity && p.state !== 'left');

@@ -138,7 +138,8 @@ async function checkinStatus(db, id, user, opts = {}) {
 			sessions_total: sessions.length,
 			sessions_remaining: open ? sessions.filter((d) => d >= today).length : 0,
 			scheduled_today: open && nowMs >= startMs && sessions.includes(today),
-			next_session: (open && sessions.find((d) => d > today)) || null,
+			// Before the window opens, a session later today is still the next one.
+			next_session: (open && sessions.find((d) => (nowMs < startMs ? d >= today : d > today))) || null,
 		};
 	}
 	const days_remaining = nowMs >= endMs ? 0

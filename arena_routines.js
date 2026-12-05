@@ -110,6 +110,7 @@ function servedRoutine(r) {
 }
 
 let cache = null;
+let problemsLogged = false;
 
 /** Read and validate every routine file. An invalid file is skipped and reported
  *  (never served half-checked); the tests fail on any invalid file. */
@@ -117,7 +118,8 @@ function loadAll(dir = ROUTINES_DIR) {
 	const routines = new Map();
 	const problems = [];
 	let files = [];
-	try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')); } catch (e) { problems.push(`cannot read ${dir}: ${e.message}`); }
+	let readable = true;
+	try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')); } catch (e) { readable = false; problems.push(`cannot read ${dir}: ${e.message}`); }
 	for (const f of files) {
 		let r;
 		try { r = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (e) { problems.push(`${f}: ${e.message}`); continue; }
@@ -128,13 +130,20 @@ function loadAll(dir = ROUTINES_DIR) {
 		const etag = '"' + crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex').slice(0, 16) + '"';
 		routines.set(r.id, { body, etag });
 	}
-	return { routines, problems };
+	return { routines, problems, readable };
 }
 
 /** The served routine for `id` ({ body, etag }), or null. Cached after first read. */
 function getRoutine(id) {
 	if (typeof id !== 'string' || !ID_RE.test(id)) return null;
-	if (!cache) cache = loadAll();
+	if (!cache) {
+		const loaded = loadAll();
+		if (problemsLogged === false && loaded.problems.length) { problemsLogged = true; console.error('arena_routines: ' + loaded.problems.join(' | ')); }
+		// A failed directory read (e.g. EMFILE) is retried on the next request rather
+		// than cached as "no routines" until the next restart.
+		if (!loaded.readable) return null;
+		cache = loaded;
+	}
 	return cache.routines.get(id) || null;
 }
 
