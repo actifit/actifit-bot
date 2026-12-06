@@ -298,11 +298,12 @@ describe('arena_api routine contests (#185)', () => {
     expect(atMidnight.window.start).toBe('2026-12-02T00:00:00.000Z');
   });
 
-  test('officialContests = the six defaults + the routine one; defaults are unchanged', () => {
+  test('officialContests = the six defaults + the routine ones; defaults are unchanged', () => {
     const ids = api.officialContests(NOW).map((c) => c.id);
-    expect(ids).toHaveLength(7);
+    expect(ids).toHaveLength(8);
     expect(ids.slice(0, 6)).toEqual(api.defaultContests(NOW).map((c) => c.id));
     expect(ids).toContain('def_mobility_14d');
+    expect(ids).toContain('def_hold_strong');
   });
 
   test('indexes as @actifit with rewards + badge_rule stored; any other signer is refused the def_ id', async () => {

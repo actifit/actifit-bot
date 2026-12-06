@@ -52,6 +52,9 @@ function buildCreateOp(p = {}) {
 		scoring: p.scoring,
 		rewards: p.rewards || null,
 		pool_ref: p.pool_ref || null,
+		// Routine content + weekly schedule (#203), only when given.
+		...(p.routine_id !== undefined ? { routine_id: p.routine_id } : {}),
+		...(p.schedule !== undefined ? { schedule: p.schedule } : {}),
 	};
 }
 

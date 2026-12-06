@@ -36,6 +36,8 @@
 const arenaTier = require('./arena_tier');
 // Load-time safe (requires nothing): used only for isSelfReportedMetric.
 const arenaVerify = require('./arena_verify');
+// Load-time safe (files are read lazily): only the routine id format is used.
+const arenaRoutines = require('./arena_routines');
 
 // ---- on-chain op namespace + names (§3.10) -------------------------------
 
@@ -264,6 +266,41 @@ function validateArenaOp(op) {
 					errors.push(`challenge_create: scoring.threshold for "${scoring.metric}" must be a whole number of days between 1 and the window length`);
 				}
 			}
+			// Routine content + weekly schedule (Trello #203). `routine_id` names the
+			// routine file served by GET /arena/routines/:id; only its FORMAT is checked
+			// here, never that the file exists: an op on chain is permanent, and content
+			// may ship after the challenge is broadcast (clients fall back gracefully).
+			// `routine_sessions` = check-ins only on the scheduled UTC weekdays; it needs
+			// a schedule whose session count matches the window, and a routine.
+			if (op.routine_id !== undefined) {
+				if (!(typeof op.routine_id === 'string' && arenaRoutines.ID_RE.test(op.routine_id))) {
+					errors.push('challenge_create: routine_id must be 1-60 of a-z, 0-9, _');
+				} else if (!arenaVerify.isSelfReportedMetric(scoring.metric)) {
+					errors.push('challenge_create: routine_id is only for routine (check-in) challenges');
+				}
+			}
+			if (scoring.metric === 'routine_sessions') {
+				if (op.routine_id === undefined) errors.push('challenge_create: routine_sessions needs a routine_id');
+				const sched = op.schedule;
+				if (!arenaVerify.isValidSchedule(sched)) {
+					errors.push(`challenge_create: routine_sessions needs schedule.days, distinct weekdays from ${arenaVerify.WEEKDAYS.join(', ')}`);
+				} else {
+					const sessions = arenaVerify.scheduledDays(sched, op.window).length;
+					if (!sessions) {
+						errors.push('challenge_create: the window holds no scheduled session days');
+					} else if (Date.parse(op.window.end) - Date.parse(op.window.start) > 366 * 86400000) {
+						errors.push('challenge_create: a routine_sessions window can be at most 366 days');
+					} else if (sched.sessions !== sessions) {
+						errors.push(`challenge_create: schedule.sessions must equal the scheduled days in the window (${sessions})`);
+					}
+					const th = scoring.threshold;
+					if (sessions && Number.isInteger(th) && th > sessions) {
+						errors.push(`challenge_create: scoring.threshold (${th}) is more than the ${sessions} scheduled sessions`);
+					}
+				}
+			} else if (op.schedule !== undefined) {
+				errors.push('challenge_create: schedule is only for the routine_sessions metric');
+			}
 			// Optional badge award rule (who earns a named badge at settlement).
 			if (op.badge_rule !== undefined && !BADGE_RULES.includes(op.badge_rule)) {
 				errors.push(`challenge_create: invalid badge_rule "${op.badge_rule}"`);
@@ -438,6 +475,9 @@ async function indexArenaOp(db, chainOp, opts = {}) {
 				window: pick(op.window, ['start', 'end', 'tz']),
 				entry: buildEntry(op.entry),
 				scoring: pick(op.scoring, ['metric', 'rule', 'threshold']),
+				// Routine content id + weekly schedule (Trello #203); whitelisted shapes only.
+				...(op.routine_id !== undefined ? { routine_id: op.routine_id } : {}),
+				...(op.schedule !== undefined ? { schedule: { days: [...op.schedule.days], sessions: op.schedule.sessions } } : {}),
 				rewards: op.rewards || null,
 				badge_rule: op.badge_rule || null,
 				pool_ref: poolRef,
@@ -569,6 +609,8 @@ async function indexArenaOp(db, chainOp, opts = {}) {
 			const r = await arenaVerify.recordCompletion(db, {
 				challengeId: op.challenge_id, entity: signer, window: ch.window,
 				at: blockDay, source: { trx_id, block_num },
+				// routine_sessions: a check-in on an unscheduled weekday is refused.
+				...(ch.scoring && ch.scoring.metric === 'routine_sessions' ? { schedule: ch.schedule || {} } : {}),
 			});
 			if (!r.ok) return { ok: false, reason: r.reason };
 			return { ok: true, action: 'checked_in', day: r.day, ...(r.created ? {} : { noop: true }) };
