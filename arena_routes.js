@@ -18,6 +18,7 @@
 const express = require('express');
 const arenaApi = require('./arena_api');
 const arenaWrite = require('./arena_write');
+const arenaRoutines = require('./arena_routines');
 
 function intOr(v, dflt) {
 	return (v !== undefined && v !== '' && !Number.isNaN(Number(v))) ? parseInt(v, 10) : dflt;
@@ -78,6 +79,19 @@ function registerArenaRoutes(app, getDb, opts = {}) {
 		try {
 			res.send(await arenaApi.getShop(getDb(), { inStockOnly: req.query.inStockOnly === 'true' }));
 		} catch (err) { fail(res, 'arena_shop', err); }
+	});
+
+	// Routine content for a challenge's `routine_id` (Trello #203). Static files, so
+	// clients may cache: a short max-age plus an ETag (If-None-Match -> 304).
+	app.get('/arena/routines/:id', ...mw, (req, res) => {
+		try {
+			const r = arenaRoutines.getRoutine(req.params.id);
+			if (!r) return res.status(404).send({ error: 'not found' });
+			res.set('Cache-Control', 'public, max-age=300');
+			res.set('ETag', r.etag);
+			if (req.fresh) return res.status(304).end();
+			res.send(r.body);
+		} catch (err) { fail(res, 'arena_routine', err); }
 	});
 
 	app.get('/arena/pools/:id', ...mw, async (req, res) => {

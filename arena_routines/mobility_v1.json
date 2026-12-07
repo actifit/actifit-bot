@@ -1,0 +1,71 @@
+{
+  "id": "mobility_v1",
+  "version": 1,
+  "title": "14-Day Mobility routine",
+  "minutes": 6,
+  "safety": "Stay in a comfortable range. Stop if anything pinches in the hip.",
+  "default_level": "standard",
+  "art": { "base": "https://actifit.io/img/arena/moves/" },
+  "levels": {
+    "standard": {
+      "moves": [
+        {
+          "key": "couch-knee-drop",
+          "name": "Couch knee drop",
+          "focus": "Hip flexors",
+          "dose": { "type": "reps", "value": 20, "per_side": true },
+          "cues": [
+            "Sit on the couch with one leg folded on the seat beside you",
+            "Lower that knee to the floor into a half-kneel, then come back up",
+            "Put a cushion under the knee if the floor is hard"
+          ]
+        },
+        {
+          "key": "figure4-hip-thrust",
+          "name": "Figure-4 hip thrust",
+          "focus": "Glutes and outer hip",
+          "dose": { "type": "reps", "value": 20, "per_side": true },
+          "cues": [
+            "Hands on the seat behind you, one ankle resting on the other knee",
+            "Keep the ankle on the knee the whole time",
+            "Dip your hips low in front of the couch, then thrust them up and forward"
+          ]
+        },
+        {
+          "key": "seated-windshield-wipers",
+          "name": "Seated windshield wipers",
+          "focus": "Hip rotation",
+          "dose": { "type": "reps", "value": 15 },
+          "cues": [
+            "Sit on the couch edge, feet planted wide",
+            "Lean back slightly, hands on the seat behind you",
+            "Let both knees sway to one side, then the other"
+          ]
+        },
+        {
+          "key": "couch-hip-lift",
+          "name": "Couch hip lift",
+          "focus": "Glutes",
+          "dose": { "type": "reps", "value": 10 },
+          "cues": [
+            "Sit on the floor in front of the couch, hands on the seat behind you",
+            "Press through your heels and lift your hips",
+            "Lower slowly and repeat"
+          ]
+        },
+        {
+          "key": "tabletop-kicks",
+          "name": "Tabletop kicks",
+          "focus": "Hip control",
+          "dose": { "type": "reps", "value": 8, "per_side": true },
+          "cues": [
+            "Hands on the seat behind you, hips lifted forward into a tabletop",
+            "Drive one knee up, then kick that leg straight forward",
+            "Pull it back, plant the foot, and switch sides"
+          ]
+        }
+      ]
+    }
+  },
+  "i18n": {}
+}
