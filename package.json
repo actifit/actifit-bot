@@ -58,6 +58,6 @@
   "author": "cryptouru",
   "license": "MIT",
   "overrides": {
-    "ws": "^8.20.0"
+    "ws": "^8.23.1"
   }
 }
