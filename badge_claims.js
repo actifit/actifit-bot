@@ -49,22 +49,44 @@ function legacyClaimable(facts, claimed) {
 	return out;
 }
 
-/** First-wave badges claimable now, from badges.progress(). */
+/**
+ * First-wave badges claimable now: every level a family has reached above the ones held
+ * (claimed in order, one at a time, as the older activity levels are), and each limited
+ * badge inside its claim window. Listing them all keeps the count and the reminder whole:
+ * a 900-day streak hears about On Fire 1-5 once, not five times.
+ */
 function familyClaimable(stats, claimed, now = Date.now()) {
 	const p = badges.progress(stats, claimed, now);
-	const names = {};
-	for (const f of badges.FAMILIES) names[f.id] = f.name;
-	for (const l of badges.LIMITED) names[l.id] = l.name;
 	const out = [];
-	for (const f of p.families) {
-		if (f.next && f.next.claimable) out.push({ badge: f.next.badge, name: names[f.id] + ' level ' + f.next.level });
+	for (const f of badges.FAMILIES) {
+		const fp = p.families.find((x) => x.id === f.id);
+		for (let level = (fp ? fp.claimedLevel : 0) + 1; level <= f.tiers.length; level++) {
+			if (!(stats[f.stat] >= f.tiers[level - 1])) break;
+			out.push({ badge: f.id + '_lev_' + level, name: f.name + ' level ' + level });
+		}
 	}
-	for (const l of p.limited) if (l.claimable) out.push({ badge: l.id, name: names[l.id] });
+	for (const l of p.limited) {
+		if (l.claimable) out.push({ badge: l.id, name: (badges.LIMITED.find((x) => x.id === l.id) || {}).name || l.id });
+	}
 	return out;
 }
 
-/** The older badges' facts for one user (one profile view or one API call). */
-async function legacyFacts(db, user) {
+const FACTS_TTL_MS = 10 * 60 * 1000;
+const FACTS_CACHE_MAX = 5000;
+const factsCache = new Map();
+
+/** The older badges' facts for one user, cached 10 minutes like badges.userStats. */
+async function legacyFacts(db, user, now = Date.now()) {
+	const hit = factsCache.get(user);
+	if (hit && now - hit.at < FACTS_TTL_MS) return hit.facts;
+	const facts = await readLegacyFacts(db, user);
+	factsCache.delete(user);
+	if (factsCache.size >= FACTS_CACHE_MAX) factsCache.delete(factsCache.keys().next().value);
+	factsCache.set(user, { at: now, facts });
+	return facts;
+}
+
+async function readLegacyFacts(db, user) {
 	const tx = db.collection('token_transactions');
 	const [rewardedCount, iso, lucky, charity] = await Promise.all([
 		tx.countDocuments({ reward_activity: 'Post', user }),
@@ -78,7 +100,7 @@ async function legacyFacts(db, user) {
 /** Everything `user` can claim now: [{ badge, name }], first wave first. */
 async function claimableFor(db, user, { now = Date.now(), facts = null } = {}) {
 	const [stats, claimed, legacy] = await Promise.all([
-		badges.userStats(db, user, now), badges.claimedSet(db, user), facts ? Promise.resolve(facts) : legacyFacts(db, user),
+		badges.userStats(db, user, now), badges.claimedSet(db, user), facts ? Promise.resolve(facts) : legacyFacts(db, user, now),
 	]);
 	return familyClaimable(stats, claimed, now).concat(legacyClaimable(legacy, claimed));
 }
@@ -97,15 +119,18 @@ function reminderText(fresh, total) {
  * `max` caps notifications per run, so the first run's backlog spreads over a few days.
  * @param notify async (user, details, url) => true once the inbox entry is written
  */
-async function runReminders(db, notify, { now = Date.now(), days = 7, max = 300, log = console.log } = {}) {
+async function runReminders(db, notify, { now = Date.now(), days = 7, max = 300, pauseMs = 25, log = console.log } = {}) {
+	const started = Date.now();
 	const since = new Date(now - days * 86400000);
 	const authors = (await db.collection('verified_posts').distinct('author', { date: { $gte: since } }))
 		.filter((u) => typeof u === 'string' && USER_RE.test(u)).sort();
-	// the older badges' facts in bulk: one read each, not one per user
+	// the older badges' facts in bulk: one read each, not one per user. Lucky winners are
+	// looked up for this run's authors only ({user} is indexed; a bare reward_activity
+	// filter would read every rewarded report in the ledger).
 	const tx = db.collection('token_transactions');
 	const [isoUsers, luckyUsers, charityUsers] = await Promise.all([
 		db.collection('iso_participants').distinct('user', {}),
-		tx.distinct('user', { reward_activity: 'Post', lucky_winner: 1 }),
+		authors.length ? tx.distinct('user', { user: { $in: authors }, reward_activity: 'Post', lucky_winner: 1 }) : [],
 		tx.distinct('giver', { reward_activity: 'Charity Post' }),
 	]);
 	const iso = new Set(isoUsers);
@@ -115,9 +140,11 @@ async function runReminders(db, notify, { now = Date.now(), days = 7, max = 300,
 	if (typeof reminders.createIndex === 'function') {
 		await reminders.createIndex({ user: 1, badge: 1 }, { unique: true }).catch((err) => log('badge_reminders index: ' + (err && err.message)));
 	}
-	const summary = { users: authors.length, notified: 0, badges: 0, failed: 0, capped: false };
+	const summary = { users: authors.length, notified: 0, badges: 0, failed: 0, capped: false, ms: 0 };
 	for (const user of authors) {
 		if (summary.notified >= max) { summary.capped = true; break; }
+		// one user at a time with a short pause: a background job, never a burst on Mongo
+		if (pauseMs) await new Promise((r) => setTimeout(r, pauseMs));
 		try {
 			const rewardedCount = await tx.countDocuments({ reward_activity: 'Post', user });
 			const facts = { rewardedCount, iso: iso.has(user), lucky: lucky.has(user), charity: charity.has(user) };
@@ -127,12 +154,18 @@ async function runReminders(db, notify, { now = Date.now(), days = 7, max = 300,
 				.project({ _id: 0, badge: 1 }).toArray()).map((r) => r.badge));
 			const fresh = list.filter((b) => !told.has(b.badge));
 			if (!fresh.length) continue;
-			const sent = await notify(user, reminderText(fresh, list.length), 'https://actifit.io/' + user + '?tab=badges');
-			// false: notifications switched off, or the inbox write failed. Nothing is
-			// remembered, so a later run tries again (and sends nothing while they stay off).
-			if (sent !== true) continue;
-			await reminders.insertMany(fresh.map((b) => ({ user, badge: b.badge, date: new Date(now) })), { ordered: false })
+			// remembered BEFORE sending, so a failure after the send can never repeat it
+			const rows = fresh.map((b) => ({ user, badge: b.badge, date: new Date(now) }));
+			await reminders.insertMany(rows, { ordered: false })
 				.catch((err) => { if (!(err && err.code === 11000)) throw err; });
+			const sent = await notify(user, reminderText(fresh, list.length), 'https://actifit.io/' + user + '?tab=badges')
+				.catch((err) => { log('badge reminder send for ' + user + ' failed: ' + (err && err.message)); return false; });
+			// false: notifications switched off, or the inbox write failed. Forgotten again,
+			// so a later run tries again (and sends nothing while they stay off).
+			if (sent !== true) {
+				await reminders.deleteMany({ user, badge: { $in: fresh.map((b) => b.badge) }, date: new Date(now) });
+				continue;
+			}
 			summary.notified++;
 			summary.badges += fresh.length;
 		} catch (err) {
@@ -140,10 +173,15 @@ async function runReminders(db, notify, { now = Date.now(), days = 7, max = 300,
 			log('badge reminder for ' + user + ' failed: ' + (err && err.message ? err.message : err));
 		}
 	}
+	summary.ms = Date.now() - started;
 	return summary;
+}
+
+function resetForTests() {
+	factsCache.clear();
 }
 
 module.exports = {
 	REWARDED_RULES, REWARDED_PREFIX, rewardedLevel, legacyClaimable, familyClaimable, legacyFacts, claimableFor,
-	reminderText, runReminders, USER_RE,
+	reminderText, runReminders, USER_RE, resetForTests,
 };

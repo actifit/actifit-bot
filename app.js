@@ -5982,19 +5982,8 @@ app.get('/claimBadge/', checkHdrs, async function (req, res) {
 			//console.log('activityCount:'+activityCount);
 			let badgeLevel = req.query.badge.replace(rew_activity_badge,'');
 			//console.log('badgeLevel:'+badgeLevel);
-			let rewarded_posts_rules = [
-									[9,0],
-									[29,1],
-									[59,2],
-									[89,3],
-									[119,4],
-									[179,5],
-									[359,6],
-									[539,7],
-									[719,8],
-									[1079,9],
-									[1080,10]
-								];
+			// shared with badge_claims.js, which lists the levels this accepts
+			let rewarded_posts_rules = badgeClaims.REWARDED_RULES;
 			rewarded_posts_rules.some(function (item){
 				//console.log(item);
 				//if we are attempting to claim the proper activity count passing level at proper matching level, proceed

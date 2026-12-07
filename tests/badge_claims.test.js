@@ -14,6 +14,16 @@ const zeroStats = () => {
 };
 
 describe('rewardedLevel matches the /claimBadge rules', () => {
+	// the same check /claimBadge runs (app.js), on the shared REWARDED_RULES
+	const claimAccepts = (count, level) => bc.REWARDED_RULES.some((item) => parseInt(count) > item[0] && parseInt(level) == item[1] + 1);
+	test('a level is listed exactly when /claimBadge accepts it', () => {
+		for (const count of [0, 9, 10, 29, 30, 59, 60, 1079, 1080, 1081, 4000]) {
+			for (let level = 1; level <= 10; level++) {
+				expect(level <= bc.rewardedLevel(count)).toBe(claimAccepts(count, level));
+			}
+		}
+	});
+
 	test.each([[0, 0], [9, 0], [10, 1], [29, 1], [30, 2], [1079, 9], [1080, 10], [5000, 10], ['35', 2], ['', 0], [null, 0], [undefined, 0], ['x', 0]])(
 		'%p rewarded reports → level %p', (count, level) => {
 			expect(bc.rewardedLevel(count)).toBe(level);
@@ -33,16 +43,27 @@ describe('legacyClaimable', () => {
 });
 
 describe('familyClaimable', () => {
-	test('the next level of each family that reached its target, and an open limited badge', () => {
-		const stats = Object.assign(zeroStats(), { longestStreak: 923, endorphinReports: 20 });
+	test('every level a family reached above the ones held, and an open limited badge', () => {
+		const stats = Object.assign(zeroStats(), { longestStreak: 923, endorphinReports: 20, lifetimeSteps: 6000000 });
 		const list = bc.familyClaimable(stats, new Set(['on_fire_lev_1']), NOW);
 		expect(list).toEqual([
 			{ badge: 'on_fire_lev_2', name: 'On Fire level 2' },
+			{ badge: 'on_fire_lev_3', name: 'On Fire level 3' },
+			{ badge: 'on_fire_lev_4', name: 'On Fire level 4' },
+			{ badge: 'on_fire_lev_5', name: 'On Fire level 5' },
+			{ badge: 'million_stepper_lev_1', name: 'Million Stepper level 1' },
+			{ badge: 'million_stepper_lev_2', name: 'Million Stepper level 2' },
 			{ badge: 'endorphin_rush', name: 'Endorphin Rush' },
 		]);
-		// after the limited claim window only the family is left
+		// after the limited claim window the families are left
 		expect(bc.familyClaimable(stats, new Set(['on_fire_lev_1']), Date.parse('2027-02-01T00:00:00Z')).map((b) => b.badge))
-			.toEqual(['on_fire_lev_2']);
+			.not.toContain('endorphin_rush');
+		// every listed badge is one badges.canClaim accepts once the ones before it are held
+		const held = new Set(['on_fire_lev_1']);
+		for (const b of list) {
+			expect(badges.canClaim(b.badge, stats, held, NOW)).toMatchObject({ ok: true });
+			held.add(b.badge);
+		}
 	});
 });
 
@@ -74,6 +95,12 @@ function fakeDb({ authors, rewarded = {}, iso = [], lucky = [], charity = [], re
 					createIndex: async () => {},
 					find: (q) => cursor(reminders.filter((r) => r.user === q.user && q.badge.$in.includes(r.badge))),
 					insertMany: async (docs) => { reminders.push(...docs); },
+					deleteMany: async (q) => {
+						for (let i = reminders.length - 1; i >= 0; i--) {
+							const r = reminders[i];
+							if (r.user === q.user && q.badge.$in.includes(r.badge) && +r.date === +q.date) reminders.splice(i, 1);
+						}
+					},
 				};
 			}
 			throw new Error('unexpected collection ' + name);
@@ -96,21 +123,21 @@ describe('runReminders', () => {
 		stats.alice = { longestStreak: 10 };
 		const db = fakeDb({ authors: ['alice', 'bob', 'Not A User'], rewarded: { alice: 12 }, iso: ['bob'] });
 		const notify = jest.fn(async () => true);
-		const first = await bc.runReminders(db, notify, { now: NOW, log: () => {} });
+		const first = await bc.runReminders(db, notify, { now: NOW, pauseMs: 0, log: () => {} });
 		expect(first).toMatchObject({ users: 2, notified: 2, badges: 3, failed: 0, capped: false });
 		expect(notify).toHaveBeenCalledWith('alice', 'You have 2 badges ready to claim, including On Fire level 1. Claim them on your Actifit profile.',
 			'https://actifit.io/alice?tab=badges');
 		expect(notify).toHaveBeenCalledWith('bob', 'You earned the ISO badge. Claim it on your Actifit profile.', 'https://actifit.io/bob?tab=badges');
 
 		notify.mockClear();
-		const again = await bc.runReminders(db, notify, { now: NOW + 86400000, log: () => {} });
+		const again = await bc.runReminders(db, notify, { now: NOW + 86400000, pauseMs: 0, log: () => {} });
 		expect(again.notified).toBe(0);
 		expect(notify).not.toHaveBeenCalled();
 
 		// a newly reached level is announced, and the total counts the older unclaimed ones too
 		stats.alice = { longestStreak: 40 };
 		claimed.alice = ['on_fire_lev_1'];
-		await bc.runReminders(db, notify, { now: NOW + 2 * 86400000, log: () => {} });
+		await bc.runReminders(db, notify, { now: NOW + 2 * 86400000, pauseMs: 0, log: () => {} });
 		expect(notify).toHaveBeenCalledTimes(1);
 		expect(notify.mock.calls[0][1]).toBe('You have 2 badges ready to claim, including On Fire level 2. Claim them on your Actifit profile.');
 	});
@@ -118,17 +145,25 @@ describe('runReminders', () => {
 	test('notifications switched off: nothing is remembered, so nothing is lost', async () => {
 		const db = fakeDb({ authors: ['bob'], iso: ['bob'] });
 		const off = jest.fn(async () => false);
-		expect((await bc.runReminders(db, off, { now: NOW, log: () => {} })).notified).toBe(0);
+		expect((await bc.runReminders(db, off, { now: NOW, pauseMs: 0, log: () => {} })).notified).toBe(0);
 		expect(db.reminders).toEqual([]);
 		const on = jest.fn(async () => true);
-		expect((await bc.runReminders(db, on, { now: NOW, log: () => {} })).notified).toBe(1);
+		expect((await bc.runReminders(db, on, { now: NOW, pauseMs: 0, log: () => {} })).notified).toBe(1);
+	});
+
+	test('a send that throws is forgotten again, and the run goes on', async () => {
+		const db = fakeDb({ authors: ['amy', 'bob'], iso: ['amy', 'bob'] });
+		const notify = jest.fn(async (user) => { if (user === 'amy') throw new Error('fcm'); return true; });
+		const s = await bc.runReminders(db, notify, { now: NOW, pauseMs: 0, log: () => {} });
+		expect(s.notified).toBe(1);
+		expect(db.reminders.map((r) => r.user)).toEqual(['bob']);
 	});
 
 	test('the per-run cap leaves the rest for the next run', async () => {
 		const db = fakeDb({ authors: ['amy', 'bob', 'cat'], iso: ['amy', 'bob', 'cat'] });
 		const notify = jest.fn(async () => true);
-		expect(await bc.runReminders(db, notify, { now: NOW, max: 2, log: () => {} })).toMatchObject({ notified: 2, capped: true });
-		expect(await bc.runReminders(db, notify, { now: NOW, max: 2, log: () => {} })).toMatchObject({ notified: 1, capped: false });
+		expect(await bc.runReminders(db, notify, { now: NOW, max: 2, pauseMs: 0, log: () => {} })).toMatchObject({ notified: 2, capped: true });
+		expect(await bc.runReminders(db, notify, { now: NOW, max: 2, pauseMs: 0, log: () => {} })).toMatchObject({ notified: 1, capped: false });
 		expect(notify.mock.calls.map((c) => c[0])).toEqual(['amy', 'bob', 'cat']);
 	});
 
@@ -136,14 +171,14 @@ describe('runReminders', () => {
 		const db = fakeDb({ authors: ['amy', 'bob'], iso: ['amy', 'bob'] });
 		badges.userStats.mockImplementation(async (d, user) => { if (user === 'amy') throw new Error('boom'); return zeroStats(); });
 		const log = jest.fn();
-		const s = await bc.runReminders(db, jest.fn(async () => true), { now: NOW, log });
+		const s = await bc.runReminders(db, jest.fn(async () => true), { now: NOW, pauseMs: 0, log });
 		expect(s).toMatchObject({ notified: 1, failed: 1 });
 		expect(log).toHaveBeenCalledWith(expect.stringContaining('amy'));
 	});
 });
 
 describe('claimableFor (the /badgeClaimable answer)', () => {
-	afterEach(() => jest.restoreAllMocks());
+	afterEach(() => { jest.restoreAllMocks(); bc.resetForTests(); });
 	test('first wave first, then the older badges, read per user', async () => {
 		jest.spyOn(badges, 'userStats').mockResolvedValue(Object.assign(zeroStats(), { lifetimeSteps: 2000000 }));
 		jest.spyOn(badges, 'claimedSet').mockResolvedValue(new Set());
