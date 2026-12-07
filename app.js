@@ -10,6 +10,7 @@ const sessionToken = require('./session_token');
 const afitBalance = require('./afit_balance');
 const adReward = require('./ad_reward');
 const badges = require('./badges');
+const badgeClaims = require('./badge_claims');
 const threespeakUpload = require('./threespeak_upload');
 const aiProxy = require('./ai_proxy');
 const afitTransfers = require('./afit_transfers');
@@ -1538,6 +1539,30 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 	}
 }
 
+// Badge claim reminders (badge_claims.js): once a day, users who posted in the last week
+// hear once per badge that they have badges to claim (inbox + push, category 'badges', so
+// they can switch it off). SECOND_API only, so one server sends them. ON by default; set
+// badge_reminders_enabled: false in api2's config.json and pm2 restart app to stop it.
+if (process.env.BOT_THREAD == 'SECOND_API' && !(config.badge_reminders_enabled === false || config.badge_reminders_enabled === 'false')){
+	const reminderCron = config.badge_reminders_cron || '10 15 * * *';
+	let reminderRunning = false;
+	schedule.scheduleJob(reminderCron, async function(){
+		if (reminderRunning) return;
+		reminderRunning = true;
+		try{
+			const summary = await badgeClaims.runReminders(db,
+				(user, details, url) => utils.sendNotification(db, user, 'actifit', 'badge_claim', 'badges', details, url),
+				{ max: Number(config.badge_reminders_max) || 300 });
+			console.log('badge reminders: ' + JSON.stringify(summary));
+		}catch(err){
+			console.log('badge reminders failed: ' + (err && err.message ? err.message : err));
+		}finally{
+			reminderRunning = false;
+		}
+	});
+	console.log('Badge claim reminders scheduled (' + reminderCron + ')');
+}
+
 // Legacy MAIN-gated dyno restarts. BOT_THREAD is not set to 'MAIN' on any
 // app.js process any more (api is unset, api2 is SECOND_API, Heroku is unset),
 // so these do not currently run. Kept as-is and deliberately NOT moved onto
@@ -2730,6 +2755,8 @@ app.get('/notificationTypes/', async function (req, res) {
 	// predates it, so the settings screens always offer the opt-out.
 	const types = Array.isArray(config.notificationTypes) ? config.notificationTypes.slice() : [];
 	if (!types.some((t) => t && t.category === 'arena')) types.push({ category: 'arena', name: 'Arena' });
+	// badge claim reminders (badge_claims.js) use 'badges'
+	if (!types.some((t) => t && t.category === 'badges')) types.push({ category: 'badges', name: 'Badges' });
 	res.send(types);
 });
 
@@ -5888,6 +5915,20 @@ app.get('/badgeProgress/:user', arenaReadRateLimit, async function (req, res) {
 		res.send(Object.assign({ status: 'success', user }, badges.progress(stats, claimed)));
 	}catch(err){
 		console.log('badgeProgress', err && err.message ? err.message : err);
+		res.send({status: 'error'});
+	}
+});
+
+/* everything a user can claim now, first wave and older badges: the website's nudge and the
+   apps' dashboard card (see badge_claims.js) */
+app.get('/badgeClaimable/:user', arenaReadRateLimit, async function (req, res) {
+	const user = String(req.params.user || '');
+	if (!badgeClaims.USER_RE.test(user)) return res.send({status: 'error'});
+	try{
+		const list = await badgeClaims.claimableFor(db, user);
+		res.send({ status: 'success', user, count: list.length, badges: list });
+	}catch(err){
+		console.log('badgeClaimable', err && err.message ? err.message : err);
 		res.send({status: 'error'});
 	}
 });
