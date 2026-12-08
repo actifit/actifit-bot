@@ -1552,7 +1552,7 @@ if (process.env.BOT_THREAD == 'SECOND_API' && !(config.badge_reminders_enabled =
 		try{
 			const summary = await badgeClaims.runReminders(db,
 				(user, details, url) => utils.sendNotification(db, user, 'actifit', 'badge_claim', 'badges', details, url),
-				{ max: Number(config.badge_reminders_max) || 300 });
+				{ max: Number.isInteger(config.badge_reminders_max) && config.badge_reminders_max >= 0 ? config.badge_reminders_max : 300 });
 			console.log('badge reminders: ' + JSON.stringify(summary));
 		}catch(err){
 			console.log('badge reminders failed: ' + (err && err.message ? err.message : err));

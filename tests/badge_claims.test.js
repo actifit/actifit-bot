@@ -24,6 +24,12 @@ describe('rewardedLevel matches the /claimBadge rules', () => {
 		}
 	});
 
+	test('level 11: /claimBadge still accepts it past 1080 reports, but it is never listed (no art, no client offers it)', () => {
+		expect(bc.REWARDED_RULES.some((item) => 1081 > item[0] && 11 == item[1] + 1)).toBe(true);
+		expect(bc.rewardedLevel(1081)).toBe(10);
+		expect(bc.legacyClaimable({ rewardedCount: 5000 }, new Set()).map((b) => b.badge)).not.toContain('rewarded_activity_lev_11');
+	});
+
 	test.each([[0, 0], [9, 0], [10, 1], [29, 1], [30, 2], [1079, 9], [1080, 10], [5000, 10], ['35', 2], ['', 0], [null, 0], [undefined, 0], ['x', 0]])(
 		'%p rewarded reports → level %p', (count, level) => {
 			expect(bc.rewardedLevel(count)).toBe(level);
@@ -36,6 +42,10 @@ describe('legacyClaimable', () => {
 		const list = bc.legacyClaimable({ rewardedCount: 65, iso: true, lucky: false, charity: true }, claimed);
 		expect(list.map((b) => b.badge)).toEqual(['rewarded_activity_lev_2', 'rewarded_activity_lev_3', 'iso']);
 		expect(list[0].name).toBe('Rewarded Activity level 2');
+	});
+	test('a skipped lower level is listed (levels can be held out of order)', () => {
+		const list = bc.legacyClaimable({ rewardedCount: 200 }, new Set(['rewarded_activity_lev_3']));
+		expect(list.map((b) => b.badge)).toEqual(['rewarded_activity_lev_1', 'rewarded_activity_lev_2', 'rewarded_activity_lev_4', 'rewarded_activity_lev_5', 'rewarded_activity_lev_6']);
 	});
 	test('nothing earned, nothing listed', () => {
 		expect(bc.legacyClaimable({ rewardedCount: 3 }, new Set())).toEqual([]);
