@@ -57,6 +57,7 @@ describe('routine content files', () => {
 			for (const mv of moves) {
 				expect(mv.dose.type).toBe('hold');
 				expect(mv.dose.value).toBe(mv.key === 'doorway-push' ? push[lvl] : hold[lvl]);
+				expect(mv.dose.sets).toBe(mv.key === 'doorway-push' ? 5 : 4);
 			}
 			// split squat is held on each leg; the others are not
 			expect(moves.map((x) => !!x.dose.per_side)).toEqual([false, true, false, false]);
@@ -66,6 +67,7 @@ describe('routine content files', () => {
 		expect(cues('doorway-push')).toMatch(/backs of your wrists outward/);
 		expect(cues('doorway-push')).toMatch(/Try to lift your arms out to the sides; the door frame stops them/);
 		expect(cues('hollow-body-hold')).toMatch(/lower back.*into the floor/);
+		expect(cues('doorway-push')).toMatch(/High blood pressure\? Push at about half effort/);
 	});
 });
 

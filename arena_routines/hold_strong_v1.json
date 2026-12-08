@@ -53,7 +53,7 @@
         {
           "key": "doorway-push",
           "name": "Doorway push",
-          "focus": "Shoulders and upper back",
+          "focus": "Shoulders",
           "dose": {
             "type": "hold",
             "value": 3,
@@ -66,7 +66,8 @@
             "Try to lift your arms out to the sides; the door frame stops them",
             "Keep your wrists straight and your shoulders down",
             "Push all out for the whole count while breathing out; never hold your breath",
-            "Rest 30 to 60 seconds between pushes"
+            "Rest 45 seconds between pushes; take up to 60 if you need it",
+            "High blood pressure? Push at about half effort instead of all out"
           ]
         },
         {
@@ -133,7 +134,7 @@
         {
           "key": "doorway-push",
           "name": "Doorway push",
-          "focus": "Shoulders and upper back",
+          "focus": "Shoulders",
           "dose": {
             "type": "hold",
             "value": 4,
@@ -146,7 +147,8 @@
             "Try to lift your arms out to the sides; the door frame stops them",
             "Keep your wrists straight and your shoulders down",
             "Push all out for the whole count while breathing out; never hold your breath",
-            "Rest 30 to 60 seconds between pushes"
+            "Rest 45 seconds between pushes; take up to 60 if you need it",
+            "High blood pressure? Push at about half effort instead of all out"
           ]
         },
         {
@@ -213,7 +215,7 @@
         {
           "key": "doorway-push",
           "name": "Doorway push",
-          "focus": "Shoulders and upper back",
+          "focus": "Shoulders",
           "dose": {
             "type": "hold",
             "value": 5,
@@ -226,7 +228,8 @@
             "Try to lift your arms out to the sides; the door frame stops them",
             "Keep your wrists straight and your shoulders down",
             "Push all out for the whole count while breathing out; never hold your breath",
-            "Rest 30 to 60 seconds between pushes"
+            "Rest 45 seconds between pushes; take up to 60 if you need it",
+            "High blood pressure? Push at about half effort instead of all out"
           ]
         },
         {
