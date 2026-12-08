@@ -10,6 +10,7 @@ const sessionToken = require('./session_token');
 const afitBalance = require('./afit_balance');
 const adReward = require('./ad_reward');
 const badges = require('./badges');
+const badgeClaims = require('./badge_claims');
 const threespeakUpload = require('./threespeak_upload');
 const aiProxy = require('./ai_proxy');
 const afitTransfers = require('./afit_transfers');
@@ -1538,6 +1539,30 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 	}
 }
 
+// Badge claim reminders (badge_claims.js): once a day, users who posted in the last week
+// hear once per badge that they have badges to claim (inbox + push, category 'badges', so
+// they can switch it off). SECOND_API only, so one server sends them. ON by default; set
+// badge_reminders_enabled: false in api2's config.json and pm2 restart app to stop it.
+if (process.env.BOT_THREAD == 'SECOND_API' && !(config.badge_reminders_enabled === false || config.badge_reminders_enabled === 'false')){
+	const reminderCron = config.badge_reminders_cron || '10 15 * * *';
+	let reminderRunning = false;
+	schedule.scheduleJob(reminderCron, async function(){
+		if (reminderRunning) return;
+		reminderRunning = true;
+		try{
+			const summary = await badgeClaims.runReminders(db,
+				(user, details, url) => utils.sendNotification(db, user, 'actifit', 'badge_claim', 'badges', details, url),
+				{ max: Number.isInteger(config.badge_reminders_max) && config.badge_reminders_max >= 0 ? config.badge_reminders_max : 300 });
+			console.log('badge reminders: ' + JSON.stringify(summary));
+		}catch(err){
+			console.log('badge reminders failed: ' + (err && err.message ? err.message : err));
+		}finally{
+			reminderRunning = false;
+		}
+	});
+	console.log('Badge claim reminders scheduled (' + reminderCron + ')');
+}
+
 // Legacy MAIN-gated dyno restarts. BOT_THREAD is not set to 'MAIN' on any
 // app.js process any more (api is unset, api2 is SECOND_API, Heroku is unset),
 // so these do not currently run. Kept as-is and deliberately NOT moved onto
@@ -2730,6 +2755,8 @@ app.get('/notificationTypes/', async function (req, res) {
 	// predates it, so the settings screens always offer the opt-out.
 	const types = Array.isArray(config.notificationTypes) ? config.notificationTypes.slice() : [];
 	if (!types.some((t) => t && t.category === 'arena')) types.push({ category: 'arena', name: 'Arena' });
+	// badge claim reminders (badge_claims.js) use 'badges'
+	if (!types.some((t) => t && t.category === 'badges')) types.push({ category: 'badges', name: 'Badges' });
 	res.send(types);
 });
 
@@ -5892,6 +5919,20 @@ app.get('/badgeProgress/:user', arenaReadRateLimit, async function (req, res) {
 	}
 });
 
+/* everything a user can claim now, first wave and older badges: the website's nudge and the
+   apps' dashboard card (see badge_claims.js) */
+app.get('/badgeClaimable/:user', arenaReadRateLimit, async function (req, res) {
+	const user = String(req.params.user || '');
+	if (!badgeClaims.USER_RE.test(user)) return res.send({status: 'error'});
+	try{
+		const list = await badgeClaims.claimableFor(db, user);
+		res.send({ status: 'success', user, count: list.length, badges: list });
+	}catch(err){
+		console.log('badgeClaimable', err && err.message ? err.message : err);
+		res.send({status: 'error'});
+	}
+});
+
 app.get('/claimBadge/', checkHdrs, async function (req, res) {
 	if (!req.query.user || req.query.user !== req.user._id) {
 		return res.send({status: 'error'});
@@ -5941,19 +5982,8 @@ app.get('/claimBadge/', checkHdrs, async function (req, res) {
 			//console.log('activityCount:'+activityCount);
 			let badgeLevel = req.query.badge.replace(rew_activity_badge,'');
 			//console.log('badgeLevel:'+badgeLevel);
-			let rewarded_posts_rules = [
-									[9,0],
-									[29,1],
-									[59,2],
-									[89,3],
-									[119,4],
-									[179,5],
-									[359,6],
-									[539,7],
-									[719,8],
-									[1079,9],
-									[1080,10]
-								];
+			// shared with badge_claims.js, which lists the levels this accepts
+			let rewarded_posts_rules = badgeClaims.REWARDED_RULES;
 			rewarded_posts_rules.some(function (item){
 				//console.log(item);
 				//if we are attempting to claim the proper activity count passing level at proper matching level, proceed
