@@ -58,6 +58,9 @@ describe('routine content files', () => {
 				expect(mv.dose.type).toBe('hold');
 				expect(mv.dose.value).toBe(mv.key === 'doorway-push' ? push[lvl] : hold[lvl]);
 				expect(mv.dose.sets).toBe(mv.key === 'doorway-push' ? 5 : 4);
+				// rest confirmed 2026-12-08: 30 s between hold sets, 45 s between pushes, 45 s on Hard for push-up and hollow
+				const longRest = mv.key === 'doorway-push' || (lvl === 'hard' && ['push-up-hold', 'hollow-body-hold'].includes(mv.key));
+				expect(mv.dose.rest_s).toBe(longRest ? 45 : 30);
 			}
 			// split squat is held on each leg; the others are not
 			expect(moves.map((x) => !!x.dose.per_side)).toEqual([false, true, false, false]);
