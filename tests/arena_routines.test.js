@@ -43,6 +43,35 @@ describe('routine content files', () => {
 			['couch-knee-drop', 'figure4-hip-thrust', 'seated-windshield-wipers', 'couch-hip-lift', 'tabletop-kicks']);
 		expect(m.levels.standard.moves[0].dose).toEqual({ type: 'reps', value: 20, per_side: true });
 	});
+
+	test('hold_strong_v1 carries the four art keys and the doses decided 2026-12-08', () => {
+		const h = routines.getRoutine('hold_strong_v1').body;
+		const keys = ['push-up-hold', 'split-squat-hold', 'doorway-push', 'hollow-body-hold'];
+		expect(Object.keys(h.levels)).toEqual(['easy', 'standard', 'hard']);
+		expect(h.default_level).toBe('standard');
+		const hold = { easy: 20, standard: 25, hard: 40 };
+		const push = { easy: 3, standard: 4, hard: 5 };
+		for (const lvl of Object.keys(h.levels)) {
+			const moves = h.levels[lvl].moves;
+			expect(moves.map((x) => x.key)).toEqual(keys);
+			for (const mv of moves) {
+				expect(mv.dose.type).toBe('hold');
+				expect(mv.dose.value).toBe(mv.key === 'doorway-push' ? push[lvl] : hold[lvl]);
+				expect(mv.dose.sets).toBe(mv.key === 'doorway-push' ? 5 : 4);
+				// rest confirmed 2026-12-08: 30 s between hold sets, 45 s between pushes, 45 s on Hard for push-up and hollow
+				const longRest = mv.key === 'doorway-push' || (lvl === 'hard' && ['push-up-hold', 'hollow-body-hold'].includes(mv.key));
+				expect(mv.dose.rest_s).toBe(longRest ? 45 : 30);
+			}
+			// split squat is held on each leg; the others are not
+			expect(moves.map((x) => !!x.dose.per_side)).toEqual([false, true, false, false]);
+		}
+		for (const k of keys) expect(h.art.moves[k].loop).toBe('https://actifit.io/img/arena/moves/' + k + '.webp');
+		const cues = (k) => h.levels.standard.moves.find((x) => x.key === k).cues.join(' ');
+		expect(cues('doorway-push')).toMatch(/backs of your wrists outward/);
+		expect(cues('doorway-push')).toMatch(/Try to lift your arms out to the sides; the door frame stops them/);
+		expect(cues('hollow-body-hold')).toMatch(/lower back.*into the floor/);
+		expect(cues('doorway-push')).toMatch(/High blood pressure\? Push at about half effort/);
+	});
 });
 
 describe('validateRoutine', () => {
@@ -281,6 +310,11 @@ describe('broadcast refuses a routine challenge whose content is missing', () =>
 		expect(r.error).toMatch(/routine content missing for def_hold_strong \(arena_routines\/hold_strong_v1\.json\)/);
 		routines.hasRoutine.mockReturnValue(true);
 		expect(api.selectBroadcastContests(['--only', 'def_hold_strong'], now).contests.map((c) => c.id)).toEqual(['def_hold_strong']);
+	});
+
+	test('with the real hold_strong_v1.json in place, def_hold_strong can be broadcast', () => {
+		expect(routines.hasRoutine('hold_strong_v1')).toBe(true);
+		expect(api.selectBroadcastContests(['--only', 'def_hold_strong'], Date.parse('2026-12-06T00:00:00Z')).ok).toBe(true);
 	});
 
 	test('a contest without routine_id is unaffected', () => {
