@@ -1,0 +1,254 @@
+{
+  "id": "hold_strong_v1",
+  "version": 1,
+  "title": "Hold Strong routine",
+  "minutes": 15,
+  "safety": "Breathe throughout every hold and push; never hold your breath. Stop if anything hurts sharply. If you have high blood pressure or a heart condition, check with your doctor first and keep every effort comfortable.",
+  "default_level": "standard",
+  "art": {
+    "base": "https://actifit.io/img/arena/moves/"
+  },
+  "levels": {
+    "easy": {
+      "moves": [
+        {
+          "key": "push-up-hold",
+          "name": "Push-up hold",
+          "focus": "Chest, shoulders and core",
+          "dose": {
+            "type": "hold",
+            "value": 20,
+            "sets": 4,
+            "rest_s": 30
+          },
+          "cues": [
+            "Hands under your shoulders, body in one straight line from head to heels",
+            "Lower until your chest is a few inches above the floor, then hold there",
+            "Keep your elbows angled back along your sides, not flared out",
+            "Squeeze your glutes so your hips neither sag nor rise",
+            "Easier: hold with your knees on the floor",
+            "Breathe steadily; never hold your breath"
+          ]
+        },
+        {
+          "key": "split-squat-hold",
+          "name": "Split squat hold",
+          "focus": "Legs and glutes",
+          "dose": {
+            "type": "hold",
+            "value": 20,
+            "per_side": true,
+            "sets": 4,
+            "rest_s": 30
+          },
+          "cues": [
+            "Step one foot well forward and the other back, back heel up",
+            "Lower until your back knee hovers just above the floor, front knee over your ankle",
+            "Keep your torso tall and your weight through the front heel",
+            "Hold, then switch legs: each set is one hold on each leg",
+            "Easier: don't sink as low, or rest a hand on a wall or chair",
+            "Breathe steadily; never hold your breath"
+          ]
+        },
+        {
+          "key": "doorway-push",
+          "name": "Doorway push",
+          "focus": "Shoulders and upper back",
+          "dose": {
+            "type": "hold",
+            "value": 3,
+            "sets": 5,
+            "rest_s": 45
+          },
+          "cues": [
+            "Stand in a normal-width doorway, arms straight down by your sides",
+            "Press the backs of your wrists outward into the door frame at hip height",
+            "Try to lift your arms out to the sides; the door frame stops them",
+            "Keep your wrists straight and your shoulders down",
+            "Push all out for the whole count while breathing out; never hold your breath",
+            "Rest 30 to 60 seconds between pushes"
+          ]
+        },
+        {
+          "key": "hollow-body-hold",
+          "name": "Hollow body hold",
+          "focus": "Core",
+          "dose": {
+            "type": "hold",
+            "value": 20,
+            "sets": 4,
+            "rest_s": 30
+          },
+          "cues": [
+            "Lie on your back and press your lower back firmly into the floor",
+            "Lift your shoulders and legs off the floor, arms reaching overhead",
+            "Keep your lower back pressed into the floor the whole time; if it lifts, raise your legs higher or bend your knees",
+            "Easier: knees bent and arms by your sides",
+            "Breathe steadily; never hold your breath"
+          ]
+        }
+      ]
+    },
+    "standard": {
+      "moves": [
+        {
+          "key": "push-up-hold",
+          "name": "Push-up hold",
+          "focus": "Chest, shoulders and core",
+          "dose": {
+            "type": "hold",
+            "value": 25,
+            "sets": 4,
+            "rest_s": 30
+          },
+          "cues": [
+            "Hands under your shoulders, body in one straight line from head to heels",
+            "Lower until your chest is a few inches above the floor, then hold there",
+            "Keep your elbows angled back along your sides, not flared out",
+            "Squeeze your glutes so your hips neither sag nor rise",
+            "Easier: hold with your knees on the floor",
+            "Breathe steadily; never hold your breath"
+          ]
+        },
+        {
+          "key": "split-squat-hold",
+          "name": "Split squat hold",
+          "focus": "Legs and glutes",
+          "dose": {
+            "type": "hold",
+            "value": 25,
+            "per_side": true,
+            "sets": 4,
+            "rest_s": 30
+          },
+          "cues": [
+            "Step one foot well forward and the other back, back heel up",
+            "Lower until your back knee hovers just above the floor, front knee over your ankle",
+            "Keep your torso tall and your weight through the front heel",
+            "Hold, then switch legs: each set is one hold on each leg",
+            "Easier: don't sink as low, or rest a hand on a wall or chair",
+            "Breathe steadily; never hold your breath"
+          ]
+        },
+        {
+          "key": "doorway-push",
+          "name": "Doorway push",
+          "focus": "Shoulders and upper back",
+          "dose": {
+            "type": "hold",
+            "value": 4,
+            "sets": 5,
+            "rest_s": 45
+          },
+          "cues": [
+            "Stand in a normal-width doorway, arms straight down by your sides",
+            "Press the backs of your wrists outward into the door frame at hip height",
+            "Try to lift your arms out to the sides; the door frame stops them",
+            "Keep your wrists straight and your shoulders down",
+            "Push all out for the whole count while breathing out; never hold your breath",
+            "Rest 30 to 60 seconds between pushes"
+          ]
+        },
+        {
+          "key": "hollow-body-hold",
+          "name": "Hollow body hold",
+          "focus": "Core",
+          "dose": {
+            "type": "hold",
+            "value": 25,
+            "sets": 4,
+            "rest_s": 30
+          },
+          "cues": [
+            "Lie on your back and press your lower back firmly into the floor",
+            "Lift your shoulders and legs off the floor, arms reaching overhead",
+            "Keep your lower back pressed into the floor the whole time; if it lifts, raise your legs higher or bend your knees",
+            "Easier: knees bent and arms by your sides",
+            "Breathe steadily; never hold your breath"
+          ]
+        }
+      ]
+    },
+    "hard": {
+      "moves": [
+        {
+          "key": "push-up-hold",
+          "name": "Push-up hold",
+          "focus": "Chest, shoulders and core",
+          "dose": {
+            "type": "hold",
+            "value": 40,
+            "sets": 4,
+            "rest_s": 30
+          },
+          "cues": [
+            "Hands under your shoulders, body in one straight line from head to heels",
+            "Lower until your chest is a few inches above the floor, then hold there",
+            "Keep your elbows angled back along your sides, not flared out",
+            "Squeeze your glutes so your hips neither sag nor rise",
+            "Easier: hold with your knees on the floor",
+            "Breathe steadily; never hold your breath"
+          ]
+        },
+        {
+          "key": "split-squat-hold",
+          "name": "Split squat hold",
+          "focus": "Legs and glutes",
+          "dose": {
+            "type": "hold",
+            "value": 40,
+            "per_side": true,
+            "sets": 4,
+            "rest_s": 30
+          },
+          "cues": [
+            "Step one foot well forward and the other back, back heel up",
+            "Lower until your back knee hovers just above the floor, front knee over your ankle",
+            "Keep your torso tall and your weight through the front heel",
+            "Hold, then switch legs: each set is one hold on each leg",
+            "Easier: don't sink as low, or rest a hand on a wall or chair",
+            "Breathe steadily; never hold your breath"
+          ]
+        },
+        {
+          "key": "doorway-push",
+          "name": "Doorway push",
+          "focus": "Shoulders and upper back",
+          "dose": {
+            "type": "hold",
+            "value": 5,
+            "sets": 5,
+            "rest_s": 45
+          },
+          "cues": [
+            "Stand in a normal-width doorway, arms straight down by your sides",
+            "Press the backs of your wrists outward into the door frame at hip height",
+            "Try to lift your arms out to the sides; the door frame stops them",
+            "Keep your wrists straight and your shoulders down",
+            "Push all out for the whole count while breathing out; never hold your breath",
+            "Rest 30 to 60 seconds between pushes"
+          ]
+        },
+        {
+          "key": "hollow-body-hold",
+          "name": "Hollow body hold",
+          "focus": "Core",
+          "dose": {
+            "type": "hold",
+            "value": 40,
+            "sets": 4,
+            "rest_s": 30
+          },
+          "cues": [
+            "Lie on your back and press your lower back firmly into the floor",
+            "Lift your shoulders and legs off the floor, arms reaching overhead",
+            "Keep your lower back pressed into the floor the whole time; if it lifts, raise your legs higher or bend your knees",
+            "Easier: knees bent and arms by your sides",
+            "Breathe steadily; never hold your breath"
+          ]
+        }
+      ]
+    }
+  },
+  "i18n": {}
+}
