@@ -94,20 +94,23 @@ account, active `banned_accounts` and the phishing blacklist (frozen into the ro
 doc, so the published list is reproducible). Seed = sha256(<id of the first irreversible
 block with timestamp >= window.end> + ':' + challenge_id); order = finishers sorted by
 sha256(seed + ':' + username). W is stored per draw (`winner_rule`). Never change the
-algorithm without bumping `ALGORITHM_VERSION` (now v2; v1 draws keep their fixed 3).
+algorithm without bumping `ALGORITHM_VERSION` (now v2; v1 draws keep their fixed 3 and
+v1 post selection, but are voted at the CURRENT `arena_spotlight_vote_weight`).
 @actifit votes `arena_spotlight_vote_weight` (default 3000 = 30%) ONLY on a short thread
 reply made from the Actifit app/site: a reply directly under an ecency.waves /
 peak.snaps / leothreads container with json_metadata.app 'actifit' or 'actifit/*'. Never a
 top-level post. Newest reply tagged arena.round_id = this round first, else the newest
-UNTAGGED such reply since the round started (and < 7 days old); a reply tagged with
-another round is never used, and one reply never serves two rounds. It must pass
-`qualityCheck`: the app/site prefill ("<head> ✅ <routine> — <join me>: actifit.io/arena
-#actifit #actifitarena", any locale) is stripped STRUCTURALLY, so an unedited prefill
-always fails; keep that in step with the web `utils/arenaShare.js` and Android
-`ArenaShare.java` formats. Then links, mentions, hashtags and emoji go and letter runs
-collapse; lorem ipsum and generic-only comments fail; Han/Hangul/kana/Thai need 12
-characters, other text 20 letters and 5 real words; Latin text is also checked for
-keyboard mash, vowel-less words and implausible letter pairs (thresholds in
+UNTAGGED such reply since the round started (and < 7 days old), then one tagged with
+another round unless that round's spotlight is unfinished and this user is still an open
+candidate there; one reply never serves two rounds. It must pass `qualityCheck`: the
+app/site prefill ("<head n/total> ✅ <routine> — <join me>: actifit.io/arena #actifit
+#actifitarena", any locale) is removed STRUCTURALLY, only where that tail follows, so an
+unedited prefill always fails while user text around it (and a ✅ of their own) counts;
+keep that in step with the web `utils/arenaShare.js` and Android `ArenaShare.java`
+formats. Then links, mentions, hashtags and emoji go and letter runs collapse; lorem
+ipsum and generic-only comments fail; Han/Thai need 12 characters, Hangul/kana 8, other
+text 20 letters and 5 real words; Latin/Cyrillic text is checked for keyboard mash, Latin
+also for vowel-less words and implausible letter pairs (thresholds in
 `arena_spotlight_quality`). It must also allow
 votes, pay out more than 13h from now (Hive's 12h upvote lockout) and not be voted yet. A
 permanent vote error or 3 failures drops that reply and the winner picks again. Nothing

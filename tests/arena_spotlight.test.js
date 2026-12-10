@@ -144,6 +144,7 @@ describe('finishers', () => {
 		expect(sp.qualifies(routineChallenge({ window: { start: '2026-12-06T00:00:00.000Z', end: END } }))).toBe(false);
 		expect(sp.qualifies(routineChallenge({ id: 'def_daily_focus@2026-12-01' }))).toBe(false); // by id, any window
 		expect(sp.qualifies(routineChallenge({ id: 'x@1', parent_id: 'def_daily_stretch' }))).toBe(false);
+		expect(sp.qualifies(routineChallenge({ id: 'def_dailyish_weekly@2026-12-01' }))).toBe(true); // not def_daily_*
 		expect(sp.qualifies(routineChallenge({ recurrence: 'Daily (UTC)' }))).toBe(false);
 		// a config override still restricts metrics
 		expect(sp.qualifies(routineChallenge({ scoring: { metric: 'steps' } }), { metrics: ['routine_sessions'] })).toBe(false);
@@ -303,6 +304,45 @@ describe('runSpotlight', () => {
 		expect(states).toEqual(['voted', 'waiting']);
 	});
 
+	test('a reply tagged with another round: used last, and only once that round no longer needs it', async () => {
+		const id = routineChallenge().id;
+		const other = 'def_weekly_steps@2026-11-30';
+		const chain = fakeChain({ shares: { bob: [checkinShare('bob', 'tagged-other', other)] } });
+		const base = { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: Date.parse(routineChallenge().window.start) };
+		expect(await sp.pickPost(chain, 'bob', id, { ...base, heldElsewhere: async () => true })).toBe(null);
+		expect(await sp.pickPost(chain, 'bob', id, { ...base, heldElsewhere: async () => false }))
+			.toEqual({ author: 'bob', permlink: 'tagged-other', kind: 'actifit_reply' });
+		// heldElsewhere: only an unfinished round where bob is still an open candidate holds it
+		const db = createMockDb();
+		const seed = (state, status) => db.collection('arena_spotlight').__seed([{ challenge_id: other, state, candidates: [{ username: 'bob', status }] }]);
+		expect(await sp.heldElsewhere(db, other, 'bob')).toBe(false); // no spotlight doc
+		seed('voting', 'waiting');
+		expect(await sp.heldElsewhere(db, other, 'bob')).toBe(true);
+		expect(await sp.heldElsewhere(db, other, 'carol')).toBe(false);
+		for (const [state, status] of [['done', 'waiting'], ['voting', 'skipped'], ['voting', 'voted']]) {
+			db.collection('arena_spotlight').__data().length = 0;
+			seed(state, status);
+			expect(await sp.heldElsewhere(db, other, 'bob')).toBe(false);
+		}
+	});
+
+	test('after a claimed post is dropped as unvotable, "already voted" on the new pick is not counted as voted', async () => {
+		const posts = { alice: [post('alice', 'old')] };
+		const chain = fakeChain({ posts });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		chain.failVote = 'network timeout';
+		await run(db, chain);
+		expect(doc(db, ch.id).candidates[0].status).toBe('voting');
+		chain.content.get('alice/old').cashout_time = hiveTs(NOW); // no longer votable
+		const fresh = post('alice', 'new', { created: hiveTs(NOW - 2 * DAY) });
+		posts.alice.push(fresh); chain.content.set('alice/new', fresh);
+		chain.failVote = 'Your current vote on this comment is identical to this vote.';
+		await run(db, chain, { now: NOW + 5 * 60 * 1000 });
+		const c = doc(db, ch.id).candidates[0];
+		expect(c.status).toBe('pending');
+		expect(c.bad_posts).toEqual(['alice/old', 'alice/new']);
+	});
+
 	test('"already voted" on a FRESH pick drops that reply (only a resumed claim counts as voted)', async () => {
 		const chain = fakeChain({ posts: { alice: [post('alice', 'first'), post('alice', 'second', { created: hiveTs(NOW - 2 * DAY) })] } });
 		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
@@ -436,6 +476,20 @@ describe('runSpotlight', () => {
 		expect(q(text + ' My hips feel so much looser after this week, really enjoying it.')).toBe(true);
 	});
 
+	test.each(Object.entries(PREFILLS))('text BEFORE the prefill is kept, same line or line above (%s)', (name, text) => {
+		const mine = 'My hips feel so much looser after this week, really enjoying it.';
+		expect(q(mine + ' ' + text)).toBe(true);
+		expect(q(mine + '\n' + text)).toBe(true);
+		expect(q(text + ' ' + text)).toBe(false); // pasted twice on one line
+	});
+
+	test('a ✅ in the user\'s own text is not a prefill; a message in the routine-detail slot counts', () => {
+		expect(q('Finished my 5k run this morning before work ✅ legs ok')).toBe(true);
+		expect(q('Finished my 5k run this morning before work, legs are fine ✅')).toBe(true);
+		expect(q('Day 3/14 · 14-Day Mobility ✅ My hips feel so much looser after this week, really enjoying it — join me: https://actifit.io/arena #actifit #actifitarena')).toBe(true);
+		expect(q('Day 3/14 · 14-Day Mobility ✅ Hip Flow (Easy) — join me: https://actifit.io/arena #actifit #actifitarena')).toBe(false);
+	});
+
 	test('quality filter: gibberish, greetings, generic comments and lorem ipsum fail; real sentences pass', () => {
 		expect(q(GOOD)).toBe(true);
 		expect(q('Rainy walk today but got my steps in')).toBe(true);
@@ -465,6 +519,12 @@ describe('runSpotlight', () => {
 		expect(q('今天的拉伸感觉很好，明天继续坚持锻炼身体')).toBe(true);
 		expect(q('आज की सैर बहुत अच्छी रही और मैंने अपने कदम पूरे किए')).toBe(true);
 		expect(q('今天很好')).toBe(false); // under 12 characters
+		expect(q('오늘 운동 완료! 기분 좋아요')).toBe(true); // 11 Hangul syllables, threshold 8
+		expect(q('운동 완료')).toBe(false);
+		expect(q('йцукен фывапр ячсмит йцукен фыва')).toBe(false); // Cyrillic keyboard mash
+		expect(q('Сегодня хорошо потренировался, ноги устали но настроение отличное')).toBe(true);
+		expect(q('Nice post my friend, very good buddy')).toBe(false);
+		expect(q('Sed ut perspiciatis unde omnis iste natus error sit voluptatem')).toBe(false);
 	});
 
 	test('a low-quality round reply is passed over for a good generic one', async () => {
