@@ -527,25 +527,37 @@ const LOOKUP_FAILED = Object.freeze({ lookupFailed: true });
  * retries. `o.notify` is app.js's arena notifier (null = arena notifications off).
  */
 const TYPE_DRAWN = 'arena_spotlight';
+const DRAWN_MIN_LEFT_MS = 2 * HOUR; // too late to act on: do not tell them "by <minutes from now>"
 function drawnMessage(doc, deadlineMs) {
 	const when = new Date(deadlineMs).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
-	return 'You\'ve been drawn in the Arena Spotlight for "' + String(doc.challenge_title || 'your Arena round').slice(0, 80)
-		+ '"! Post a short thread from Actifit about your training by ' + when + ' to receive Actifit\'s vote.';
+	// challenge_title is quotableTitle(): null unless official + public, already capped.
+	const round = doc.challenge_title ? '"' + doc.challenge_title + '"' : 'your Arena round';
+	return 'You\'ve been drawn in the Arena Spotlight for ' + round
+		+ '! Post a short thread from Actifit about your training, in your own words, by ' + when + ' to receive Actifit\'s vote.';
 }
 async function notifyDrawn(db, doc, c, o) {
 	if (typeof o.notify !== 'function' || c.notified_at) return;
+	const deadlineMs = Date.parse(c.waiting_since) + o.waitMs;
+	if (deadlineMs - o.nowMs < DRAWN_MIN_LEFT_MS) return;
+	// Claim first (never twice); a crash right after the claim loses this one notice.
 	c.notified_at = new Date(o.nowMs).toISOString();
 	await saveCandidates(db, doc, o);
+	let delivered;
 	try {
-		await o.notify({
+		delivered = await o.notify({
 			user: c.username, type: TYPE_DRAWN, category: 'arena',
-			details: drawnMessage(doc, Date.parse(c.waiting_since) + o.waitMs),
+			details: drawnMessage(doc, deadlineMs),
 			url: 'https://actifit.io/arena/' + encodeURIComponent(doc.challenge_id) + '?spotlight=1',
 		});
 	} catch (e) {
 		o.log(`arena spotlight: drawn notice for @${c.username} on ${doc.challenge_id} failed: ${e && e.message}`);
+		delivered = false;
+	}
+	// utils.sendNotification never throws: false = not stored/sent (DB error or the user's
+	// notifications are off). Release, so the next sweep tries again, as arena_notify does.
+	if (delivered === false) {
 		delete c.notified_at;
-		await saveCandidates(db, doc, o);
+		await saveCandidates(db, doc, o).catch((e) => o.log(`arena spotlight: releasing the drawn notice for @${c.username} failed: ${e && e.message}`));
 	}
 }
 

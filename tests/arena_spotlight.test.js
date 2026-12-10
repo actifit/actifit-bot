@@ -585,6 +585,43 @@ describe('runSpotlight', () => {
 		expect(sent2).toHaveLength(0);
 	});
 
+	test('notify returning false (as sendNotification does) releases the claim for a retry', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		let calls = 0;
+		await run(db, chain, { notify: async () => { calls++; return false; } });
+		expect(doc(db, ch.id).candidates[0].notified_at).toBeUndefined();
+		await run(db, chain, { notify: async () => { calls++; return true; }, now: NOW + HOUR });
+		expect(calls).toBe(2);
+		expect(doc(db, ch.id).candidates[0].notified_at).toBeDefined();
+	});
+
+	test('no notice with under 2h left before the skip', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain); // starts waiting, no notifier yet
+		const sent = [];
+		await run(db, chain, { notify: async (n) => { sent.push(n); return true; }, now: NOW + 47 * HOUR });
+		expect(sent).toHaveLength(0);
+		expect(doc(db, ch.id).candidates[0].status).toBe('waiting');
+	});
+
+	test('waiting -> voting -> waiting again never sends a second notice', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db } = setup({ standings: [row('alice', 5)], chain });
+		const sent = [];
+		const notify = async (n) => { sent.push(n); return true; };
+		await run(db, chain, { notify });
+		const p = post('alice', 'later', { created: hiveTs(NOW + HOUR) });
+		chain.content.set('alice/later', p);
+		chain.getAccountComments = async (u, start) => (start ? [] : [p]);
+		chain.failVote = 'missing required posting authority'; // permanent: the post is dropped
+		await run(db, chain, { notify, now: NOW + 2 * HOUR });
+		chain.failVote = null;
+		await run(db, chain, { notify, now: NOW + 3 * HOUR });
+		expect(sent).toHaveLength(1);
+	});
+
 	test('the next finisher is told when a skipped winner hands them the slot', async () => {
 		const users = ['alice', 'bob']; // 2 finishers -> 1 winner
 		const order = sp.drawOrder(sp.seedFor(BLOCK_ID, routineChallenge().id), users).map((o) => o.username);
