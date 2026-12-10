@@ -45,10 +45,10 @@ describe('routine content files', () => {
 	});
 
 	test('hold_strong_v1 is fully translated into every app language, cue for cue', () => {
-		// Android values-* (pt-rBR falls back to pt, zh-rCN to zh); iOS ships a subset. A client
+		// Android values-* (pt-rBR falls back to pt, zh-rCN to zh) plus the website's fr/ja/pl/ru; iOS ships a subset. A client
 		// keeps a level in English unless every move has name, focus and cues, so all must be whole.
 		const h = routines.getRoutine('hold_strong_v1').body;
-		expect(Object.keys(h.i18n).sort()).toEqual(['ar', 'de', 'es', 'hi', 'it', 'ko', 'nl', 'pt', 'tr', 'uk', 'yo', 'zh']);
+		expect(Object.keys(h.i18n).sort()).toEqual(['ar', 'de', 'es', 'fr', 'hi', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'ru', 'tr', 'uk', 'yo', 'zh']);
 		for (const [lang, t] of Object.entries(h.i18n)) {
 			expect([lang, !!t.title && !!t.safety]).toEqual([lang, true]);
 			for (const mv of h.levels.standard.moves) {

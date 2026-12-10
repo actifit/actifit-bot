@@ -254,6 +254,60 @@
     }
   },
   "i18n": {
+    "ar": {
+      "title": "روتين Hold Strong",
+      "safety": "تنفّس طوال كل ثبات وكل دفعة؛ لا تحبس أنفاسك أبدًا. توقّف إذا شعرت بألم حاد. إذا كان لديك ارتفاع في ضغط الدم أو مرض في القلب، استشر طبيبك أولًا وأبقِ كل مجهود مريحًا.",
+      "moves": {
+        "push-up-hold": {
+          "name": "ثبات وضعية الضغط",
+          "focus": "الصدر والكتفان والجذع",
+          "cues": [
+            "اليدان تحت الكتفين، والجسم في خط مستقيم من الرأس إلى الكعبين",
+            "انزل حتى يصبح صدرك على بُعد بضعة سنتيمترات من الأرض، ثم اثبت هناك",
+            "المرفقان مائلان للخلف بمحاذاة جانبيك، لا مفتوحان للخارج",
+            "شدّ عضلات المؤخرة كي لا يهبط الورك ولا يرتفع",
+            "أسهل: اثبت والركبتان على الأرض",
+            "تنفّس بانتظام؛ لا تحبس أنفاسك أبدًا"
+          ]
+        },
+        "split-squat-hold": {
+          "name": "ثبات الطعنة",
+          "focus": "الساقان والمؤخرة",
+          "cues": [
+            "قدّم إحدى قدميك خطوة واسعة للأمام والأخرى للخلف، مع رفع الكعب الخلفي",
+            "انزل حتى تصبح الركبة الخلفية فوق الأرض مباشرة، والركبة الأمامية فوق الكاحل",
+            "الجذع مستقيم والوزن على الكعب الأمامي",
+            "اثبت ثم بدّل الساق: كل مجموعة ثبات واحد على كل ساق",
+            "أسهل: لا تنزل كثيرًا، أو ضع يدًا على حائط أو كرسي",
+            "تنفّس بانتظام؛ لا تحبس أنفاسك أبدًا"
+          ]
+        },
+        "doorway-push": {
+          "name": "دفع إطار الباب",
+          "focus": "الكتفان",
+          "cues": [
+            "قف في باب بعرض عادي، والذراعان مستقيمتان إلى جانبيك",
+            "ادفع ظهر معصميك للخارج نحو إطار الباب على مستوى الورك",
+            "حاول رفع ذراعيك إلى الجانبين؛ إطار الباب يمنعهما",
+            "المعصمان مستقيمان والكتفان منخفضان",
+            "ادفع بكل قوتك طوال العدّ مع الزفير؛ لا تحبس أنفاسك أبدًا",
+            "استرح 45 ثانية بين الدفعات؛ حتى 60 إذا احتجت",
+            "ضغط دم مرتفع؟ ادفع بنحو نصف قوتك بدلًا من كامل القوة"
+          ]
+        },
+        "hollow-body-hold": {
+          "name": "ثبات الجسم المجوّف",
+          "focus": "الجذع",
+          "cues": [
+            "استلقِ على ظهرك واضغط أسفل ظهرك بقوة على الأرض",
+            "ارفع كتفيك وساقيك عن الأرض، والذراعان ممدودتان فوق رأسك",
+            "أبقِ أسفل ظهرك ملتصقًا بالأرض طوال الوقت؛ إذا ارتفع، ارفع ساقيك أعلى أو اثنِ ركبتيك",
+            "أسهل: الركبتان مثنيّتان والذراعان بجانبك",
+            "تنفّس بانتظام؛ لا تحبس أنفاسك أبدًا"
+          ]
+        }
+      }
+    },
     "de": {
       "title": "Hold Strong Routine",
       "safety": "Atme bei jedem Halten und Drücken weiter; halte nie die Luft an. Hör sofort auf, wenn etwas stechend schmerzt. Bei Bluthochdruck oder einer Herzerkrankung sprich vorher mit deiner Ärztin oder deinem Arzt und dosiere jede Anstrengung so, dass sie angenehm bleibt.",
@@ -362,6 +416,114 @@
         }
       }
     },
+    "fr": {
+      "title": "Routine Hold Strong",
+      "safety": "Respirez pendant chaque maintien et chaque poussée ; ne bloquez jamais votre respiration. Arrêtez si vous ressentez une douleur vive. Si vous souffrez d’hypertension ou d’un problème cardiaque, demandez d’abord l’avis de votre médecin et maintenez toujours une intensité confortable.",
+      "moves": {
+        "push-up-hold": {
+          "name": "Pompe en maintien",
+          "focus": "Pectoraux, épaules et gainage",
+          "cues": [
+            "Mains sous les épaules, corps aligné de la tête aux talons",
+            "Descendez jusqu’à ce que la poitrine soit à quelques centimètres du sol, puis tenez",
+            "Coudes orientés vers l’arrière le long du corps, pas écartés",
+            "Serrez les fessiers pour que les hanches ne s’affaissent pas et ne montent pas",
+            "Plus facile : tenez avec les genoux au sol",
+            "Respirez régulièrement ; ne bloquez jamais votre respiration"
+          ]
+        },
+        "split-squat-hold": {
+          "name": "Fente statique",
+          "focus": "Jambes et fessiers",
+          "cues": [
+            "Un pied bien en avant, l’autre en arrière, talon arrière levé",
+            "Descendez jusqu’à ce que le genou arrière frôle le sol, genou avant au-dessus de la cheville",
+            "Buste droit, poids sur le talon avant",
+            "Tenez, puis changez de jambe : chaque série compte un maintien par jambe",
+            "Plus facile : descendez moins bas ou posez une main sur un mur ou une chaise",
+            "Respirez régulièrement ; ne bloquez jamais votre respiration"
+          ]
+        },
+        "doorway-push": {
+          "name": "Poussée dans l’encadrement de porte",
+          "focus": "Épaules",
+          "cues": [
+            "Placez-vous dans l’encadrement d’une porte de largeur normale, bras tendus le long du corps",
+            "Poussez le dos des poignets vers l’extérieur contre l’encadrement, à hauteur des hanches",
+            "Essayez de lever les bras sur les côtés ; l’encadrement les bloque",
+            "Poignets droits, épaules basses",
+            "Poussez à fond pendant tout le décompte en expirant ; ne bloquez jamais votre respiration",
+            "Reposez-vous 45 secondes entre les poussées ; jusqu’à 60 si besoin",
+            "Hypertension ? Poussez à environ moitié d’effort plutôt qu’à fond"
+          ]
+        },
+        "hollow-body-hold": {
+          "name": "Hollow body (position creuse)",
+          "focus": "Gainage",
+          "cues": [
+            "Allongez-vous sur le dos et plaquez fermement le bas du dos au sol",
+            "Décollez les épaules et les jambes du sol, bras tendus au-dessus de la tête",
+            "Gardez le bas du dos plaqué au sol tout du long ; s’il se décolle, levez les jambes plus haut ou pliez les genoux",
+            "Plus facile : genoux pliés et bras le long du corps",
+            "Respirez régulièrement ; ne bloquez jamais votre respiration"
+          ]
+        }
+      }
+    },
+    "hi": {
+      "title": "Hold Strong रूटीन",
+      "safety": "हर होल्ड और हर पुश के दौरान सांस लेते रहें; सांस कभी न रोकें। कहीं तेज़ दर्द हो तो रुक जाएं। अगर आपको हाई ब्लड प्रेशर या दिल की कोई बीमारी है, तो पहले अपने डॉक्टर से पूछें और हर कोशिश आरामदायक रखें।",
+      "moves": {
+        "push-up-hold": {
+          "name": "पुश-अप होल्ड",
+          "focus": "छाती, कंधे और कोर",
+          "cues": [
+            "हाथ कंधों के नीचे, शरीर सिर से एड़ियों तक एक सीधी रेखा में",
+            "तब तक नीचे आएं जब तक छाती ज़मीन से कुछ सेंटीमीटर ऊपर न रहे, फिर वहीं होल्ड करें",
+            "कोहनियां बगल के साथ पीछे की ओर झुकी रहें, बाहर न फैलें",
+            "ग्लूट्स कसें ताकि कूल्हे न नीचे लटकें न ऊपर उठें",
+            "आसान: घुटने ज़मीन पर रखकर होल्ड करें",
+            "लगातार सांस लें; सांस कभी न रोकें"
+          ]
+        },
+        "split-squat-hold": {
+          "name": "स्प्लिट स्क्वाट होल्ड",
+          "focus": "पैर और ग्लूट्स",
+          "cues": [
+            "एक पैर काफ़ी आगे और दूसरा पीछे, पीछे की एड़ी उठी हुई",
+            "तब तक नीचे आएं जब तक पीछे का घुटना ज़मीन से ज़रा ऊपर न रहे, आगे का घुटना टखने के ऊपर",
+            "धड़ सीधा और वज़न आगे की एड़ी पर",
+            "होल्ड करें, फिर पैर बदलें: हर सेट में हर पैर पर एक होल्ड",
+            "आसान: इतना नीचे न जाएं, या एक हाथ दीवार या कुर्सी पर रखें",
+            "लगातार सांस लें; सांस कभी न रोकें"
+          ]
+        },
+        "doorway-push": {
+          "name": "दरवाज़े में पुश",
+          "focus": "कंधे",
+          "cues": [
+            "सामान्य चौड़ाई वाले दरवाज़े में खड़े हों, बाहें सीधी बगल में",
+            "कूल्हे की ऊंचाई पर कलाइयों के पिछले हिस्से से दरवाज़े की चौखट को बाहर की ओर दबाएं",
+            "बाहों को बगल में ऊपर उठाने की कोशिश करें; चौखट उन्हें रोक देती है",
+            "कलाइयां सीधी और कंधे नीचे",
+            "पूरी गिनती तक पूरी ताक़त से दबाएं और सांस छोड़ते रहें; सांस कभी न रोकें",
+            "हर पुश के बीच 45 सेकंड आराम करें; ज़रूरत हो तो 60 तक",
+            "हाई ब्लड प्रेशर? पूरी ताक़त की जगह लगभग आधी ताक़त से दबाएं"
+          ]
+        },
+        "hollow-body-hold": {
+          "name": "हॉलो बॉडी होल्ड",
+          "focus": "कोर",
+          "cues": [
+            "पीठ के बल लेटें और कमर के निचले हिस्से को ज़मीन पर मज़बूती से दबाएं",
+            "कंधे और पैर ज़मीन से उठाएं, बाहें सिर के ऊपर फैली हुई",
+            "कमर का निचला हिस्सा पूरे समय ज़मीन से सटा रहे; अगर उठे तो पैर और ऊपर करें या घुटने मोड़ें",
+            "आसान: घुटने मुड़े हुए और बाहें बगल में",
+            "लगातार सांस लें; सांस कभी न रोकें"
+          ]
+        }
+      }
+    },
     "it": {
       "title": "Routine Hold Strong",
       "safety": "Respira durante ogni tenuta e ogni spinta; non trattenere mai il fiato. Fermati se senti un dolore acuto. Se hai la pressione alta o problemi di cuore, chiedi prima al tuo medico e mantieni ogni sforzo confortevole.",
@@ -412,6 +574,114 @@
             "Tieni la parte bassa della schiena a terra per tutto il tempo; se si alza, porta le gambe più in alto o piega le ginocchia",
             "Più facile: ginocchia piegate e braccia lungo i fianchi",
             "Respira in modo regolare; non trattenere mai il fiato"
+          ]
+        }
+      }
+    },
+    "ja": {
+      "title": "Hold Strong ルーティン",
+      "safety": "キープ中も押している間も呼吸を続け、決して息を止めないでください。鋭い痛みを感じたら中止してください。高血圧や心臓の持病がある方は、事前に医師に相談し、無理のない強さで行ってください。",
+      "moves": {
+        "push-up-hold": {
+          "name": "腕立てキープ",
+          "focus": "胸・肩・体幹",
+          "cues": [
+            "手は肩の真下に置き、頭からかかとまで体を一直線に",
+            "胸が床から数センチの位置まで下ろし、そこでキープ",
+            "ひじは外に開かず、体の横に沿って後ろ向きに",
+            "お尻を締めて、腰が落ちたり上がったりしないように",
+            "簡単にするなら：ひざを床につけてキープ",
+            "一定のリズムで呼吸し、決して息を止めない"
+          ]
+        },
+        "split-squat-hold": {
+          "name": "スプリットスクワットキープ",
+          "focus": "脚とお尻",
+          "cues": [
+            "片足を大きく前に、もう片方を後ろに出し、後ろ足のかかとを上げる",
+            "後ろのひざが床すれすれになるまで下ろし、前のひざは足首の真上に",
+            "上体はまっすぐ、体重は前足のかかとに",
+            "キープしたら脚を替える：1セットは左右それぞれ1回ずつ",
+            "簡単にするなら：浅めに下ろすか、壁や椅子に片手をつく",
+            "一定のリズムで呼吸し、決して息を止めない"
+          ]
+        },
+        "doorway-push": {
+          "name": "ドア枠プッシュ",
+          "focus": "肩",
+          "cues": [
+            "普通の幅の出入口に立ち、腕を体の横にまっすぐ下ろす",
+            "腰の高さで、手首の甲側をドア枠に向けて外へ押す",
+            "腕を横に上げようとする。ドア枠がそれを止める",
+            "手首はまっすぐ、肩は下げたまま",
+            "カウントの間ずっと全力で押しながら息を吐く。決して息を止めない",
+            "押すごとに45秒休む。必要なら60秒まで",
+            "高血圧の方は全力ではなく半分くらいの力で押す"
+          ]
+        },
+        "hollow-body-hold": {
+          "name": "ホローボディキープ",
+          "focus": "体幹",
+          "cues": [
+            "あお向けになり、腰を床にしっかり押しつける",
+            "肩と脚を床から浮かせ、腕は頭の上に伸ばす",
+            "腰は常に床につけたまま。浮いてきたら脚を高く上げるか、ひざを曲げる",
+            "簡単にするなら：ひざを曲げ、腕は体の横に",
+            "一定のリズムで呼吸し、決して息を止めない"
+          ]
+        }
+      }
+    },
+    "ko": {
+      "title": "Hold Strong 루틴",
+      "safety": "버티기와 밀기를 하는 동안 계속 숨을 쉬세요. 절대 숨을 참지 마세요. 날카로운 통증이 있으면 멈추세요. 고혈압이나 심장 질환이 있다면 먼저 의사와 상담하고 모든 동작을 편안한 강도로 하세요.",
+      "moves": {
+        "push-up-hold": {
+          "name": "푸시업 버티기",
+          "focus": "가슴, 어깨, 코어",
+          "cues": [
+            "손은 어깨 바로 아래, 머리부터 발뒤꿈치까지 몸을 일직선으로",
+            "가슴이 바닥에서 몇 센티미터 위에 올 때까지 내려간 뒤 그대로 버티세요",
+            "팔꿈치는 옆으로 벌리지 말고 몸통을 따라 뒤쪽으로",
+            "엉덩이에 힘을 줘서 골반이 처지거나 들리지 않게",
+            "쉽게: 무릎을 바닥에 대고 버티기",
+            "일정하게 숨 쉬기. 절대 숨을 참지 마세요"
+          ]
+        },
+        "split-squat-hold": {
+          "name": "스플릿 스쿼트 버티기",
+          "focus": "다리와 엉덩이",
+          "cues": [
+            "한 발은 앞으로 크게, 다른 발은 뒤로, 뒷발 뒤꿈치는 들기",
+            "뒤 무릎이 바닥 바로 위에 뜰 때까지 내려가고, 앞 무릎은 발목 위에",
+            "상체는 곧게 세우고 체중은 앞발 뒤꿈치에",
+            "버틴 뒤 다리를 바꾸세요. 한 세트는 양쪽 다리 각각 한 번씩",
+            "쉽게: 덜 내려가거나 한 손을 벽이나 의자에 짚기",
+            "일정하게 숨 쉬기. 절대 숨을 참지 마세요"
+          ]
+        },
+        "doorway-push": {
+          "name": "문틀 밀기",
+          "focus": "어깨",
+          "cues": [
+            "보통 너비의 문틀 안에 서서 팔을 몸 옆으로 곧게 내리세요",
+            "엉덩이 높이에서 손등 쪽 손목으로 문틀을 밖으로 미세요",
+            "팔을 옆으로 들어 올리려고 하세요. 문틀이 막아 줍니다",
+            "손목은 곧게, 어깨는 내리기",
+            "숫자를 세는 동안 숨을 내쉬며 전력으로 미세요. 절대 숨을 참지 마세요",
+            "밀기 사이 45초 휴식, 필요하면 60초까지",
+            "고혈압이 있나요? 전력 대신 절반 정도의 힘으로 미세요"
+          ]
+        },
+        "hollow-body-hold": {
+          "name": "할로우 바디 홀드",
+          "focus": "코어",
+          "cues": [
+            "등을 대고 누워 허리를 바닥에 단단히 붙이세요",
+            "어깨와 다리를 바닥에서 들고, 팔은 머리 위로 뻗으세요",
+            "허리는 내내 바닥에 붙여 두세요. 허리가 뜨면 다리를 더 높이 들거나 무릎을 굽히세요",
+            "쉽게: 무릎을 굽히고 팔은 몸 옆에",
+            "일정하게 숨 쉬기. 절대 숨을 참지 마세요"
           ]
         }
       }
@@ -470,6 +740,60 @@
         }
       }
     },
+    "pl": {
+      "title": "Trening Hold Strong",
+      "safety": "Oddychaj podczas każdego utrzymania i każdego naporu; nigdy nie wstrzymuj oddechu. Przerwij, jeśli poczujesz ostry ból. Jeśli masz nadciśnienie lub chorobę serca, najpierw skonsultuj się z lekarzem i utrzymuj każdy wysiłek na komfortowym poziomie.",
+      "moves": {
+        "push-up-hold": {
+          "name": "Utrzymanie w pompce",
+          "focus": "Klatka piersiowa, barki i core",
+          "cues": [
+            "Dłonie pod barkami, ciało w jednej linii od głowy do pięt",
+            "Opuść się, aż klatka piersiowa będzie kilka centymetrów nad podłogą, i wytrzymaj",
+            "Łokcie skierowane do tyłu wzdłuż boków, nie rozstawiaj ich na boki",
+            "Napnij pośladki, żeby biodra ani nie opadały, ani się nie unosiły",
+            "Łatwiej: utrzymuj z kolanami na podłodze",
+            "Oddychaj spokojnie; nigdy nie wstrzymuj oddechu"
+          ]
+        },
+        "split-squat-hold": {
+          "name": "Utrzymanie w wykroku",
+          "focus": "Nogi i pośladki",
+          "cues": [
+            "Jedna stopa daleko z przodu, druga z tyłu, tylna pięta uniesiona",
+            "Opuść się, aż tylne kolano zawiśnie tuż nad podłogą, przednie kolano nad kostką",
+            "Tułów wyprostowany, ciężar na przedniej pięcie",
+            "Wytrzymaj, potem zmień nogę: każda seria to jedno utrzymanie na każdą nogę",
+            "Łatwiej: nie schodź tak nisko albo oprzyj dłoń o ścianę lub krzesło",
+            "Oddychaj spokojnie; nigdy nie wstrzymuj oddechu"
+          ]
+        },
+        "doorway-push": {
+          "name": "Napór w futrynie",
+          "focus": "Barki",
+          "cues": [
+            "Stań w drzwiach o zwykłej szerokości, ręce wyprostowane wzdłuż ciała",
+            "Naciskaj grzbietami nadgarstków na zewnątrz na futrynę, na wysokości bioder",
+            "Próbuj unieść ręce w bok; futryna je zatrzymuje",
+            "Nadgarstki proste, barki opuszczone",
+            "Naciskaj z całej siły przez całe odliczanie, robiąc wydech; nigdy nie wstrzymuj oddechu",
+            "Odpoczywaj 45 sekund między naporami; do 60, jeśli potrzebujesz",
+            "Nadciśnienie? Naciskaj z mniej więcej połową siły zamiast z całej siły"
+          ]
+        },
+        "hollow-body-hold": {
+          "name": "Hollow body hold",
+          "focus": "Core",
+          "cues": [
+            "Połóż się na plecach i mocno dociśnij dolny odcinek pleców do podłogi",
+            "Oderwij barki i nogi od podłogi, ręce wyciągnięte za głowę",
+            "Przez cały czas trzymaj dolną część pleców przy podłodze; jeśli się odrywa, unieś nogi wyżej lub ugnij kolana",
+            "Łatwiej: kolana ugięte, ręce wzdłuż ciała",
+            "Oddychaj spokojnie; nigdy nie wstrzymuj oddechu"
+          ]
+        }
+      }
+    },
     "pt": {
       "title": "Rotina Hold Strong",
       "safety": "Respira durante cada posição e cada empurrão; nunca sustenhas a respiração. Para se alguma coisa doer de forma aguda. Se tens tensão alta ou um problema de coração, fala primeiro com o teu médico e mantém cada esforço confortável.",
@@ -520,6 +844,60 @@
             "Mantém a zona lombar colada ao chão o tempo todo; se levantar, sobe mais as pernas ou dobra os joelhos",
             "Mais fácil: joelhos dobrados e braços ao lado do corpo",
             "Respira de forma constante; nunca sustenhas a respiração"
+          ]
+        }
+      }
+    },
+    "ru": {
+      "title": "Комплекс Hold Strong",
+      "safety": "Дышите во время каждого удержания и каждого усилия; никогда не задерживайте дыхание. Остановитесь, если почувствуете резкую боль. При повышенном давлении или болезни сердца сначала посоветуйтесь с врачом и выполняйте всё с комфортным усилием.",
+      "moves": {
+        "push-up-hold": {
+          "name": "Удержание в отжимании",
+          "focus": "Грудь, плечи и кор",
+          "cues": [
+            "Ладони под плечами, тело одной прямой линией от головы до пяток",
+            "Опуститесь, пока грудь не окажется в нескольких сантиметрах от пола, и удерживайте",
+            "Локти направлены назад вдоль корпуса, не разводите их в стороны",
+            "Напрягите ягодицы, чтобы таз не провисал и не поднимался",
+            "Легче: удерживайте, опираясь коленями о пол",
+            "Дышите ровно; никогда не задерживайте дыхание"
+          ]
+        },
+        "split-squat-hold": {
+          "name": "Удержание в выпаде",
+          "focus": "Ноги и ягодицы",
+          "cues": [
+            "Одна нога далеко вперёд, другая назад, задняя пятка поднята",
+            "Опуститесь, пока заднее колено не зависнет чуть выше пола, переднее колено над щиколоткой",
+            "Корпус прямой, вес на передней пятке",
+            "Удерживайте, затем смените ногу: каждый подход — одно удержание на каждую ногу",
+            "Легче: опускайтесь не так низко или обопритесь рукой о стену или стул",
+            "Дышите ровно; никогда не задерживайте дыхание"
+          ]
+        },
+        "doorway-push": {
+          "name": "Упор в дверной проём",
+          "focus": "Плечи",
+          "cues": [
+            "Встаньте в дверной проём обычной ширины, руки прямые вдоль тела",
+            "Давите тыльной стороной запястий наружу в дверную раму на уровне бёдер",
+            "Пытайтесь поднять руки в стороны; рама их останавливает",
+            "Запястья прямые, плечи опущены",
+            "Давите изо всех сил весь счёт и выдыхайте; никогда не задерживайте дыхание",
+            "Отдыхайте 45 секунд между усилиями; при необходимости до 60",
+            "Повышенное давление? Давите примерно вполсилы, а не изо всех сил"
+          ]
+        },
+        "hollow-body-hold": {
+          "name": "Удержание «лодочка»",
+          "focus": "Кор",
+          "cues": [
+            "Лягте на спину и плотно прижмите поясницу к полу",
+            "Поднимите плечи и ноги от пола, руки вытянуты за голову",
+            "Поясница всё время прижата к полу; если она отрывается, поднимите ноги выше или согните колени",
+            "Легче: колени согнуты, руки вдоль тела",
+            "Дышите ровно; никогда не задерживайте дыхание"
           ]
         }
       }
@@ -632,164 +1010,56 @@
         }
       }
     },
-    "ar": {
-      "title": "روتين Hold Strong",
-      "safety": "تنفّس طوال كل ثبات وكل دفعة؛ لا تحبس أنفاسك أبدًا. توقّف إذا شعرت بألم حاد. إذا كان لديك ارتفاع في ضغط الدم أو مرض في القلب، استشر طبيبك أولًا وأبقِ كل مجهود مريحًا.",
+    "yo": {
+      "title": "Ìlànà Hold Strong",
+      "safety": "Máa mí ní gbogbo ìgbà tí o bá ń dúró ṣinṣin tàbí ń tì; má ṣe di èémí rẹ mú rárá. Dáwọ́ dúró bí o bá ní ìrora mímú níbikíbi. Bí o bá ní ẹ̀jẹ̀ ríru tàbí àìsàn ọkàn, kọ́kọ́ bá dókítà rẹ sọ̀rọ̀, kí o sì jẹ́ kí gbogbo ìsapá rọrùn fún ọ.",
       "moves": {
         "push-up-hold": {
-          "name": "ثبات وضعية الضغط",
-          "focus": "الصدر والكتفان والجذع",
+          "name": "Dídúró ṣinṣin ní push-up",
+          "focus": "Àyà, èjìká àti àárín ara",
           "cues": [
-            "اليدان تحت الكتفين، والجسم في خط مستقيم من الرأس إلى الكعبين",
-            "انزل حتى يصبح صدرك على بُعد بضعة سنتيمترات من الأرض، ثم اثبت هناك",
-            "المرفقان مائلان للخلف بمحاذاة جانبيك، لا مفتوحان للخارج",
-            "شدّ عضلات المؤخرة كي لا يهبط الورك ولا يرتفع",
-            "أسهل: اثبت والركبتان على الأرض",
-            "تنفّس بانتظام؛ لا تحبس أنفاسك أبدًا"
+            "Ọwọ́ sí abẹ́ èjìká, ara wà ní ìlà tààrà láti orí dé gìgísẹ̀",
+            "Sọ̀kalẹ̀ títí àyà rẹ yóò fi kù díẹ̀ sí ilẹ̀, lẹ́yìn náà dúró ṣinṣin níbẹ̀",
+            "Jẹ́ kí ìgbọ̀nwọ́ rẹ dojú kọ ẹ̀yìn, sún mọ́ ẹ̀gbẹ́ ara rẹ; má ṣe yà wọ́n síta",
+            "Fún ìdí rẹ pọ̀ kí ìbàdí má bàa rẹlẹ̀ tàbí gòkè",
+            "Ọ̀nà tó rọrùn jù: dúró ṣinṣin pẹ̀lú orúnkún lórí ilẹ̀",
+            "Máa mí déédéé; má ṣe di èémí rẹ mú rárá"
           ]
         },
         "split-squat-hold": {
-          "name": "ثبات الطعنة",
-          "focus": "الساقان والمؤخرة",
+          "name": "Dídúró ṣinṣin ní split squat",
+          "focus": "Ẹsẹ̀ àti ìdí",
           "cues": [
-            "قدّم إحدى قدميك خطوة واسعة للأمام والأخرى للخلف، مع رفع الكعب الخلفي",
-            "انزل حتى تصبح الركبة الخلفية فوق الأرض مباشرة، والركبة الأمامية فوق الكاحل",
-            "الجذع مستقيم والوزن على الكعب الأمامي",
-            "اثبت ثم بدّل الساق: كل مجموعة ثبات واحد على كل ساق",
-            "أسهل: لا تنزل كثيرًا، أو ضع يدًا على حائط أو كرسي",
-            "تنفّس بانتظام؛ لا تحبس أنفاسك أبدًا"
+            "Gbé ẹsẹ̀ kan síwájú dáadáa, kí èkejì wà lẹ́yìn, gìgísẹ̀ ẹ̀yìn gbé sókè",
+            "Sọ̀kalẹ̀ títí orúnkún ẹ̀yìn yóò fi wà díẹ̀ lókè ilẹ̀, orúnkún iwájú lórí kókósẹ̀",
+            "Jẹ́ kí ara òkè rẹ nà tààrà, kí ìwúwo rẹ wà lórí gìgísẹ̀ iwájú",
+            "Dúró ṣinṣin, lẹ́yìn náà pààrọ̀ ẹsẹ̀: ìpele kọ̀ọ̀kan jẹ́ dídúró kan fún ẹsẹ̀ kọ̀ọ̀kan",
+            "Ọ̀nà tó rọrùn jù: má ṣe sọ̀kalẹ̀ jù, tàbí fi ọwọ́ kan ti ògiri tàbí àga",
+            "Máa mí déédéé; má ṣe di èémí rẹ mú rárá"
           ]
         },
         "doorway-push": {
-          "name": "دفع إطار الباب",
-          "focus": "الكتفان",
+          "name": "Títì ní ẹnu ọ̀nà",
+          "focus": "Èjìká",
           "cues": [
-            "قف في باب بعرض عادي، والذراعان مستقيمتان إلى جانبيك",
-            "ادفع ظهر معصميك للخارج نحو إطار الباب على مستوى الورك",
-            "حاول رفع ذراعيك إلى الجانبين؛ إطار الباب يمنعهما",
-            "المعصمان مستقيمان والكتفان منخفضان",
-            "ادفع بكل قوتك طوال العدّ مع الزفير؛ لا تحبس أنفاسك أبدًا",
-            "استرح 45 ثانية بين الدفعات؛ حتى 60 إذا احتجت",
-            "ضغط دم مرتفع؟ ادفع بنحو نصف قوتك بدلًا من كامل القوة"
+            "Dúró sí ẹnu ọ̀nà tí fífẹ̀ rẹ̀ jẹ́ déédéé, apá nà tààrà sí ẹ̀gbẹ́ rẹ",
+            "Fi ẹ̀yìn ọrùn-ọwọ́ rẹ ti férémù ilẹ̀kùn síta ní gíga ìbàdí",
+            "Gbìyànjú láti gbé apá rẹ sókè sí ẹ̀gbẹ́; férémù ilẹ̀kùn yóò dá wọn dúró",
+            "Jẹ́ kí ọrùn-ọwọ́ rẹ tọ́, kí èjìká rẹ wà nísàlẹ̀",
+            "Tì pẹ̀lú gbogbo agbára rẹ jálẹ̀ gbogbo ìgbà tí o bá ń kà, kí o máa mí síta; má ṣe di èémí rẹ mú rárá",
+            "Sinmi fún ìṣẹ́jú-àáyá 45 láàárín títì kọ̀ọ̀kan; tó 60 bí o bá nílò rẹ̀",
+            "Ẹ̀jẹ̀ ríru? Tì pẹ̀lú nǹkan bí ìdajì agbára rẹ dípò gbogbo agbára"
           ]
         },
         "hollow-body-hold": {
-          "name": "ثبات الجسم المجوّف",
-          "focus": "الجذع",
+          "name": "Dídúró ṣinṣin ní hollow body",
+          "focus": "Àárín ara",
           "cues": [
-            "استلقِ على ظهرك واضغط أسفل ظهرك بقوة على الأرض",
-            "ارفع كتفيك وساقيك عن الأرض، والذراعان ممدودتان فوق رأسك",
-            "أبقِ أسفل ظهرك ملتصقًا بالأرض طوال الوقت؛ إذا ارتفع، ارفع ساقيك أعلى أو اثنِ ركبتيك",
-            "أسهل: الركبتان مثنيّتان والذراعان بجانبك",
-            "تنفّس بانتظام؛ لا تحبس أنفاسك أبدًا"
-          ]
-        }
-      }
-    },
-    "hi": {
-      "title": "Hold Strong रूटीन",
-      "safety": "हर होल्ड और हर पुश के दौरान सांस लेते रहें; सांस कभी न रोकें। कहीं तेज़ दर्द हो तो रुक जाएं। अगर आपको हाई ब्लड प्रेशर या दिल की कोई बीमारी है, तो पहले अपने डॉक्टर से पूछें और हर कोशिश आरामदायक रखें।",
-      "moves": {
-        "push-up-hold": {
-          "name": "पुश-अप होल्ड",
-          "focus": "छाती, कंधे और कोर",
-          "cues": [
-            "हाथ कंधों के नीचे, शरीर सिर से एड़ियों तक एक सीधी रेखा में",
-            "तब तक नीचे आएं जब तक छाती ज़मीन से कुछ सेंटीमीटर ऊपर न रहे, फिर वहीं होल्ड करें",
-            "कोहनियां बगल के साथ पीछे की ओर झुकी रहें, बाहर न फैलें",
-            "ग्लूट्स कसें ताकि कूल्हे न नीचे लटकें न ऊपर उठें",
-            "आसान: घुटने ज़मीन पर रखकर होल्ड करें",
-            "लगातार सांस लें; सांस कभी न रोकें"
-          ]
-        },
-        "split-squat-hold": {
-          "name": "स्प्लिट स्क्वाट होल्ड",
-          "focus": "पैर और ग्लूट्स",
-          "cues": [
-            "एक पैर काफ़ी आगे और दूसरा पीछे, पीछे की एड़ी उठी हुई",
-            "तब तक नीचे आएं जब तक पीछे का घुटना ज़मीन से ज़रा ऊपर न रहे, आगे का घुटना टखने के ऊपर",
-            "धड़ सीधा और वज़न आगे की एड़ी पर",
-            "होल्ड करें, फिर पैर बदलें: हर सेट में हर पैर पर एक होल्ड",
-            "आसान: इतना नीचे न जाएं, या एक हाथ दीवार या कुर्सी पर रखें",
-            "लगातार सांस लें; सांस कभी न रोकें"
-          ]
-        },
-        "doorway-push": {
-          "name": "दरवाज़े में पुश",
-          "focus": "कंधे",
-          "cues": [
-            "सामान्य चौड़ाई वाले दरवाज़े में खड़े हों, बाहें सीधी बगल में",
-            "कूल्हे की ऊंचाई पर कलाइयों के पिछले हिस्से से दरवाज़े की चौखट को बाहर की ओर दबाएं",
-            "बाहों को बगल में ऊपर उठाने की कोशिश करें; चौखट उन्हें रोक देती है",
-            "कलाइयां सीधी और कंधे नीचे",
-            "पूरी गिनती तक पूरी ताक़त से दबाएं और सांस छोड़ते रहें; सांस कभी न रोकें",
-            "हर पुश के बीच 45 सेकंड आराम करें; ज़रूरत हो तो 60 तक",
-            "हाई ब्लड प्रेशर? पूरी ताक़त की जगह लगभग आधी ताक़त से दबाएं"
-          ]
-        },
-        "hollow-body-hold": {
-          "name": "हॉलो बॉडी होल्ड",
-          "focus": "कोर",
-          "cues": [
-            "पीठ के बल लेटें और कमर के निचले हिस्से को ज़मीन पर मज़बूती से दबाएं",
-            "कंधे और पैर ज़मीन से उठाएं, बाहें सिर के ऊपर फैली हुई",
-            "कमर का निचला हिस्सा पूरे समय ज़मीन से सटा रहे; अगर उठे तो पैर और ऊपर करें या घुटने मोड़ें",
-            "आसान: घुटने मुड़े हुए और बाहें बगल में",
-            "लगातार सांस लें; सांस कभी न रोकें"
-          ]
-        }
-      }
-    },
-    "ko": {
-      "title": "Hold Strong 루틴",
-      "safety": "버티기와 밀기를 하는 동안 계속 숨을 쉬세요. 절대 숨을 참지 마세요. 날카로운 통증이 있으면 멈추세요. 고혈압이나 심장 질환이 있다면 먼저 의사와 상담하고 모든 동작을 편안한 강도로 하세요.",
-      "moves": {
-        "push-up-hold": {
-          "name": "푸시업 버티기",
-          "focus": "가슴, 어깨, 코어",
-          "cues": [
-            "손은 어깨 바로 아래, 머리부터 발뒤꿈치까지 몸을 일직선으로",
-            "가슴이 바닥에서 몇 센티미터 위에 올 때까지 내려간 뒤 그대로 버티세요",
-            "팔꿈치는 옆으로 벌리지 말고 몸통을 따라 뒤쪽으로",
-            "엉덩이에 힘을 줘서 골반이 처지거나 들리지 않게",
-            "쉽게: 무릎을 바닥에 대고 버티기",
-            "일정하게 숨 쉬기. 절대 숨을 참지 마세요"
-          ]
-        },
-        "split-squat-hold": {
-          "name": "스플릿 스쿼트 버티기",
-          "focus": "다리와 엉덩이",
-          "cues": [
-            "한 발은 앞으로 크게, 다른 발은 뒤로, 뒷발 뒤꿈치는 들기",
-            "뒤 무릎이 바닥 바로 위에 뜰 때까지 내려가고, 앞 무릎은 발목 위에",
-            "상체는 곧게 세우고 체중은 앞발 뒤꿈치에",
-            "버틴 뒤 다리를 바꾸세요. 한 세트는 양쪽 다리 각각 한 번씩",
-            "쉽게: 덜 내려가거나 한 손을 벽이나 의자에 짚기",
-            "일정하게 숨 쉬기. 절대 숨을 참지 마세요"
-          ]
-        },
-        "doorway-push": {
-          "name": "문틀 밀기",
-          "focus": "어깨",
-          "cues": [
-            "보통 너비의 문틀 안에 서서 팔을 몸 옆으로 곧게 내리세요",
-            "엉덩이 높이에서 손등 쪽 손목으로 문틀을 밖으로 미세요",
-            "팔을 옆으로 들어 올리려고 하세요. 문틀이 막아 줍니다",
-            "손목은 곧게, 어깨는 내리기",
-            "숫자를 세는 동안 숨을 내쉬며 전력으로 미세요. 절대 숨을 참지 마세요",
-            "밀기 사이 45초 휴식, 필요하면 60초까지",
-            "고혈압이 있나요? 전력 대신 절반 정도의 힘으로 미세요"
-          ]
-        },
-        "hollow-body-hold": {
-          "name": "할로우 바디 홀드",
-          "focus": "코어",
-          "cues": [
-            "등을 대고 누워 허리를 바닥에 단단히 붙이세요",
-            "어깨와 다리를 바닥에서 들고, 팔은 머리 위로 뻗으세요",
-            "허리는 내내 바닥에 붙여 두세요. 허리가 뜨면 다리를 더 높이 들거나 무릎을 굽히세요",
-            "쉽게: 무릎을 굽히고 팔은 몸 옆에",
-            "일정하게 숨 쉬기. 절대 숨을 참지 마세요"
+            "Dùbúlẹ̀ lórí ẹ̀yìn rẹ, kí o sì tẹ ìsàlẹ̀ ẹ̀yìn rẹ mọ́ ilẹ̀ dáadáa",
+            "Gbé èjìká àti ẹsẹ̀ rẹ kúrò lórí ilẹ̀, apá nà sókè orí rẹ",
+            "Jẹ́ kí ìsàlẹ̀ ẹ̀yìn rẹ wà lórí ilẹ̀ ní gbogbo ìgbà; bí ó bá gbé sókè, gbé ẹsẹ̀ rẹ ga sí i tàbí tẹ orúnkún rẹ",
+            "Ọ̀nà tó rọrùn jù: tẹ orúnkún, apá wà lẹ́gbẹ̀ẹ́ ara",
+            "Máa mí déédéé; má ṣe di èémí rẹ mú rárá"
           ]
         }
       }
@@ -844,60 +1114,6 @@
             "下背部全程贴紧地面；如果抬起，把腿抬得更高或弯曲膝盖",
             "简化：屈膝，双臂放在身体两侧",
             "平稳呼吸，千万不要憋气"
-          ]
-        }
-      }
-    },
-    "yo": {
-      "title": "Ìlànà Hold Strong",
-      "safety": "Máa mí ní gbogbo ìgbà tí o bá ń dúró ṣinṣin tàbí ń tì; má ṣe di èémí rẹ mú rárá. Dáwọ́ dúró bí o bá ní ìrora mímú níbikíbi. Bí o bá ní ẹ̀jẹ̀ ríru tàbí àìsàn ọkàn, kọ́kọ́ bá dókítà rẹ sọ̀rọ̀, kí o sì jẹ́ kí gbogbo ìsapá rọrùn fún ọ.",
-      "moves": {
-        "push-up-hold": {
-          "name": "Dídúró ṣinṣin ní push-up",
-          "focus": "Àyà, èjìká àti àárín ara",
-          "cues": [
-            "Ọwọ́ sí abẹ́ èjìká, ara wà ní ìlà tààrà láti orí dé gìgísẹ̀",
-            "Sọ̀kalẹ̀ títí àyà rẹ yóò fi kù díẹ̀ sí ilẹ̀, lẹ́yìn náà dúró ṣinṣin níbẹ̀",
-            "Jẹ́ kí ìgbọ̀nwọ́ rẹ dojú kọ ẹ̀yìn, sún mọ́ ẹ̀gbẹ́ ara rẹ; má ṣe yà wọ́n síta",
-            "Fún ìdí rẹ pọ̀ kí ìbàdí má bàa rẹlẹ̀ tàbí gòkè",
-            "Ọ̀nà tó rọrùn jù: dúró ṣinṣin pẹ̀lú orúnkún lórí ilẹ̀",
-            "Máa mí déédéé; má ṣe di èémí rẹ mú rárá"
-          ]
-        },
-        "split-squat-hold": {
-          "name": "Dídúró ṣinṣin ní split squat",
-          "focus": "Ẹsẹ̀ àti ìdí",
-          "cues": [
-            "Gbé ẹsẹ̀ kan síwájú dáadáa, kí èkejì wà lẹ́yìn, gìgísẹ̀ ẹ̀yìn gbé sókè",
-            "Sọ̀kalẹ̀ títí orúnkún ẹ̀yìn yóò fi wà díẹ̀ lókè ilẹ̀, orúnkún iwájú lórí kókósẹ̀",
-            "Jẹ́ kí ara òkè rẹ nà tààrà, kí ìwúwo rẹ wà lórí gìgísẹ̀ iwájú",
-            "Dúró ṣinṣin, lẹ́yìn náà pààrọ̀ ẹsẹ̀: ìpele kọ̀ọ̀kan jẹ́ dídúró kan fún ẹsẹ̀ kọ̀ọ̀kan",
-            "Ọ̀nà tó rọrùn jù: má ṣe sọ̀kalẹ̀ jù, tàbí fi ọwọ́ kan ti ògiri tàbí àga",
-            "Máa mí déédéé; má ṣe di èémí rẹ mú rárá"
-          ]
-        },
-        "doorway-push": {
-          "name": "Títì ní ẹnu ọ̀nà",
-          "focus": "Èjìká",
-          "cues": [
-            "Dúró sí ẹnu ọ̀nà tí fífẹ̀ rẹ̀ jẹ́ déédéé, apá nà tààrà sí ẹ̀gbẹ́ rẹ",
-            "Fi ẹ̀yìn ọrùn-ọwọ́ rẹ ti férémù ilẹ̀kùn síta ní gíga ìbàdí",
-            "Gbìyànjú láti gbé apá rẹ sókè sí ẹ̀gbẹ́; férémù ilẹ̀kùn yóò dá wọn dúró",
-            "Jẹ́ kí ọrùn-ọwọ́ rẹ tọ́, kí èjìká rẹ wà nísàlẹ̀",
-            "Tì pẹ̀lú gbogbo agbára rẹ jálẹ̀ gbogbo ìgbà tí o bá ń kà, kí o máa mí síta; má ṣe di èémí rẹ mú rárá",
-            "Sinmi fún ìṣẹ́jú-àáyá 45 láàárín títì kọ̀ọ̀kan; tó 60 bí o bá nílò rẹ̀",
-            "Ẹ̀jẹ̀ ríru? Tì pẹ̀lú nǹkan bí ìdajì agbára rẹ dípò gbogbo agbára"
-          ]
-        },
-        "hollow-body-hold": {
-          "name": "Dídúró ṣinṣin ní hollow body",
-          "focus": "Àárín ara",
-          "cues": [
-            "Dùbúlẹ̀ lórí ẹ̀yìn rẹ, kí o sì tẹ ìsàlẹ̀ ẹ̀yìn rẹ mọ́ ilẹ̀ dáadáa",
-            "Gbé èjìká àti ẹsẹ̀ rẹ kúrò lórí ilẹ̀, apá nà sókè orí rẹ",
-            "Jẹ́ kí ìsàlẹ̀ ẹ̀yìn rẹ wà lórí ilẹ̀ ní gbogbo ìgbà; bí ó bá gbé sókè, gbé ẹsẹ̀ rẹ ga sí i tàbí tẹ orúnkún rẹ",
-            "Ọ̀nà tó rọrùn jù: tẹ orúnkún, apá wà lẹ́gbẹ̀ẹ́ ara",
-            "Máa mí déédéé; má ṣe di èémí rẹ mú rárá"
           ]
         }
       }
