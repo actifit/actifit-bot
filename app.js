@@ -5975,22 +5975,15 @@ app.get('/claimBadge/', checkHdrs, async function (req, res) {
 			if (isoParticipant.length > 0){
 				proceed = true;
 			}
-		}else if (req.query.badge.includes(rew_activity_badge)){
-		//double check user eligibility in case of Rewarded Activity
+		}else if (req.query.badge.startsWith(rew_activity_badge)){
+		//double check user eligibility in case of Rewarded Activity: earned, exact name, and in level order
 			req.params.user = req.query.user;
-			let activityCount = await userRewardedPostCountFunc(req, res);
-			//console.log('activityCount:'+activityCount);
-			let badgeLevel = req.query.badge.replace(rew_activity_badge,'');
-			//console.log('badgeLevel:'+badgeLevel);
-			// shared with badge_claims.js, which lists the levels this accepts
-			let rewarded_posts_rules = badgeClaims.REWARDED_RULES;
-			rewarded_posts_rules.some(function (item){
-				//console.log(item);
-				//if we are attempting to claim the proper activity count passing level at proper matching level, proceed
-				if (parseInt(activityCount) > item[0] && parseInt(badgeLevel) == item[1] + 1){
-					proceed = true;
-				}
-			});
+			delete req.query.period;	// always the lifetime count
+			const [activityCount, claimed] = await Promise.all([
+				userRewardedPostCountFunc(req, res), badges.claimedSet(db, req.query.user)]);
+			const verdict = badgeClaims.rewardedVerdict(req.query.badge, activityCount, claimed);
+			if (!verdict.ok) return res.send({status: 'error', reason: verdict.reason});
+			proceed = true;
 		}else if (req.query.badge === doubledup_badge){
 			let doubledupWinner = await db.collection('token_transactions').find({user: req.query.user, reward_activity : "Post", lucky_winner: 1}).toArray();
 			if (doubledupWinner.length > 0){
@@ -6013,6 +6006,10 @@ app.get('/claimBadge/', checkHdrs, async function (req, res) {
 				console.log('success inserting post data');
 				res.send({status: 'success', user: req.query.user, badge: req.query.badge});
 			}catch(err){
+				// a duplicate key here means a parallel claim won: same outcome
+				if (err && err.code === 11000) {
+					return res.send({status: 'success', user: req.query.user, badge: req.query.badge, already: true});
+				}
 				console.log('error');
 				res.send({status: 'error'});
 			}	
