@@ -251,7 +251,9 @@ async function computeStats(db, user, now) {
 			const internal = [...arenaApi.testAccountSet(testAccountsGetter ? testAccountsGetter() : undefined)];
 			const counts = await db.collection('challenge_participants').aggregate([
 				{ $match: { challenge_id: { $in: podiumIds }, state: 'settled', 'result.score_verified': { $gt: 0 },
-					...(internal.length ? { entity: { $nin: internal } } : {}) } },
+					// a test account settled since they leave the ranking (rank null) is not a
+					// finisher; rows settled before that keep counting, so old results stand
+					...(internal.length ? { $nor: [{ entity: { $in: internal }, 'result.rank': null }] } : {}) } },
 				{ $group: { _id: '$challenge_id', n: { $sum: 1 } } },
 			]).toArray();
 			for (const c of counts) finishersById.set(c._id, c.n);

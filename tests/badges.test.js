@@ -350,9 +350,9 @@ describe('userStats (fake db)', () => {
 		await b.userStats(db, 'alice');
 		const agg = db.calls.filter((c) => c[0] === 'challenge_participants.aggregate');
 		expect(agg).toHaveLength(1);
-		// our test accounts (default list) never count toward the field size
+		// our test accounts (default list) settled without a rank don't count toward the field size
 		expect(agg[0][1]).toEqual({ challenge_id: { $in: ['off'] }, state: 'settled', 'result.score_verified': { $gt: 0 },
-			entity: { $nin: ['vevita', 'mynewtestsample'] } });
+			$nor: [{ entity: { $in: ['vevita', 'mynewtestsample'] }, 'result.rank': null }] });
 	});
 
 	test('parallel calls for one user share one read', async () => {

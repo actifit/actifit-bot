@@ -181,14 +181,15 @@ async function resolveChallenge(db, params) {
 	// I7 — exclude every funder of the pool from its own payout.
 	const funders = (pool && Array.isArray(pool.funders)) ? pool.funders : [];
 	const internal = params.internal instanceof Set ? params.internal : new Set();
-	const exclude = new Set([...funders, ...internal]);
+	const isInternal = (e) => typeof e === 'string' && internal.has(e.toLowerCase());
+	const exclude = new Set([...funders, ...standings.map((r) => r.entity).filter(isInternal)]);
 	const excludedFunders = funders.filter((f) => standings.some((r) => r.entity === f));
 
 	const payouts = allocatePayouts(validStandings, prizes, { excludeEntities: exclude });
 	// Internal accounts: a finisher badge only (no rank, no AFIT), and only for a row
 	// that is payable at all and not a funder.
 	for (const a of params.internalAwards || []) {
-		if (!internal.has(a.entity) || !eligible.has(a.entity) || funders.includes(a.entity) || !a.badges.length) continue;
+		if (!isInternal(a.entity) || !eligible.has(a.entity) || funders.includes(a.entity) || !a.badges.length) continue;
 		payouts.push({ entity: a.entity, rank: null, afit: 0, badges: a.badges });
 	}
 

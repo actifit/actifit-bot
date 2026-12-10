@@ -63,7 +63,7 @@ describe('splitInternal / finisherBadgeAwards (pure)', () => {
 		expect(out.map((r) => [r.entity, r.rank])).toEqual([['vevita', null], ['mynewtestsample', null]]);
 	});
 
-	test('ties are kept: rows that shared a rank still share one', () => {
+	test('defensive: equal ranks (rankRows never produces them, a hand-built table might) stay equal', () => {
 		const { ranked } = rewards.splitInternal([
 			{ entity: 'vevita', rank: 1 }, { entity: 'alice', rank: 2 }, { entity: 'bob', rank: 2 }, { entity: 'carol', rank: 4 },
 		], internal);
@@ -101,6 +101,32 @@ describe('settlement with a test account at 1st', () => {
 		// the public standings board (read model) is left as computed
 		const board = await db.collection('standings').findOne({ id: 'def_weekly_step_league' });
 		expect(board.rows[0].entity).toBe('vevita');
+	});
+
+	test('a test account at 2nd: 1st keeps its prize, the next two real users move up', async () => {
+		const db = seedLeague();
+		// alice now outscores vevita: alice 1st, vevita 2nd, bob, carol
+		db.collection('verified_posts').__seed([post('alice', '2026-08-04T10:00:00Z', 15000)]);
+		const { settle: op } = await settle(db);
+		expect(ranksOf(op)).toEqual({ alice: 1, bob: 2, carol: 3, vevita: null });
+		expect(await afit.balanceOf(db, 'alice')).toBe(100);
+		expect(await afit.balanceOf(db, 'bob')).toBe(60);
+		expect(await afit.balanceOf(db, 'carol')).toBe(40);
+		expect(await afit.balanceOf(db, 'vevita')).toBe(0);
+	});
+
+	test('def_daily_focus (flat 50 to every finisher): real finishers are paid, the test account is not', async () => {
+		const db = createMockDb();
+		const day = { start: '2026-08-07T00:00:00Z', end: '2026-08-08T00:00:00Z', tz: 'UTC' };
+		db.collection('challenges').__seed([{ id: 'def_daily_focus', state: 'open', type: 'daily_focus', window: day,
+			scoring: { metric: 'goal_hit', rule: 'threshold', threshold: 5000 }, recurrence: 'Daily', origin_tier: 'official', title: 'Daily Focus' }]);
+		db.collection('challenge_participants').__seed(['mynewtestsample', 'alice', 'bob'].map((e) => part('def_daily_focus', e)));
+		db.collection('verified_posts').__seed(['mynewtestsample', 'alice', 'bob'].map((e) => post(e, '2026-08-07T10:00:00Z', 6000)));
+		const { settle: op } = await settle(db);
+		expect(await afit.balanceOf(db, 'alice')).toBe(50);
+		expect(await afit.balanceOf(db, 'bob')).toBe(50);
+		expect(await afit.balanceOf(db, 'mynewtestsample')).toBe(0);
+		expect(ranksOf(op).mynewtestsample).toBeNull();
 	});
 
 	test('config override: a configured list replaces the default', async () => {
@@ -202,35 +228,46 @@ describe('already-settled challenges are untouched', () => {
 });
 
 describe('podium badges: test accounts do not count toward the field size', () => {
-	function fakeDb(onAggregate) {
+	// The field-size aggregate's $match, applied to rows (supports the operators it uses).
+	const matches = (m, r) => !(m.$nor || []).some((c) => c.entity.$in.includes(r.entity)
+		&& (r.result.rank === null || r.result.rank === undefined));
+	function fakeDb(field) {
 		return {
 			collection(name) {
 				return {
-					find: (q) => ({ toArray: async () => (name === 'challenge_participants'
+					find: () => ({ toArray: async () => (name === 'challenge_participants'
 						? [{ entity: 'alice', challenge_id: 'off', state: 'settled', result: { rank: 1, score_verified: 50 } }]
 						: name === 'challenges' ? [{ id: 'off', origin_tier: 'official', state: 'settled' }] : []) }),
-					aggregate: (pipeline) => ({ toArray: async () => [{ _id: 'off', n: onAggregate(pipeline[0].$match) }] }),
+					aggregate: (pipeline) => ({ toArray: async () => [{ _id: 'off', n: field.filter((r) => matches(pipeline[0].$match, r)).length }] }),
 				};
 			},
 		};
 	}
-	// a field of 5 scored finishers, two of them test accounts
-	const field = ['alice', 'bob', 'carol', 'vevita', 'mynewtestsample'];
-	const count = (m) => field.filter((e) => !(m.entity && m.entity.$nin && m.entity.$nin.includes(e))).length;
+	const row = (entity, rank) => ({ entity, result: { rank, score_verified: 10 } });
+	// settled by this change: the two test accounts have no rank
+	const newField = [row('alice', 1), row('bob', 2), row('carol', 3), row('vevita', null), row('mynewtestsample', null)];
+	// settled before it: the test accounts hold numeric ranks
+	const oldField = [row('vevita', 1), row('alice', 2), row('bob', 3), row('carol', 4), row('mynewtestsample', 5)];
 
 	afterEach(() => { badges.setTestAccounts(null); badges.resetForTests(); });
 
-	test('a 5-finisher field with two test accounts is below MIN_ARENA_FIELD: no podium', async () => {
+	test('a 5-finisher field with two unranked test accounts is below MIN_ARENA_FIELD: no podium', async () => {
 		badges.resetForTests();
-		const s = await badges.userStats(fakeDb(count), 'alice');
+		const s = await badges.userStats(fakeDb(newField), 'alice');
 		expect(badges.MIN_ARENA_FIELD).toBe(5);
 		expect(s).toMatchObject({ arenaPodiums: 0, arenaWins: 0 });
+	});
+
+	test('a challenge settled before this change still counts its test accounts: an unclaimed podium stays claimable', async () => {
+		badges.resetForTests();
+		const s = await badges.userStats(fakeDb(oldField), 'alice');
+		expect(s).toMatchObject({ arenaPodiums: 1 });
 	});
 
 	test('with [] configured nobody is left out and the podium counts', async () => {
 		badges.setTestAccounts(() => []);
 		badges.resetForTests();
-		const s = await badges.userStats(fakeDb(count), 'alice');
+		const s = await badges.userStats(fakeDb(newField), 'alice');
 		expect(s).toMatchObject({ arenaPodiums: 1, arenaWins: 1 });
 	});
 });
