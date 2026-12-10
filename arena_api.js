@@ -68,8 +68,9 @@ function publicParticipant(p) {
 // ---- internal test accounts ---------------------------------------------
 //
 // Our own test accounts take part in challenges like anyone else (they join and
-// check in on chain), but they must not inflate what the public sees: participant
-// lists ("N joined"), standings. The list comes from config `arena_test_accounts`,
+// check in on chain), but they must not inflate what the public sees: the challenge
+// detail flags their rows `internal: true` and serves a `participant_count` without
+// them, and public standings drop them. The list comes from config `arena_test_accounts`,
 // read by the CALLER at request time (this module stays config-free); absent or not
 // an array, the default applies. An empty array hides nobody.
 const DEFAULT_TEST_ACCOUNTS = Object.freeze(['vevita', 'mynewtestsample']);
@@ -104,21 +105,23 @@ async function listChallenges(db, filter = {}) {
 	return rows;
 }
 
+const isHidden = (hidden, entity) => typeof entity === 'string' && hidden.has(entity.toLowerCase());
+
 /**
- * One challenge + its participants (internal flags/source projected out). Internal
- * test accounts (opts.hidden, default DEFAULT_TEST_ACCOUNTS) are left out, so every
- * client's participant count and standings exclude them - except the row of
- * `opts.viewer` itself, so a test account looking at a challenge still sees that it
- * is in it.
+ * One challenge + its participants (internal flags/source projected out). The list
+ * stays complete, so every client (old builds too) still finds a test account's own
+ * row and shows it as joined; internal test accounts (opts.hidden, default
+ * DEFAULT_TEST_ACCOUNTS) are flagged `internal: true`, and `participant_count` counts
+ * the active participants without them, for clients to show as "N joined".
  */
 async function getChallenge(db, id, opts = {}) {
 	const challenge = await db.collection(COLLECTIONS.CHALLENGES).findOne({ id: scalar(id) });
 	if (!challenge) return null;
 	const hidden = hiddenFrom(opts);
-	const viewer = scalar(opts.viewer);
-	const parts = (await db.collection(COLLECTIONS.PARTICIPANTS).find({ challenge_id: challenge.id }).toArray())
-		.filter((p) => !(typeof p.entity === 'string' && hidden.has(p.entity.toLowerCase()) && p.entity !== viewer));
-	return { challenge, participants: parts.map(publicParticipant) };
+	const parts = await db.collection(COLLECTIONS.PARTICIPANTS).find({ challenge_id: challenge.id }).toArray();
+	const participants = parts.map((p) => (isHidden(hidden, p.entity) ? { ...publicParticipant(p), internal: true } : publicParticipant(p)));
+	const participant_count = parts.filter((p) => p.state !== 'left' && !isHidden(hidden, p.entity)).length;
+	return { challenge, participants, participant_count };
 }
 
 /**
@@ -189,11 +192,16 @@ async function checkinStatus(db, id, user, opts = {}) {
 	};
 }
 
-/** A standings doc with internal test accounts' rows left out. The stored doc is
- *  untouched (settlement reads it), and the remaining rows keep their ranks. */
+/** A standings doc for display: internal test accounts' rows left out and the rest
+ *  re-ranked densely (rows that shared a rank still share one; no gaps where a test
+ *  account was). A copy: the stored doc, which settlement reads, is never changed. */
 function publicStandings(doc, hidden) {
 	if (!doc || !Array.isArray(doc.rows) || !hidden.size) return doc;
-	return { ...doc, rows: doc.rows.filter((r) => !(r && typeof r.entity === 'string' && hidden.has(r.entity.toLowerCase()))) };
+	const rows = doc.rows.filter((r) => !(r && isHidden(hidden, r.entity)));
+	if (rows.length === doc.rows.length) return doc;
+	const ranks = [...new Set(rows.map((r) => r.rank).filter(Number.isFinite))].sort((a, b) => a - b);
+	const dense = new Map(ranks.map((r, i) => [r, i + 1]));
+	return { ...doc, rows: rows.map((r) => (dense.has(r.rank) ? { ...r, rank: dense.get(r.rank) } : r)) };
 }
 
 /** A materialized standings table (weekly/season) by id or scope/cohort, without

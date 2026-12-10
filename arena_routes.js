@@ -31,7 +31,15 @@ function registerArenaRoutes(app, getDb, opts = {}) {
 	const mw = typeof opts.limiter === 'function' ? [opts.limiter] : [];
 	// Internal test accounts hidden from public lists/counts: opts.testAccounts() is read
 	// per request (app.js passes config.arena_test_accounts), default list otherwise.
-	const hidden = () => arenaApi.testAccountSet(typeof opts.testAccounts === 'function' ? opts.testAccounts() : undefined);
+	let warnedBadList = false;
+	const hidden = () => {
+		const configured = typeof opts.testAccounts === 'function' ? opts.testAccounts() : undefined;
+		if (configured !== undefined && configured !== null && !Array.isArray(configured) && !warnedBadList) {
+			warnedBadList = true; // once per process, not per request
+			log('arena: arena_test_accounts is not an array, using the default test accounts', 'api');
+		}
+		return arenaApi.testAccountSet(configured);
+	};
 
 	app.get('/arena/challenges', ...mw, async (req, res) => {
 		try {
@@ -42,9 +50,7 @@ function registerArenaRoutes(app, getDb, opts = {}) {
 
 	app.get('/arena/challenges/:id', ...mw, async (req, res) => {
 		try {
-			// ?viewer=<account>: that account's own row is kept even when it is a test
-			// account, so it still sees itself as joined.
-			const c = await arenaApi.getChallenge(getDb(), req.params.id, { hidden: hidden(), viewer: req.query.viewer });
+			const c = await arenaApi.getChallenge(getDb(), req.params.id, { hidden: hidden() });
 			if (!c) return res.status(404).send({ error: 'not found' });
 			res.send(c);
 		} catch (err) { fail(res, 'arena_challenge', err); }

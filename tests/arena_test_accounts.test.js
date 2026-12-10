@@ -1,7 +1,8 @@
 /**
  * Internal test accounts (config arena_test_accounts, default vevita + mynewtestsample)
- * are left out of everything public - participant lists ("N joined") and standings -
- * while their own per-user reads keep working.
+ * are flagged `internal` in the challenge detail and left out of `participant_count`
+ * and the public standings, while every client still sees them as joined and their
+ * own per-user reads keep working.
  */
 
 const express = require('express');
@@ -26,6 +27,7 @@ function seed() {
 		{ challenge_id: CID, entity: 'vevita', state: 'enrolled' },
 		{ challenge_id: CID, entity: 'mynewtestsample', state: 'enrolled' },
 		{ challenge_id: CID, entity: 'bob', state: 'enrolled' },
+		{ challenge_id: CID, entity: 'carl', state: 'left' },
 	]);
 	db.collection('standings').__seed([{
 		id: CID, scope: 'challenge', cohort: null, rows: [
@@ -33,6 +35,7 @@ function seed() {
 			{ entity: 'alice', score: 2, rank: 2 },
 			{ entity: 'mynewtestsample', score: 1, rank: 3 },
 			{ entity: 'bob', score: 0, rank: 4 },
+			{ entity: 'dora', score: 0, rank: 4 },
 		],
 	}]);
 	db.collection('routine_completions').__seed([
@@ -53,33 +56,38 @@ describe('testAccountSet', () => {
 	});
 });
 
-describe('arena_api: public reads leave test accounts out', () => {
-	test('getChallenge: participants (and so every "N joined" count) exclude them', async () => {
+const entities = (got) => got.participants.map((p) => p.entity);
+const flagged = (got) => got.participants.filter((p) => p.internal).map((p) => p.entity);
+
+describe('arena_api: public reads', () => {
+	test('getChallenge keeps every row (so every client still sees a test account as joined), flags test accounts, counts without them', async () => {
 		const got = await api.getChallenge(seed(), CID);
-		expect(got.participants.map((p) => p.entity)).toEqual(['alice', 'bob']);
+		expect(entities(got)).toEqual(['alice', 'vevita', 'mynewtestsample', 'bob', 'carl']);
+		expect(flagged(got)).toEqual(['vevita', 'mynewtestsample']);
+		expect(got.participants.find((p) => p.entity === 'alice').internal).toBeUndefined();
+		expect(got.participant_count).toBe(2); // alice, bob (carl left)
 	});
 
-	test('getChallenge: a test account viewing the challenge still sees its own row', async () => {
-		const got = await api.getChallenge(seed(), CID, { viewer: 'vevita' });
-		expect(got.participants.map((p) => p.entity)).toEqual(['alice', 'vevita', 'bob']);
-	});
-
-	test('getStandings: rows exclude them, the stored doc is untouched (settlement reads it)', async () => {
+	test('getStandings drops test rows and re-ranks densely, ties kept; the stored doc is untouched', async () => {
 		const db = seed();
 		const doc = await api.getStandings(db, { id: CID });
-		expect(doc.rows.map((r) => [r.entity, r.rank])).toEqual([['alice', 2], ['bob', 4]]);
-		expect(db.collection('standings').__data()[0].rows.length).toBe(4);
+		expect(doc.rows.map((r) => [r.entity, r.rank])).toEqual([['alice', 1], ['bob', 2], ['dora', 2]]);
+		const stored = db.collection('standings').__data()[0];
+		expect(stored.rows.map((r) => [r.entity, r.rank])).toEqual([['vevita', 1], ['alice', 2], ['mynewtestsample', 3], ['bob', 4], ['dora', 4]]);
 		const list = await api.getStandings(db, { scope: 'challenge' });
-		expect(list[0].rows.map((r) => r.entity)).toEqual(['alice', 'bob']);
+		expect(list[0].rows.map((r) => r.entity)).toEqual(['alice', 'bob', 'dora']);
 		expect(await api.getStandings(db, { id: 'nope' })).toBeNull();
 	});
 
-	test('a configured list overrides the default', async () => {
+	test('a configured list overrides the default; [] flags nobody', async () => {
 		const db = seed();
 		const got = await api.getChallenge(db, CID, { hidden: ['alice'] });
-		expect(got.participants.map((p) => p.entity)).toEqual(['vevita', 'mynewtestsample', 'bob']);
+		expect(flagged(got)).toEqual(['alice']);
+		expect(got.participant_count).toBe(3);
 		const none = await api.getChallenge(db, CID, { hidden: [] });
-		expect(none.participants.length).toBe(4);
+		expect(flagged(none)).toEqual([]);
+		expect(none.participant_count).toBe(4);
+		expect((await api.getStandings(db, { id: CID }, { hidden: [] })).rows.length).toBe(5);
 	});
 
 	test('their own check-in status still works', async () => {
@@ -93,39 +101,46 @@ describe('arena_api: public reads leave test accounts out', () => {
 	});
 });
 
-describe('arena_routes: hidden over HTTP, config read per request', () => {
-	function appWith(db, testAccounts) {
+describe('arena_routes: over HTTP, config read per request', () => {
+	function appWith(db, testAccounts, log) {
 		const app = express();
-		registerArenaRoutes(app, () => db, testAccounts === undefined ? {} : { testAccounts });
+		registerArenaRoutes(app, () => db, { ...(testAccounts === undefined ? {} : { testAccounts }), ...(log ? { log } : {}) });
 		return app;
 	}
+	const path = '/arena/challenges/' + encodeURIComponent(CID);
 
-	test('GET /arena/challenges/:id and /arena/standings exclude the default test accounts', async () => {
+	test('GET /arena/challenges/:id flags test accounts and serves participant_count; /arena/standings drops them', async () => {
 		const app = appWith(seed());
-		const ch = await request(app).get('/arena/challenges/' + encodeURIComponent(CID));
+		const ch = await request(app).get(path);
 		expect(ch.status).toBe(200);
-		expect(ch.body.participants.map((p) => p.entity)).toEqual(['alice', 'bob']);
+		expect(entities(ch.body)).toContain('vevita');
+		expect(flagged(ch.body)).toEqual(['vevita', 'mynewtestsample']);
+		expect(ch.body.participant_count).toBe(2);
 		const st = await request(app).get('/arena/standings?id=' + encodeURIComponent(CID));
-		expect(st.body.rows.map((r) => r.entity)).toEqual(['alice', 'bob']);
-	});
-
-	test('?viewer= keeps the viewer\'s own row', async () => {
-		const r = await request(appWith(seed())).get('/arena/challenges/' + encodeURIComponent(CID) + '?viewer=vevita');
-		expect(r.body.participants.map((p) => p.entity)).toEqual(['alice', 'vevita', 'bob']);
+		expect(st.body.rows.map((r) => r.entity)).toEqual(['alice', 'bob', 'dora']);
 	});
 
 	test('the config value is read at request time and overrides the default', async () => {
 		let cfg = ['bob'];
 		const app = appWith(seed(), () => cfg);
-		let r = await request(app).get('/arena/challenges/' + encodeURIComponent(CID));
-		expect(r.body.participants.map((p) => p.entity)).toEqual(['alice', 'vevita', 'mynewtestsample']);
+		let r = await request(app).get(path);
+		expect(flagged(r.body)).toEqual(['bob']);
 		cfg = undefined; // key removed: the default applies again
-		r = await request(app).get('/arena/challenges/' + encodeURIComponent(CID));
-		expect(r.body.participants.map((p) => p.entity)).toEqual(['alice', 'bob']);
+		r = await request(app).get(path);
+		expect(flagged(r.body)).toEqual(['vevita', 'mynewtestsample']);
+	});
+
+	test('a non-array value falls back to the default and is logged once', async () => {
+		const logs = [];
+		const app = appWith(seed(), () => 'vevita', (m) => logs.push(String(m)));
+		await request(app).get(path);
+		const r = await request(app).get(path);
+		expect(flagged(r.body)).toEqual(['vevita', 'mynewtestsample']);
+		expect(logs.filter((m) => /arena_test_accounts is not an array/.test(m)).length).toBe(1);
 	});
 
 	test('GET /arena/challenges/:id/checkins/:user still works for a test account', async () => {
-		const r = await request(appWith(seed())).get('/arena/challenges/' + encodeURIComponent(CID) + '/checkins/vevita');
+		const r = await request(appWith(seed())).get(path + '/checkins/vevita');
 		expect(r.status).toBe(200);
 		expect(r.body.participant).toBe(true);
 		expect(r.body.days_completed).toBe(2);
