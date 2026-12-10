@@ -29,6 +29,7 @@
 
 const arenaApi = require('./arena_api');
 const arenaVerify = require('./arena_verify'); // load-time safe; isSelfReportedMetric
+const arena = require('./arena'); // load-time safe; chainTime
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -157,6 +158,11 @@ async function notifyClosingSoon(db, opts = {}) {
 		// and who already posted today (their activity is in — nothing to act on).
 		const reminded = new Set((await db.collection(arenaApi.COLLECTIONS.EVENTS)
 			.find({ type: 'window_closing', challenge_id: ch.id }).toArray()).map((e) => e.user));
+		// A routine player already sent today's check-in reminder needs no second push.
+		const checkinReminded = arenaVerify.isSelfReportedMetric(ch.scoring && ch.scoring.metric)
+			? new Set((await db.collection(MARKS).find({ kind: MARK_CHECKIN, challenge_id: ch.id, day: dayStart.toISOString().slice(0, 10) })
+				.toArray()).map((m) => m.user))
+			: new Set();
 		// For a self-reported routine challenge "done today" means a check-in for THIS
 		// challenge today, not a step post.
 		const posted = arenaVerify.isSelfReportedMetric(ch.scoring && ch.scoring.metric)
@@ -169,7 +175,7 @@ async function notifyClosingSoon(db, opts = {}) {
 
 		for (const p of parts) {
 			if (notified >= maxPerRun) return { ok: true, notified, alreadySent, postedToday, notDelivered, capped: true };
-			if (reminded.has(p.entity)) { alreadySent++; continue; }
+			if (reminded.has(p.entity) || checkinReminded.has(p.entity)) { alreadySent++; continue; }
 			if (posted.has(p.entity)) { postedToday++; continue; }
 
 			const hoursLeft = (end - nowMs) / HOUR;
@@ -208,9 +214,10 @@ async function notifyClosingSoon(db, opts = {}) {
 // player carried into a new round by the official `enroll` op (autoEnrollRecurrences)
 // never did anything to join it. So:
 //
-//   - arena_enrolled: "You're in <title>", ONCE per (user, challenge), to every
-//     participant of an open/active routine challenge who did not join by their own
-//     `join` op (they know already) and has not checked in on it yet.
+//   - arena_enrolled: "You're in <title>", ONCE per (user, challenge), to a participant
+//     of an open/active routine challenge who was CARRIED in by the official `enroll`
+//     op (the round rollover, autoEnrollRecurrences) and has not checked in on it yet.
+//     Someone who joined by their own `join` op knows already. See carriedOver().
 //   - arena_checkin: a reminder on a day that counts (every day, or the schedule's
 //     weekdays for routine_sessions) to a participant who has not checked in today,
 //     a few hours before the UTC day ends. At most once per (user, challenge, UTC day),
@@ -219,7 +226,8 @@ async function notifyClosingSoon(db, opts = {}) {
 // Both are deduped by a row in arena_notify_marks (unique on kind+challenge+user+day),
 // claimed BEFORE sending, so a crash after the send can never repeat it, and released
 // again when the send fails or the user has notifications off (as badge_claims.js does),
-// so nothing is lost and a later tick tries again.
+// so nothing is lost and a later tick tries again. Check-in marks expire after
+// CHECKIN_MARK_TTL_DAYS (TTL index); enrolment marks are kept, so a notice never repeats.
 
 const TYPE_ENROLLED = 'arena_enrolled';
 const TYPE_CHECKIN = 'arena_checkin';
@@ -230,6 +238,19 @@ const MARK_CHECKIN = 'checkin';
 // the last hour, when it would come too late to act on.
 const DEFAULT_REMINDER_HOUR = 18;
 const REMINDER_LAST_HOUR = 23;
+const CHECKIN_MARK_TTL_DAYS = 60;
+// An enroll op lands in the block right after the rollover sweep broadcasts it; a row
+// whose block time falls this close after the sweep's carry-forward stamp came from it.
+const CARRY_MATCH_BEFORE_MS = 5 * 60 * 1000;
+const CARRY_MATCH_AFTER_MS = 60 * 60 * 1000;
+
+// Mongo hands back BSON Dates, the indexer writes ISO strings (and Hive block times
+// without a trailing Z, which are UTC): one parser for all three.
+function toMs(x) {
+	if (x instanceof Date) return x.getTime();
+	if (typeof x !== 'string' || !x) return NaN;
+	return arena.chainTime(x).getTime();
+}
 
 const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
 
@@ -280,6 +301,39 @@ function checkinReminderDecision(ch, { now, completed = 0, checkedInToday = fals
 	return { remind: true, remaining };
 }
 
+/**
+ * The entities of one challenge's roster that the round rollover carried in. Pure.
+ *
+ * Rows indexed since `via` exists say so ('enroll' = carried, 'join' = their own op).
+ * Older rows carry no marker, so evidence decides, never absence:
+ *   - one `enroll` op enrols a whole roster chunk, so its trx_id is SHARED by several
+ *     rows of the challenge, while a user's own `join` is one op for one account;
+ *   - a carried roster of one: the row's block time (joined_at) falls right after the
+ *     rollover's carry-forward stamp (challenge_resolutions.auto_enrolled_at with
+ *     recurred_to = this challenge and auto_enrolled_count > 0).
+ * Anything else (a lone trx, no matching carry-forward) is treated as a self-join.
+ * @param parts participant rows (not left)
+ * @param carries resolution rows { auto_enrolled_at, auto_enrolled_count } that rolled into it
+ */
+function carriedOver(parts, carries = []) {
+	const byTrx = new Map();
+	for (const p of parts) {
+		const trx = p.source && p.source.trx_id;
+		if (trx) byTrx.set(trx, (byTrx.get(trx) || 0) + 1);
+	}
+	const stamps = carries.filter((c) => Number(c.auto_enrolled_count) > 0).map((c) => toMs(c.auto_enrolled_at)).filter(Number.isFinite);
+	const out = new Set();
+	for (const p of parts) {
+		if (p.via === 'enroll') { out.add(p.entity); continue; }
+		if (p.via) continue; // 'join'
+		const trx = p.source && p.source.trx_id;
+		if (trx && byTrx.get(trx) > 1) { out.add(p.entity); continue; }
+		const t = toMs(p.joined_at);
+		if (Number.isFinite(t) && stamps.some((s) => t >= s - CARRY_MATCH_BEFORE_MS && t <= s + CARRY_MATCH_AFTER_MS)) out.add(p.entity);
+	}
+	return out;
+}
+
 function sessionWord(ch) {
 	return ch && ch.scoring && ch.scoring.metric === 'routine_sessions' ? 'session day' : 'day';
 }
@@ -291,11 +345,16 @@ function enrolledMessage(ch) {
 		+ '. Do the routine and tap Check in each ' + sessionWord(ch) + '.';
 }
 
+function hasBadge(ch) {
+	const b = ch && ch.rewards && ch.rewards.badges;
+	return Array.isArray(b) && b.some((x) => typeof x === 'string' && x.trim());
+}
+
 function checkinMessage(ch, { completed = 0 } = {}) {
 	const title = quotableTitle(ch);
 	const threshold = badgeThreshold(ch);
-	const progress = threshold ? ' You have ' + Math.min(Number(completed) || 0, threshold) + ' of the ' + threshold
-		+ (threshold === 1 ? ' day' : ' days') + ' you need for the badge.' : '';
+	const progress = threshold && hasBadge(ch) ? ' You have ' + Math.min(Number(completed) || 0, threshold) + ' of the ' + threshold
+		+ ' ' + sessionWord(ch) + (threshold === 1 ? '' : 's') + ' you need for the badge.' : '';
 	return 'You haven\'t checked in today for ' + (title ? '"' + title + '"' : 'your Arena routine challenge')
 		+ '. Do the routine and tap Check in before the day ends (00:00 UTC).' + progress;
 }
@@ -305,7 +364,8 @@ async function claimMark(db, mark) {
 	try {
 		const r = await db.collection(MARKS).updateOne(
 			{ kind: mark.kind, challenge_id: mark.challenge_id, user: mark.user, day: mark.day },
-			{ $setOnInsert: { ...mark, at: new Date(mark.at) } },
+			{ $setOnInsert: { ...mark, at: new Date(mark.at), ...(mark.kind === MARK_CHECKIN
+				? { expire_at: new Date(new Date(mark.at).getTime() + CHECKIN_MARK_TTL_DAYS * DAY) } : {}) } },
 			{ upsert: true });
 		return !!(r && r.upsertedCount);
 	} catch (e) {
@@ -318,11 +378,13 @@ async function releaseMark(db, mark) {
 	await db.collection(MARKS).deleteOne({ kind: mark.kind, challenge_id: mark.challenge_id, user: mark.user, day: mark.day });
 }
 
-/** The unique index the marks rely on under concurrency. Idempotent. */
+/** The unique index the marks rely on under concurrency, and the TTL that drops old
+ *  check-in marks (only rows with expire_at: enrolment marks stay). Idempotent. */
 async function ensureNotifyIndexes(db) {
 	const c = db.collection(MARKS);
 	if (typeof c.createIndex !== 'function') return;
 	await c.createIndex({ kind: 1, challenge_id: 1, user: 1, day: 1 }, { unique: true });
+	await c.createIndex({ expire_at: 1 }, { expireAfterSeconds: 0 });
 }
 
 /** Claim, send, and release the mark again unless delivered. Returns 'sent' | 'dup' | 'undelivered' | 'failed'. */
@@ -345,10 +407,14 @@ async function sendOnce(db, notify, mark, message, log) {
 	return 'sent';
 }
 
+// Logged once per process, not every tick.
+let warnedEmptyWindow = false;
+
 /**
  * One pass over the live routine challenges: enrolment notices always, check-in
  * reminders from `reminderHour` UTC until 23:00. Safe to run every aggregation tick.
- * @param {object} opts { notify, now, reminderHour, maxPerRun, log }
+ * @param {object} opts { notify, now, clock, reminderHour, maxPerRun, log }
+ *   clock: () => ms, read again before each reminder (default: `now` fixed, else Date.now)
  */
 async function notifyRoutineChallenges(db, opts = {}) {
 	const notify = typeof opts.notify === 'function' ? opts.notify : null;
@@ -360,7 +426,17 @@ async function notifyRoutineChallenges(db, opts = {}) {
 	const maxPerRun = Number.isInteger(opts.maxPerRun) && opts.maxPerRun > 0 ? opts.maxPerRun : 500;
 	const hour = new Date(nowMs).getUTCHours();
 	const reminderSlot = hour >= reminderHour && hour < REMINDER_LAST_HOUR;
+	if (reminderHour >= REMINDER_LAST_HOUR && !warnedEmptyWindow) {
+		warnedEmptyWindow = true;
+		log(`arena notify: arena_checkin_reminder_hour ${reminderHour} leaves no time before ${REMINDER_LAST_HOUR}:00 UTC, so no check-in reminders are sent`);
+	}
+	const clock = typeof opts.clock === 'function' ? opts.clock : (Number.isFinite(opts.now) ? () => opts.now : Date.now);
 	const today = dayKey(nowMs);
+	// A long sweep can cross midnight or the 23:00 cut-off: "today" must still be today.
+	const stillToday = () => {
+		const t = clock();
+		return dayKey(t) === today && new Date(t).getUTCHours() < REMINDER_LAST_HOUR;
+	};
 	const at = new Date(nowMs).toISOString();
 
 	await ensureNotifyIndexes(db).catch((e) => log('arena notify: marks index: ' + (e && e.message)));
@@ -389,7 +465,7 @@ async function notifyRoutineChallenges(db, opts = {}) {
 		const rowsBy = new Map();
 		for (const c of await db.collection(arenaVerify.COLLECTIONS.ROUTINE_COMPLETIONS)
 			.find({ challenge_id: ch.id, entity: { $in: parts.map((p) => p.entity) } }).toArray()) {
-			const t = Date.parse(c.at);
+			const t = toMs(c.at);
 			if (!(t >= startMs && t <= endMs)) continue;
 			if (!rowsBy.has(c.entity)) rowsBy.set(c.entity, []);
 			rowsBy.get(c.entity).push({ date: c.at });
@@ -402,7 +478,10 @@ async function notifyRoutineChallenges(db, opts = {}) {
 		// Told "You're in" today already: one push a day is enough, the reminder starts tomorrow.
 		const enrolledToday = reminderSlot ? new Set((await db.collection(MARKS)
 			.find({ kind: MARK_ENROLLED, challenge_id: ch.id }).toArray())
-			.filter((m) => m.at && dayKey(Date.parse(m.at)) === today).map((m) => m.user)) : new Set();
+			.filter((m) => Number.isFinite(toMs(m.at)) && dayKey(toMs(m.at)) === today).map((m) => m.user)) : new Set();
+		// Who the round rollover carried in (the only ones told "You're in").
+		const carried = carriedOver(parts, await db.collection(arenaApi.COLLECTIONS.RESOLUTIONS)
+			.find({ recurred_to: ch.id }).toArray());
 
 		for (const p of parts) {
 			if (summary.enrolled + summary.reminded >= maxPerRun) { summary.capped = true; return summary; }
@@ -412,7 +491,7 @@ async function notifyRoutineChallenges(db, opts = {}) {
 			// 1. Enrolment notice: not for a player who joined by their own op or has
 			//    already checked in here (they clearly know they are in).
 			let toldNow = false;
-			if (p.via === 'join') skip('joined themselves');
+			if (!carried.has(p.entity)) skip('joined themselves');
 			else if (rows.length) skip('already checking in');
 			else {
 				const r = await sendOnce(db, notify,
@@ -432,6 +511,7 @@ async function notifyRoutineChallenges(db, opts = {}) {
 			});
 			if (!decision.remind) { skip(decision.reason); continue; }
 			if (closingToday.has(p.entity)) { skip('closing reminder sent today'); continue; }
+			if (!stillToday()) { skip('reminder window passed'); continue; }
 			tally(await sendOnce(db, notify,
 				{ kind: MARK_CHECKIN, challenge_id: ch.id, user: p.entity, day: today, at },
 				{ user: p.entity, type: TYPE_CHECKIN, category: CATEGORY, details: checkinMessage(ch, { completed: score.total }), url }, log), 'reminded');
@@ -458,6 +538,7 @@ module.exports = {
 	checkinReminderDecision,
 	enrolledMessage,
 	checkinMessage,
+	carriedOver,
 	ensureNotifyIndexes,
 	notifyRoutineChallenges,
 };

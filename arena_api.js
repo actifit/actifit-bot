@@ -61,7 +61,7 @@ function scalar(v) {
 
 /** A participant view safe for public reads — strips internal anti-cheat state. */
 function publicParticipant(p) {
-	const { flags, source, ...rest } = p; // eslint-disable-line no-unused-vars
+	const { flags, source, via, ...rest } = p; // eslint-disable-line no-unused-vars
 	return rest;
 }
 

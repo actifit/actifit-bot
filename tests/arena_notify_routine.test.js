@@ -18,6 +18,7 @@ const mobility = (over = {}) => ({
 	title: '14-Day Mobility Challenge', origin_tier: 'official', visibility: 'public', participants_kind: 'user',
 	window: { start: '2026-12-07T00:00:00.000Z', end: '2026-12-21T00:00:00.000Z' },
 	scoring: { metric: 'routine_completion', rule: 'threshold', threshold: 10 },
+	rewards: { afit: 0, badges: ['mobility_14d'] },
 	...over,
 });
 
@@ -27,6 +28,7 @@ const holdStrong = (over = {}) => ({
 	window: { start: '2026-12-07T00:00:00.000Z', end: '2026-12-28T00:00:00.000Z' },
 	scoring: { metric: 'routine_sessions', rule: 'threshold', threshold: 6 },
 	schedule: { days: ['mon', 'wed', 'fri'], sessions: 9 },
+	rewards: { afit: 0, badges: ['hold_strong'] },
 	...over,
 });
 
@@ -123,6 +125,12 @@ describe('messages', () => {
 	test('reminder says how far along the user is', () => {
 		expect(notify.checkinMessage(mobility(), { completed: 4 })).toBe(
 			'You haven\'t checked in today for "14-Day Mobility Challenge". Do the routine and tap Check in before the day ends (00:00 UTC). You have 4 of the 10 days you need for the badge.');
+		expect(notify.checkinMessage(holdStrong(), { completed: 2 })).toMatch(/You have 2 of the 6 session days you need for the badge\.$/);
+	});
+
+	test('no badge clause on a challenge without a badge', () => {
+		expect(notify.checkinMessage(mobility({ rewards: { afit: 0, badges: [] } }), { completed: 4 }))
+			.toBe('You haven\'t checked in today for "14-Day Mobility Challenge". Do the routine and tap Check in before the day ends (00:00 UTC).');
 	});
 });
 
@@ -130,9 +138,13 @@ describe('notifyRoutineChallenges: enrolment notice', () => {
 	const roster = (cid) => [
 		part(cid, 'alice', { via: 'enroll' }),   // carried over by the official enroll op
 		part(cid, 'bob', { via: 'join' }),       // joined by their own op: knows already
-		part(cid, 'carol'),                      // older row (no via): told
+		// older rows (no via) copied by one rollover enroll op: they share its trx_id
+		part(cid, 'carol', { source: { trx_id: 'roll1', block_num: 1 } }),
+		part(cid, 'frank', { source: { trx_id: 'roll1', block_num: 1 } }),
+		// older row from the user's own join op: a trx of its own -> skipped
+		part(cid, 'gina', { source: { trx_id: 'own-gina', block_num: 2 }, joined_at: '2026-12-08T10:00:00' }),
 		part(cid, 'dave', { state: 'left' }),    // left: never
-		part(cid, 'erin'),                       // already checking in: knows already
+		part(cid, 'erin', { via: 'enroll' }),    // already checking in: knows already
 	];
 
 	test('sent once per (user, challenge), to carried-over players only', async () => {
@@ -140,8 +152,9 @@ describe('notifyRoutineChallenges: enrolment notice', () => {
 		const db = seed([mobility()], roster(cid), [checkin(cid, 'erin', '2026-12-08T09:00:00Z')]);
 		const r = recorder();
 		const first = await notify.notifyRoutineChallenges(db, { notify: r.hook, now: THU_MORNING });
-		expect(first.enrolled).toBe(2);
-		expect(byType(r.sent, notify.TYPE_ENROLLED)).toEqual(['alice', 'carol']);
+		expect(first.enrolled).toBe(3);
+		expect(byType(r.sent, notify.TYPE_ENROLLED)).toEqual(['alice', 'carol', 'frank']);
+		expect(first.skipped['joined themselves']).toBe(2); // bob, gina
 		const msg = r.sent.find((n) => n.user === 'alice');
 		expect(msg).toMatchObject({ category: 'arena', url: 'https://actifit.io/arena/def_mobility_14d%402026-12-07' });
 		expect(msg.details).toMatch(/^You're in "14-Day Mobility Challenge"/);
@@ -150,8 +163,58 @@ describe('notifyRoutineChallenges: enrolment notice', () => {
 
 		const again = await notify.notifyRoutineChallenges(db, { notify: r.hook, now: THU_MORNING + HOUR });
 		expect(again.enrolled).toBe(0);
-		expect(again.alreadySent).toBe(2);
-		expect(r.sent.length).toBe(2);
+		expect(again.alreadySent).toBe(3);
+		expect(r.sent.length).toBe(3);
+	});
+
+	test('the Mobility round 2 roster (four older rows copied by one rollover op) is told', async () => {
+		const cid = mobility().id;
+		const copied = { source: { trx_id: 'e3f0rollover', block_num: 111000000 }, joined_at: '2026-12-02T01:35:03' };
+		const db = seed([mobility()], ['u1', 'u2', 'vevita', 'mynewtestsample'].map((u) => part(cid, u, copied)));
+		const r = recorder();
+		await notify.notifyRoutineChallenges(db, { notify: r.hook, now: THU_MORNING });
+		expect(byType(r.sent, notify.TYPE_ENROLLED)).toEqual(['mynewtestsample', 'u1', 'u2', 'vevita']);
+	});
+
+	test('an older carried roster of ONE is matched by its rollover stamp; a later self-join is not', async () => {
+		const cid = mobility().id;
+		const db = seed([mobility()], [
+			part(cid, 'harry', { source: { trx_id: 'solo-roll', block_num: 5 }, joined_at: '2026-12-02T01:35:06' }),
+			part(cid, 'ivan', { source: { trx_id: 'own-ivan', block_num: 9 }, joined_at: '2026-12-03T15:00:00' }),
+		]);
+		db.collection('challenge_resolutions').__seed([{
+			challenge_id: 'def_mobility_14d@2026-11-23', recurred_to: cid,
+			auto_enrolled_at: '2026-12-02T01:35:00.000Z', auto_enrolled_count: 1, auto_enroll_reason: 'carried forward',
+		}]);
+		const r = recorder();
+		await notify.notifyRoutineChallenges(db, { notify: r.hook, now: THU_MORNING });
+		expect(byType(r.sent, notify.TYPE_ENROLLED)).toEqual(['harry']);
+	});
+
+	test('carriedOver (pure): via wins, then a shared trx, then the rollover stamp', () => {
+		const rows = [
+			{ entity: 'a', via: 'enroll', source: { trx_id: 't1' } },
+			{ entity: 'b', via: 'join', source: { trx_id: 'x' } },
+			{ entity: 'c', source: { trx_id: 'x' } }, // shares b's trx (can't happen on chain, but a shared trx is the evidence)
+			{ entity: 'd', source: { trx_id: 'd1' }, joined_at: new Date('2026-12-02T01:40:00Z') },
+			{ entity: 'e', source: { trx_id: 'e1' } },
+		];
+		expect([...notify.carriedOver(rows, [{ auto_enrolled_at: '2026-12-02T01:35:00Z', auto_enrolled_count: 3 }])].sort())
+			.toEqual(['a', 'c', 'd']);
+		// a carry-forward that enrolled nobody is no evidence
+		expect([...notify.carriedOver(rows, [{ auto_enrolled_at: '2026-12-02T01:35:00Z', auto_enrolled_count: 0 }])].sort())
+			.toEqual(['a', 'c']);
+	});
+
+	test('a duplicate-key error on the mark claim counts as already sent', async () => {
+		const cid = mobility().id;
+		const db = seed([mobility()], [part(cid, 'alice', { via: 'enroll' })]);
+		const marks = db.collection(notify.MARKS);
+		marks.updateOne = jest.fn(() => Promise.reject(Object.assign(new Error('E11000 duplicate key'), { code: 11000 })));
+		const r = recorder();
+		const res = await notify.notifyRoutineChallenges(db, { notify: r.hook, now: THU_MORNING });
+		expect(res).toMatchObject({ enrolled: 0, alreadySent: 1, failed: 0 });
+		expect(r.sent).toEqual([]);
 	});
 
 	test('players carried into a new round by the enroll op are told; a self-joiner is not', async () => {
@@ -318,5 +381,52 @@ describe('notifyRoutineChallenges: daily check-in reminder', () => {
 		const res = await notify.notifyRoutineChallenges(db, { notify: r.hook, now: THU_EVENING });
 		expect(r.sent).toEqual([]);
 		expect(res.skipped['closing reminder sent today']).toBe(1);
+	});
+});
+
+describe('round 1 review follow-ups', () => {
+	test('check-in marks get a TTL (expire_at), enrolment marks are kept', async () => {
+		const cid = mobility().id;
+		const db = seed([mobility()], [part(cid, 'alice', { via: 'enroll' }), part(cid, 'bob', { via: 'join' })]);
+		await notify.notifyRoutineChallenges(db, { notify: recorder().hook, now: THU_EVENING });
+		const marks = db.collection(notify.MARKS).__data();
+		const enrolled = marks.find((m) => m.kind === 'enrolled');
+		const checkin = marks.find((m) => m.kind === 'checkin');
+		expect(enrolled.expire_at).toBeUndefined();
+		expect(checkin.expire_at.getTime() - checkin.at.getTime()).toBe(60 * 24 * HOUR);
+	});
+
+	test('a sweep that runs past 23:00 (or midnight) stops sending "today" reminders', async () => {
+		const cid = mobility().id;
+		const db = seed([mobility()], [part(cid, 'bob', { via: 'join' }), part(cid, 'cara', { via: 'join' })]);
+		const r = recorder();
+		let t = Date.parse('2026-12-10T22:59:59Z');
+		const hook = async (n) => { r.sent.push(n); t = Date.parse('2026-12-10T23:00:01Z'); return true; };
+		const res = await notify.notifyRoutineChallenges(db, { notify: hook, now: Date.parse('2026-12-10T22:59:59Z'), clock: () => t });
+		expect(byType(r.sent, notify.TYPE_CHECKIN)).toEqual(['bob']);
+		expect(res.skipped['reminder window passed']).toBe(1);
+	});
+
+	test('a reminder hour that leaves no window is logged once', async () => {
+		let fresh;
+		jest.isolateModules(() => { fresh = require('../arena_notify'); });
+		const db = seed([mobility()], []);
+		const logs = [];
+		await fresh.notifyRoutineChallenges(db, { notify: recorder().hook, now: THU_EVENING, reminderHour: 23, log: (m) => logs.push(m) });
+		await fresh.notifyRoutineChallenges(db, { notify: recorder().hook, now: THU_EVENING, reminderHour: 23, log: (m) => logs.push(m) });
+		expect(logs.filter((m) => /no check-in reminders/.test(m)).length).toBe(1);
+	});
+
+	test('closing-soon skips a routine player who already got today\'s check-in reminder', async () => {
+		// a routine window ending 12-10 22:00 UTC (not midnight): reminder at 18:30, closing-soon after
+		const ch = mobility({ window: { start: '2026-11-27T22:00:00.000Z', end: '2026-12-10T22:00:00.000Z' },
+			scoring: { metric: 'routine_completion', threshold: 2 } });
+		const db = seed([ch], [part(ch.id, 'bob', { via: 'join' })], [checkin(ch.id, 'bob', '2026-12-01T09:00:00Z')]);
+		const r = recorder();
+		await notify.notifyRoutineChallenges(db, { notify: r.hook, now: THU_EVENING });
+		expect(byType(r.sent, notify.TYPE_CHECKIN)).toEqual(['bob']);
+		const closing = await notify.notifyClosingSoon(db, { notify: r.hook, now: THU_EVENING + HOUR / 2 });
+		expect(closing.notified).toBe(0);
+		expect(r.sent.length).toBe(1);
 	});
 });
