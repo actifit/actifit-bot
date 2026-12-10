@@ -30,7 +30,9 @@
  *   b. otherwise any untagged such reply created since the round started (and within 7
  *      days), then one tagged with another round whose spotlight no longer needs it;
  *   c. otherwise they wait (waiting_since is stored); after 48h they are skipped and the
- *      next finisher in the seeded order takes the slot.
+ *      next finisher in the seeded order takes the slot. A comment history that could not
+ *      be read is not "nothing": it never starts or expires that clock; only 7 days of
+ *      unreadable history (lookup_failed_since) skips the winner.
  * A reply voted in this sweep is never picked again for another round, and an "already
  * voted" error drops that reply unless it is the very post our earlier claim broadcast.
  * Draws made under v1 finish with the v1 selection (pickPostV1).
@@ -115,7 +117,8 @@ const DEFAULTS = {
 	maxPublishAttempts: 24,
 	minVpPct: 70,
 	deadlineMs: 10 * MINUTE,
-	maxCommentPages: 10,
+	maxCommentPages: 50,       // x20 per page (Hivemind's cap): heavy commenters post 60+/day
+	lookupGiveUpMs: 7 * DAY,   // a winner whose comments stay unreadable this long is skipped
 	settleGiveUpMs: 7 * DAY,
 	quality: {
 		minLetters: 20,            // letters left after stripping prefill, links, mentions, tags, emoji
@@ -515,21 +518,43 @@ async function findBlockAtOrAfter(chain, targetMs) {
  */
 const LOOKUP_FAILED = Object.freeze({ lookupFailed: true });
 
-/** The user's comments back to `sinceMs` (paged, newest first, bounded). */
+/** dhive keeps a Hivemind assert's real reason in jse_info/data, not in message. */
+function rpcErrorText(e) {
+	const extra = e && (e.jse_info || e.data);
+	let detail = '';
+	try { detail = extra ? JSON.stringify(extra).slice(0, 300) : ''; } catch (_) { /* circular */ }
+	return ((e && e.message) || String(e)) + (detail ? ' ' + detail : '');
+}
+const NO_SUCH_ACCOUNT = /account \S+ does not exist/i;
+
+/**
+ * The user's comments back to `sinceMs` (paged, newest first, bounded), as
+ * { comments, failed }. A read error keeps the pages already read and sets `failed`; an
+ * account that does not exist on Hive is an empty history, not a failure.
+ */
 async function commentsSince(chain, user, sinceMs, opts) {
 	const out = [];
 	const seen = new Set();
 	let start = null;
 	for (let page = 0; page < opts.maxCommentPages; page++) {
-		const batch = (await chain.getAccountComments(user, start)) || [];
+		let batch;
+		try {
+			batch = (await chain.getAccountComments(user, start)) || [];
+		} catch (e) {
+			const why = rpcErrorText(e);
+			if (NO_SUCH_ACCOUNT.test(why)) return { comments: out, failed: false };
+			opts.log(`arena spotlight: comments for ${user} failed (page ${page + 1}): ${why}`);
+			return { comments: out, failed: true };
+		}
 		const fresh = batch.filter((c) => c && c.permlink && !seen.has(postKey(c)));
-		if (!fresh.length) break;
+		if (!fresh.length) return { comments: out, failed: false };
 		for (const c of fresh) { seen.add(postKey(c)); out.push(c); }
 		const last = fresh[fresh.length - 1];
-		if (chainTime(last.created) < sinceMs) break;
+		if (chainTime(last.created) < sinceMs) return { comments: out, failed: false };
 		start = { author: last.author, permlink: last.permlink };
 	}
-	return out;
+	opts.log(`arena spotlight: comments for ${user} hit the ${opts.maxCommentPages}-page cap before the round start`);
+	return { comments: out, failed: false };
 }
 
 /**
@@ -542,13 +567,7 @@ async function pickPost(chain, user, roundId, opts) {
 	const nowMs = opts.nowMs;
 	const skip = new Set([...(opts.skip || []), ...(opts.votedKeys || [])]);
 	const sinceMs = Math.max(Number.isFinite(opts.roundStartMs) ? opts.roundStartMs : 0, nowMs - opts.postMaxAgeMs);
-	let comments = [];
-	try {
-		comments = await commentsSince(chain, user, sinceMs, opts);
-	} catch (e) {
-		opts.log(`arena spotlight: comments for ${user} failed: ${e && e.message}`);
-		return LOOKUP_FAILED;
-	}
+	const { comments, failed } = await commentsSince(chain, user, sinceMs, opts);
 	const replies = comments
 		.filter((c) => isActifitThreadReply(c, user, opts.shareContainers) && !skip.has(postKey(c)) && chainTime(c.created) >= sinceMs)
 		.sort((x, y) => chainTime(y.created) - chainTime(x.created));
@@ -565,7 +584,7 @@ async function pickPost(chain, user, roundId, opts) {
 		if (!qualityCheck(content.body, opts.quality).ok) continue;
 		return { author: content.author, permlink: content.permlink, kind: tag === roundId ? 'round_reply' : 'actifit_reply' };
 	}
-	return null;
+	return failed ? LOOKUP_FAILED : null;
 }
 
 // ---- legacy v1 post selection (arena-spotlight-v1 draws only) ------------------------
@@ -606,13 +625,7 @@ async function pickPostV1(chain, user, roundId, opts) {
 	const nowMs = opts.nowMs;
 	const skip = new Set([...(opts.skip || []), ...(opts.votedKeys || [])]);
 	// a. this round's check-in share, newest first
-	let comments = [];
-	try {
-		comments = await commentsSince(chain, user, Number.isFinite(opts.roundStartMs) ? opts.roundStartMs : nowMs - opts.postMaxAgeMs, opts);
-	} catch (e) {
-		opts.log(`arena spotlight: comments for ${user} failed: ${e && e.message}`);
-		return LOOKUP_FAILED;
-	}
+	const { comments, failed } = await commentsSince(chain, user, Number.isFinite(opts.roundStartMs) ? opts.roundStartMs : nowMs - opts.postMaxAgeMs, opts);
 	const shares = comments.filter((c) => isCheckinShare(c, user, roundId, opts.shareContainers) && !skip.has(postKey(c)))
 		.sort((x, y) => chainTime(y.created) - chainTime(x.created));
 	for (const s of shares) {
@@ -622,6 +635,7 @@ async function pickPostV1(chain, user, roundId, opts) {
 			return { author: content.author, permlink: content.permlink, kind: 'checkin_share' };
 		}
 	}
+	if (failed) return LOOKUP_FAILED; // b. must not win over a share we could not see
 	// b. newest top-level post from the last 7 days, never a share
 	const posts = (await chain.getAccountPosts(user)) || [];
 	const candidates = posts
@@ -808,12 +822,21 @@ async function advanceVotes(db, doc, o) {
 				Object.assign({}, o, { skip: c.bad_posts, roundStartMs: Date.parse(doc.window.start), heldElsewhere: (id, user) => heldElsewhere(db, id, user) }));
 		}
 		if (post === LOOKUP_FAILED) {
-			// Could not look: keep waiting, never skip on a failed read. A clock started
-			// earlier may expire only after a later lookup succeeds and still finds nothing.
-			if (c.status !== 'waiting') { c.status = 'waiting'; await saveCandidates(db, doc, o); }
-			held++;
+			// Could not look: the 48h clock neither starts nor expires on a failed read, but
+			// history unreadable for lookupGiveUpMs (e.g. a broken account) must not hold the
+			// round's shout-out forever.
+			if (!c.lookup_failed_since) c.lookup_failed_since = new Date(o.nowMs).toISOString();
+			if (o.nowMs - Date.parse(c.lookup_failed_since) >= o.lookupGiveUpMs) {
+				c.status = 'skipped'; c.reason = 'comment history unreadable for 7 days';
+				o.log(`arena spotlight: ${doc.challenge_id} skips @${c.username} (comments unreadable for 7 days)`);
+			} else {
+				c.status = 'waiting';
+			}
+			await saveCandidates(db, doc, o);
+			if (holds(c)) held++;
 			continue;
 		}
+		if (c.lookup_failed_since) delete c.lookup_failed_since;
 		if (!post) {
 			if (!c.waiting_since) c.waiting_since = new Date(o.nowMs).toISOString();
 			if (o.nowMs - Date.parse(c.waiting_since) >= o.waitMs) {

@@ -442,6 +442,67 @@ describe('runSpotlight', () => {
 		expect(doc(db, ch.id).candidates[0].status).toBe('skipped');
 	});
 
+	test('comments unreadable for 7 days skip the winner so the round can finish', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		chain.getAccountComments = async () => { throw new Error('hivemind down'); };
+		await run(db, chain);
+		expect(doc(db, ch.id).candidates[0].lookup_failed_since).toBeDefined();
+		await run(db, chain, { now: NOW + 7 * DAY - 1 });
+		expect(doc(db, ch.id).candidates[0].status).toBe('waiting');
+		await run(db, chain, { now: NOW + 7 * DAY });
+		const c = doc(db, ch.id).candidates[0];
+		expect(c.status).toBe('skipped');
+		expect(c.reason).toBe('comment history unreadable for 7 days');
+	});
+
+	test('a successful read clears the unreadable timer', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		const ok = chain.getAccountComments;
+		chain.getAccountComments = async () => { throw new Error('hivemind down'); };
+		await run(db, chain);
+		chain.getAccountComments = ok;
+		await run(db, chain, { now: NOW + HOUR });
+		expect(doc(db, ch.id).candidates[0].lookup_failed_since).toBeUndefined();
+	});
+
+	test('an account that does not exist on Hive is an empty history: normal 48h wait, then skipped', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		chain.getAccountComments = async () => {
+			const e = new Error('Assert Exception'); e.jse_info = { extension: { assertion_expression: 'Account alice does not exist' } }; throw e;
+		};
+		await run(db, chain);
+		expect(doc(db, ch.id).candidates[0].waiting_since).toBeDefined();
+		await run(db, chain, { now: NOW + 48 * HOUR + 1 });
+		expect(doc(db, ch.id).candidates[0].status).toBe('skipped');
+	});
+
+	test('a later page failing still lets a qualifying reply from page 1 be voted', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db } = setup({ standings: [row('alice', 5)], chain });
+		const p = post('alice', 'page-one', { created: hiveTs(NOW - HOUR) });
+		chain.content.set('alice/page-one', p);
+		chain.getAccountComments = async (u, start) => { if (start) throw new Error('page 2 down'); return [p]; };
+		await run(db, chain);
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['page-one']);
+	});
+
+	test('read errors log the Hivemind reason (jse_info), and the page cap is logged', async () => {
+		const logs = [];
+		const chain = fakeChain();
+		chain.getAccountComments = async () => { const e = new Error('Assert Exception'); e.jse_info = { assertion_expression: 'limit = 50 outside valid range [1:20]' }; throw e; };
+		const base = { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: (m) => logs.push(m), roundStartMs: 0 };
+		await sp.pickPost(chain, 'alice', routineChallenge().id, base);
+		expect(logs.join('\n')).toContain('outside valid range [1:20]');
+		let n = 0;
+		chain.getAccountComments = async () => [post('alice', 'c' + (n++), { created: hiveTs(NOW - HOUR), parent_author: 'someone' })];
+		await sp.pickPost(chain, 'alice', routineChallenge().id, { ...base, maxCommentPages: 3 });
+		expect(n).toBe(3);
+		expect(logs.join('\n')).toContain('3-page cap');
+	});
+
 	test('pickPost returns LOOKUP_FAILED (not null) when comments cannot be read', async () => {
 		const chain = fakeChain();
 		chain.getAccountComments = async () => { throw new Error('boom'); };
