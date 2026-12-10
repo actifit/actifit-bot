@@ -144,7 +144,12 @@ function isHeld(participant) {
  * marker) AND per (user, challenge) at the credit layer.
  *
  * @param {object} params { challengeId, poolId, standings:[{entity,rank,score_verified|score}],
- *   prizes:[{rank,afit,badges}], asOf, dailyCap? }
+ *   prizes:[{rank,afit,badges}], asOf, dailyCap?, internal?, internalAwards? }
+ *   internal: a Set of internal (test) accounts. The caller has already taken them out
+ *     of the ranking (arena_rewards.splitInternal: their rows come with rank null); they
+ *     are also excluded from every rank-keyed prize here, as a backstop.
+ *   internalAwards: [{entity, badges}] finisher badges they still earn (badge_rule
+ *     'all'); never AFIT.
  * @returns {Promise<{ok, settlePayload?, paidAfit?, excludedFunders?, rewarded?, noop?, reason?}>}
  */
 async function resolveChallenge(db, params) {
@@ -175,10 +180,17 @@ async function resolveChallenge(db, params) {
 
 	// I7 — exclude every funder of the pool from its own payout.
 	const funders = (pool && Array.isArray(pool.funders)) ? pool.funders : [];
-	const exclude = new Set(funders);
+	const internal = params.internal instanceof Set ? params.internal : new Set();
+	const exclude = new Set([...funders, ...internal]);
 	const excludedFunders = funders.filter((f) => standings.some((r) => r.entity === f));
 
 	const payouts = allocatePayouts(validStandings, prizes, { excludeEntities: exclude });
+	// Internal accounts: a finisher badge only (no rank, no AFIT), and only for a row
+	// that is payable at all and not a funder.
+	for (const a of params.internalAwards || []) {
+		if (!internal.has(a.entity) || !eligible.has(a.entity) || funders.includes(a.entity) || !a.badges.length) continue;
+		payouts.push({ entity: a.entity, rank: null, afit: 0, badges: a.badges });
+	}
 
 	// AFIT requested for this resolution. A creator/sponsor-funded pool caps it at
 	// the pool's remaining budget; an OFFICIAL/system-funded contest (no pool)

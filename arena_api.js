@@ -65,6 +65,22 @@ function publicParticipant(p) {
 	return rest;
 }
 
+// ---- internal test accounts ---------------------------------------------
+//
+// Our own test accounts take part in challenges like anyone else (they join and
+// check in on chain), but they must not inflate what the public sees: the challenge
+// detail flags their rows `internal: true` and serves a `participant_count` without
+// them, and public standings drop them. The list comes from config `arena_test_accounts`,
+// read by the CALLER at request time (this module stays config-free); absent or not
+// an array, the default applies. An empty array hides nobody.
+const DEFAULT_TEST_ACCOUNTS = Object.freeze(['vevita', 'mynewtestsample']);
+
+/** The set of accounts to hide from public counts, from a configured value. */
+function testAccountSet(configured) {
+	const list = Array.isArray(configured) ? configured : DEFAULT_TEST_ACCOUNTS;
+	return new Set(list.filter((u) => typeof u === 'string').map((u) => u.trim().toLowerCase()).filter(Boolean));
+}
+
 /** Browse challenges by optional type / state / community / entity filters.
  *  Returns PUBLIC challenges only unless `filter.includeNonPublic` is set. */
 async function listChallenges(db, filter = {}) {
@@ -509,6 +525,8 @@ module.exports = {
 	EVENT_TYPES,
 	listChallenges,
 	getChallenge,
+	DEFAULT_TEST_ACCOUNTS,
+	testAccountSet,
 	checkinStatus,
 	getStandings,
 	getMerits,

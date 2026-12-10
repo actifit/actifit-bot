@@ -14,6 +14,9 @@
  * limited edition. Tiers must be claimed in order.
  */
 
+// Load-time safe: arena_api requires only config-free arena modules.
+const arenaApi = require('./arena_api'); // testAccountSet
+
 // steps above this in one report are treated as this much (sanity cap, cosmetic badges only)
 const MAX_DAY_STEPS = 100000;
 // a report's own activity date is trusted only if it is at most this many days before the
@@ -214,6 +217,14 @@ function arenaStats(participations, challengesById, finishersById) {
 const cache = new Map();
 const inFlight = new Map();
 
+// Our own test accounts (config arena_test_accounts) do not count toward a challenge's
+// field size (MIN_ARENA_FIELD). app.js sets a getter so the list is read at call time;
+// without one, the default list applies.
+let testAccountsGetter = null;
+function setTestAccounts(getter) {
+	testAccountsGetter = typeof getter === 'function' ? getter : null;
+}
+
 async function computeStats(db, user, now) {
 	const posts = await db.collection('verified_posts').find({ author: user }, {
 		projection: {
@@ -237,8 +248,10 @@ async function computeStats(db, user, now) {
 		const podiumIds = [...new Set(participations.filter((p) => scoredPodium(p)
 			&& arenaCounts(challengesById.get(p.challenge_id))).map((p) => p.challenge_id))];
 		if (podiumIds.length) {
+			const internal = [...arenaApi.testAccountSet(testAccountsGetter ? testAccountsGetter() : undefined)];
 			const counts = await db.collection('challenge_participants').aggregate([
-				{ $match: { challenge_id: { $in: podiumIds }, state: 'settled', 'result.score_verified': { $gt: 0 } } },
+				{ $match: { challenge_id: { $in: podiumIds }, state: 'settled', 'result.score_verified': { $gt: 0 },
+					...(internal.length ? { entity: { $nin: internal } } : {}) } },
 				{ $group: { _id: '$challenge_id', n: { $sum: 1 } } },
 			]).toArray();
 			for (const c of counts) finishersById.set(c._id, c.n);
@@ -353,5 +366,5 @@ function resetForTests() {
 module.exports = {
 	FAMILIES, LIMITED, MAX_DAY_STEPS, MIN_ARENA_FIELD, CLAIM_GRACE_MS,
 	catalog, reportDay, validDay, longestStreak, reportStats, arenaStats, userStats, parseBadge, canClaim, progress,
-	claimedSet, ensureIndexes, resetForTests,
+	claimedSet, ensureIndexes, resetForTests, setTestAccounts,
 };
