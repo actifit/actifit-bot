@@ -9,7 +9,7 @@
  * Reads are public and sanitized in arena_api; `includeNonPublic` is NEVER
  * forwarded from the query string, so private challenges don't leak.
  *
- * Load-time safe: requires only ./arena_api, ./arena_write (config/Firebase-free)
+ * Load-time safe: requires only ./arena_api, ./arena_write, ./arena_spotlight (config/Firebase-free)
  * and express (a library).
  */
 
@@ -19,6 +19,7 @@ const express = require('express');
 const arenaApi = require('./arena_api');
 const arenaWrite = require('./arena_write');
 const arenaRoutines = require('./arena_routines');
+const arenaSpotlight = require('./arena_spotlight');
 
 function intOr(v, dflt) {
 	return (v !== undefined && v !== '' && !Number.isNaN(Number(v))) ? parseInt(v, 10) : dflt;
@@ -29,6 +30,17 @@ function registerArenaRoutes(app, getDb, opts = {}) {
 	const fail = (res, name, err) => { log(err, 'api'); res.status(500).send({ error: name }); };
 	// Optional rate-limit middleware for these public, unauthenticated reads.
 	const mw = typeof opts.limiter === 'function' ? [opts.limiter] : [];
+	// Internal test accounts hidden from public lists/counts: opts.testAccounts() is read
+	// per request (app.js passes config.arena_test_accounts), default list otherwise.
+	let warnedBadList = false;
+	const hidden = () => {
+		const configured = typeof opts.testAccounts === 'function' ? opts.testAccounts() : undefined;
+		if (configured !== undefined && configured !== null && !Array.isArray(configured) && !warnedBadList) {
+			warnedBadList = true; // once per process, not per request
+			log('arena: arena_test_accounts is not an array, using the default test accounts', 'api');
+		}
+		return arenaApi.testAccountSet(configured);
+	};
 
 	app.get('/arena/challenges', ...mw, async (req, res) => {
 		try {
@@ -39,7 +51,7 @@ function registerArenaRoutes(app, getDb, opts = {}) {
 
 	app.get('/arena/challenges/:id', ...mw, async (req, res) => {
 		try {
-			const c = await arenaApi.getChallenge(getDb(), req.params.id);
+			const c = await arenaApi.getChallenge(getDb(), req.params.id, { hidden: hidden() });
 			if (!c) return res.status(404).send({ error: 'not found' });
 			res.send(c);
 		} catch (err) { fail(res, 'arena_challenge', err); }
@@ -59,7 +71,7 @@ function registerArenaRoutes(app, getDb, opts = {}) {
 	app.get('/arena/standings', ...mw, async (req, res) => {
 		try {
 			const { id, scope, cohort } = req.query;
-			res.send(await arenaApi.getStandings(getDb(), { id, scope, cohort }));
+			res.send(await arenaApi.getStandings(getDb(), { id, scope, cohort }, { hidden: hidden() }));
 		} catch (err) { fail(res, 'arena_standings', err); }
 	});
 
@@ -92,6 +104,24 @@ function registerArenaRoutes(app, getDb, opts = {}) {
 			if (req.fresh) return res.status(304).end();
 			res.send(r.body);
 		} catch (err) { fail(res, 'arena_routine', err); }
+	});
+
+	// Arena Spotlight (arena_spotlight.js): the latest round's verifiable draw, or one
+	// round's by challenge id. Public verification data + winners only.
+	app.get('/arena/spotlight/latest', ...mw, async (req, res) => {
+		try {
+			const s = await arenaSpotlight.getLatest(getDb());
+			if (!s) return res.status(404).send({ error: 'not found' });
+			res.send(s);
+		} catch (err) { fail(res, 'arena_spotlight', err); }
+	});
+
+	app.get('/arena/spotlight/:id', ...mw, async (req, res) => {
+		try {
+			const s = await arenaSpotlight.getForChallenge(getDb(), req.params.id);
+			if (!s) return res.status(404).send({ error: 'not found' });
+			res.send(s);
+		} catch (err) { fail(res, 'arena_spotlight', err); }
 	});
 
 	app.get('/arena/pools/:id', ...mw, async (req, res) => {
