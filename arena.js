@@ -556,6 +556,9 @@ async function indexArenaOp(db, chainOp, opts = {}) {
 					flags: [],
 					source: { trx_id, block_num },
 					joined_at: at,
+					// how they got in: their own join op (vs the official enroll op), so a
+					// carried-over player can be told they are in (arena_notify).
+					via: 'join',
 				});
 			} catch (e) {
 				if (isDuplicateKeyError(e)) return { ok: true, action: 'joined', noop: true };
@@ -647,6 +650,7 @@ async function indexArenaOp(db, chainOp, opts = {}) {
 					flags: [],
 					source: { trx_id, block_num },
 					joined_at: at,
+					via: 'enroll',
 				});
 				enrolled++;
 			}

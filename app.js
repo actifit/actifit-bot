@@ -972,6 +972,9 @@ arenaRoutes.registerArenaRoutes(app, () => db, {
 	log: utils.log,
 	limiter: arenaReadRateLimit,
 	resolveTier: (req) => resolveArenaTier(req && req.body ? req.body.username : null),
+	// our own test accounts, left out of public participant lists and standings
+	// (default ['vevita', 'mynewtestsample'] when unset; [] hides nobody)
+	testAccounts: () => config.arena_test_accounts,
 });
 
 // Actifitter of the Month (Trello #110) — public read of the editorial spotlight
@@ -1349,6 +1352,19 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 						if (closing.notified) utils.log('arena notify: ' + closing.notified + ' closing-soon reminder(s) sent', 'arena');
 					} catch (e) {
 						utils.log('arena notify: closing-soon sweep failed: ' + (e && e.message), 'arena');
+					}
+					// Routine (check-in) challenges: tell a carried-over player once that they
+					// are in, and remind who has not checked in today from
+					// arena_checkin_reminder_hour UTC (default 18). Deduped in arena_notify_marks.
+					try {
+						const hourCfg = config.arena_checkin_reminder_hour;
+						const routine = await require('./arena_notify').notifyRoutineChallenges(db, {
+							notify: arenaNotifyUser, log: (m) => utils.log(m, 'arena'),
+							reminderHour: (hourCfg === undefined || hourCfg === null || hourCfg === '') ? undefined : Number(hourCfg),
+						});
+						if (routine.enrolled || routine.reminded) utils.log('arena notify: ' + routine.enrolled + ' enrolment notice(s), ' + routine.reminded + ' check-in reminder(s) sent', 'arena');
+					} catch (e) {
+						utils.log('arena notify: routine sweep failed: ' + (e && e.message), 'arena');
 					}
 				}
 				// Heartbeat check for the RESOLVE sweep, from here because this job ticks

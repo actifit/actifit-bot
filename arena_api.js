@@ -61,7 +61,7 @@ function scalar(v) {
 
 /** A participant view safe for public reads — strips internal anti-cheat state. */
 function publicParticipant(p) {
-	const { flags, source, ...rest } = p; // eslint-disable-line no-unused-vars
+	const { flags, source, via, ...rest } = p; // eslint-disable-line no-unused-vars
 	return rest;
 }
 
@@ -79,6 +79,11 @@ const DEFAULT_TEST_ACCOUNTS = Object.freeze(['vevita', 'mynewtestsample']);
 function testAccountSet(configured) {
 	const list = Array.isArray(configured) ? configured : DEFAULT_TEST_ACCOUNTS;
 	return new Set(list.filter((u) => typeof u === 'string').map((u) => u.trim().toLowerCase()).filter(Boolean));
+}
+
+/** opts.hidden (a Set, or a list for testAccountSet) or the default list. */
+function hiddenFrom(opts) {
+	return opts.hidden instanceof Set ? opts.hidden : testAccountSet(opts.hidden);
 }
 
 /** Browse challenges by optional type / state / community / entity filters.
@@ -100,12 +105,23 @@ async function listChallenges(db, filter = {}) {
 	return rows;
 }
 
-/** One challenge + its participants (internal flags/source projected out). */
-async function getChallenge(db, id) {
+const isHidden = (hidden, entity) => typeof entity === 'string' && hidden.has(entity.toLowerCase());
+
+/**
+ * One challenge + its participants (internal flags/source projected out). The list
+ * stays complete, so every client (old builds too) still finds a test account's own
+ * row and shows it as joined; internal test accounts (opts.hidden, default
+ * DEFAULT_TEST_ACCOUNTS) are flagged `internal: true`, and `participant_count` counts
+ * the active participants without them, for clients to show as "N joined".
+ */
+async function getChallenge(db, id, opts = {}) {
 	const challenge = await db.collection(COLLECTIONS.CHALLENGES).findOne({ id: scalar(id) });
 	if (!challenge) return null;
+	const hidden = hiddenFrom(opts);
 	const parts = await db.collection(COLLECTIONS.PARTICIPANTS).find({ challenge_id: challenge.id }).toArray();
-	return { challenge, participants: parts.map(publicParticipant) };
+	const participants = parts.map((p) => (isHidden(hidden, p.entity) ? { ...publicParticipant(p), internal: true } : publicParticipant(p)));
+	const participant_count = parts.filter((p) => p.state !== 'left' && !isHidden(hidden, p.entity)).length;
+	return { challenge, participants, participant_count };
 }
 
 /**
@@ -176,16 +192,30 @@ async function checkinStatus(db, id, user, opts = {}) {
 	};
 }
 
-/** A materialized standings table (weekly/season) by id or scope/cohort. */
-async function getStandings(db, params = {}) {
+/** A standings doc for display: internal test accounts' rows left out and the rest
+ *  re-ranked densely (rows that shared a rank still share one; no gaps where a test
+ *  account was). A copy: the stored doc, which settlement reads, is never changed. */
+function publicStandings(doc, hidden) {
+	if (!doc || !Array.isArray(doc.rows) || !hidden.size) return doc;
+	const rows = doc.rows.filter((r) => !(r && isHidden(hidden, r.entity)));
+	if (rows.length === doc.rows.length) return doc;
+	const ranks = [...new Set(rows.map((r) => r.rank).filter(Number.isFinite))].sort((a, b) => a - b);
+	const dense = new Map(ranks.map((r, i) => [r, i + 1]));
+	return { ...doc, rows: rows.map((r) => (dense.has(r.rank) ? { ...r, rank: dense.get(r.rank) } : r)) };
+}
+
+/** A materialized standings table (weekly/season) by id or scope/cohort, without
+ *  internal test accounts (opts.hidden, default DEFAULT_TEST_ACCOUNTS). */
+async function getStandings(db, params = {}, opts = {}) {
+	const hidden = hiddenFrom(opts);
 	const id = scalar(params.id);
-	if (id) return db.collection(COLLECTIONS.STANDINGS).findOne({ id });
+	if (id) return publicStandings(await db.collection(COLLECTIONS.STANDINGS).findOne({ id }), hidden);
 	const q = {};
 	for (const k of ['scope', 'cohort']) {
 		const v = scalar(params[k]);
 		if (v !== undefined) q[k] = v;
 	}
-	return db.collection(COLLECTIONS.STANDINGS).find(q).toArray();
+	return (await db.collection(COLLECTIONS.STANDINGS).find(q).toArray()).map((d) => publicStandings(d, hidden));
 }
 
 // Hard cap on a returned page — bounds the response for public reads.
