@@ -509,6 +509,12 @@ async function findBlockAtOrAfter(chain, targetMs) {
 	return { block_num: hi, block_id: blockId, block_time: new Date(await ts(hi)).toISOString() };
 }
 
+/**
+ * pickPost result when the user's comments could not be read (node or Hivemind error).
+ * It is not "no reply": the winner keeps waiting and the 48h skip clock does not run out on it.
+ */
+const LOOKUP_FAILED = Object.freeze({ lookupFailed: true });
+
 /** The user's comments back to `sinceMs` (paged, newest first, bounded). */
 async function commentsSince(chain, user, sinceMs, opts) {
 	const out = [];
@@ -539,7 +545,10 @@ async function pickPost(chain, user, roundId, opts) {
 	let comments = [];
 	try {
 		comments = await commentsSince(chain, user, sinceMs, opts);
-	} catch (e) { opts.log(`arena spotlight: comments for ${user} failed: ${e && e.message}`); }
+	} catch (e) {
+		opts.log(`arena spotlight: comments for ${user} failed: ${e && e.message}`);
+		return LOOKUP_FAILED;
+	}
 	const replies = comments
 		.filter((c) => isActifitThreadReply(c, user, opts.shareContainers) && !skip.has(postKey(c)) && chainTime(c.created) >= sinceMs)
 		.sort((x, y) => chainTime(y.created) - chainTime(x.created));
@@ -600,7 +609,10 @@ async function pickPostV1(chain, user, roundId, opts) {
 	let comments = [];
 	try {
 		comments = await commentsSince(chain, user, Number.isFinite(opts.roundStartMs) ? opts.roundStartMs : nowMs - opts.postMaxAgeMs, opts);
-	} catch (e) { opts.log(`arena spotlight: comments for ${user} failed: ${e && e.message}`); }
+	} catch (e) {
+		opts.log(`arena spotlight: comments for ${user} failed: ${e && e.message}`);
+		return LOOKUP_FAILED;
+	}
 	const shares = comments.filter((c) => isCheckinShare(c, user, roundId, opts.shareContainers) && !skip.has(postKey(c)))
 		.sort((x, y) => chainTime(y.created) - chainTime(x.created));
 	for (const s of shares) {
@@ -794,6 +806,13 @@ async function advanceVotes(db, doc, o) {
 			const pick = doc.algorithm === 'arena-spotlight-v1' ? pickPostV1 : pickPost;
 			post = await pick(o.chain, c.username, doc.challenge_id,
 				Object.assign({}, o, { skip: c.bad_posts, roundStartMs: Date.parse(doc.window.start), heldElsewhere: (id, user) => heldElsewhere(db, id, user) }));
+		}
+		if (post === LOOKUP_FAILED) {
+			// Could not look: keep waiting, never skip on a failed read. A clock started
+			// earlier may expire only after a later lookup succeeds and still finds nothing.
+			if (c.status !== 'waiting') { c.status = 'waiting'; await saveCandidates(db, doc, o); }
+			held++;
+			continue;
 		}
 		if (!post) {
 			if (!c.waiting_since) c.waiting_since = new Date(o.nowMs).toISOString();
@@ -1067,7 +1086,7 @@ function createHiveAdapter({ client, key, account, votingPowerPct }) {
 		getContent: (author, permlink) => client.call('condenser_api', 'get_content', [author, permlink]),
 		getAccountPosts: (user) => bridge('get_account_posts', { sort: 'posts', account: user, limit: 20 }), // v1 draws only
 		getAccountComments: (user, start) => bridge('get_account_posts', Object.assign(
-			{ sort: 'comments', account: user, limit: 50 },
+			{ sort: 'comments', account: user, limit: 20 }, // Hivemind rejects limit > 20
 			start ? { start_author: start.author, start_permlink: start.permlink } : {})),
 		getRecentRootPosts: (container, limit) => bridge('get_account_posts', { sort: 'posts', account: container, limit: limit || 5 }),
 		// Voting mana %, through the caller's existing manabar logic (utils.getVotingPower).
@@ -1113,6 +1132,7 @@ module.exports = {
 	ensureDraw,
 	findBlockAtOrAfter,
 	pickPost,
+	LOOKUP_FAILED,
 	runSpotlight,
 	publicView,
 	getLatest,

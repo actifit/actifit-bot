@@ -409,6 +409,46 @@ describe('runSpotlight', () => {
 		expect(chain.comments[0].body).not.toContain('@' + postless);
 	});
 
+	test('a failed comment lookup never runs out the 48h wait; the winner is voted once lookups work', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		chain.getAccountComments = async () => { throw new Error('Assert Exception:limit = 50 outside valid range [1:20]'); };
+		await run(db, chain);
+		let c = doc(db, ch.id).candidates[0];
+		expect(c.status).toBe('waiting');
+		expect(c.waiting_since).toBeUndefined(); // a failed read does not start the clock
+		await run(db, chain, { now: NOW + 72 * HOUR });
+		expect(doc(db, ch.id).candidates[0].status).toBe('waiting'); // and never skips
+		expect(chain.vote).not.toHaveBeenCalled();
+		// lookups recover: the reply is found and voted
+		const p = post('alice', 'recovered', { created: hiveTs(NOW + 70 * HOUR) });
+		chain.content.set('alice/recovered', p);
+		chain.getAccountComments = async (u, start) => (start ? [] : [p]);
+		await run(db, chain, { now: NOW + 73 * HOUR });
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['recovered']);
+	});
+
+	test('an earlier wait clock expires only after a successful lookup finds nothing', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain); // successful empty lookup starts the clock
+		expect(doc(db, ch.id).candidates[0].waiting_since).toBeDefined();
+		const ok = chain.getAccountComments;
+		chain.getAccountComments = async () => { throw new Error('hivemind down'); };
+		await run(db, chain, { now: NOW + 49 * HOUR });
+		expect(doc(db, ch.id).candidates[0].status).toBe('waiting');
+		chain.getAccountComments = ok;
+		await run(db, chain, { now: NOW + 50 * HOUR });
+		expect(doc(db, ch.id).candidates[0].status).toBe('skipped');
+	});
+
+	test('pickPost returns LOOKUP_FAILED (not null) when comments cannot be read', async () => {
+		const chain = fakeChain();
+		chain.getAccountComments = async () => { throw new Error('boom'); };
+		const r = await sp.pickPost(chain, 'alice', routineChallenge().id, { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: 0 });
+		expect(r).toBe(sp.LOOKUP_FAILED);
+	});
+
 	test('a winner who posts during the wait gets the vote', async () => {
 		const chain = fakeChain({ posts: {} });
 		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
@@ -854,6 +894,24 @@ describe('runSpotlight', () => {
 		const old = setup({ standings: [row('alice', 5)], chain, res: resolution(routineChallenge().id, [row('alice', 5)], { at: new Date(NOW - 10 * DAY).toISOString() }) });
 		await run(old.db, chain);
 		expect(chain.vote).not.toHaveBeenCalled();
+	});
+});
+
+describe('chain adapter', () => {
+	test('comment history uses bridge.get_account_posts with limit <= 20 (Hivemind rejects more)', async () => {
+		const calls = [];
+		const client = { call: async (api, method, params) => { calls.push({ api, method, params }); return []; }, database: {} };
+		const a = sp.createHiveAdapter({ client, key: null, account: 'actifit' });
+		await a.getAccountComments('alice', null);
+		await a.getAccountComments('alice', { author: 'alice', permlink: 'p' });
+		await a.getAccountPosts('alice');
+		await a.getRecentRootPosts('ecency.waves');
+		for (const c of calls) {
+			expect(c).toMatchObject({ api: 'bridge', method: 'get_account_posts' });
+			expect(c.params.limit).toBeGreaterThanOrEqual(1);
+			expect(c.params.limit).toBeLessThanOrEqual(20);
+		}
+		expect(calls[1].params).toMatchObject({ start_author: 'alice', start_permlink: 'p' });
 	});
 });
 
