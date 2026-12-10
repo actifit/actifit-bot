@@ -34,8 +34,27 @@ function rewardedLevel(count) {
 }
 
 /**
+ * Whether /claimBadge may grant rewarded-activity `badge` to a user with `count` rewarded
+ * reports who holds `claimed`. Only the exact name 'rewarded_activity_lev_<L>' is accepted
+ * (no padding, suffix or prefix: each variant would be a new badge, claimable again), L must
+ * be earned, and L > 1 needs L-1 held, so the levels are claimed in order like the
+ * first-wave families. Reasons match badges.canClaim. A held badge is answered earlier.
+ */
+const REWARDED_RE = /^rewarded_activity_lev_([1-9][0-9]?)$/;
+function rewardedVerdict(badge, count, claimed) {
+	const m = REWARDED_RE.exec(String(badge));
+	const level = m ? Number(m[1]) : 0;
+	const rule = REWARDED_RULES[level - 1];
+	if (!rule) return { ok: false, reason: 'unknown' };
+	if (!(Number(count) > rule[0])) return { ok: false, reason: 'requirements' };
+	if (level > 1 && !claimed.has(REWARDED_PREFIX + (level - 1))) return { ok: false, reason: 'previous_level' };
+	return { ok: true };
+}
+
+/**
  * The older badges `user` can claim, from facts { rewardedCount, iso, lucky, charity }.
- * Every earned activity level not held counts: /claimBadge accepts any of them.
+ * Every earned activity level not held is listed, lowest first: claimed in that order,
+ * each one unlocks the next (rewardedVerdict), and the count and reminder stay whole.
  */
 function legacyClaimable(facts, claimed) {
 	const out = [];
@@ -182,6 +201,6 @@ function resetForTests() {
 }
 
 module.exports = {
-	REWARDED_RULES, REWARDED_PREFIX, rewardedLevel, legacyClaimable, familyClaimable, legacyFacts, claimableFor,
+	REWARDED_RULES, REWARDED_PREFIX, rewardedLevel, rewardedVerdict, legacyClaimable, familyClaimable, legacyFacts, claimableFor,
 	reminderText, runReminders, USER_RE, resetForTests,
 };

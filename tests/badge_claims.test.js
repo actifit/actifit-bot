@@ -14,8 +14,8 @@ const zeroStats = () => {
 };
 
 describe('rewardedLevel matches the /claimBadge rules', () => {
-	// the same check /claimBadge runs (app.js), on the shared REWARDED_RULES
-	const claimAccepts = (count, level) => bc.REWARDED_RULES.some((item) => parseInt(count) > item[0] && parseInt(level) == item[1] + 1);
+	// the check /claimBadge runs (app.js), with the level below already held
+	const claimAccepts = (count, level) => bc.rewardedVerdict('rewarded_activity_lev_' + level, count, new Set(['rewarded_activity_lev_' + (level - 1)])).ok;
 	test('a level is listed exactly when /claimBadge accepts it', () => {
 		for (const count of [0, 9, 10, 29, 30, 59, 60, 1079, 1080, 1081, 4000]) {
 			for (let level = 1; level <= 10; level++) {
@@ -25,7 +25,7 @@ describe('rewardedLevel matches the /claimBadge rules', () => {
 	});
 
 	test('level 11: /claimBadge still accepts it past 1080 reports, but it is never listed (no art, no client offers it)', () => {
-		expect(bc.REWARDED_RULES.some((item) => 1081 > item[0] && 11 == item[1] + 1)).toBe(true);
+		expect(claimAccepts(1081, 11)).toBe(true);
 		expect(bc.rewardedLevel(1081)).toBe(10);
 		expect(bc.legacyClaimable({ rewardedCount: 5000 }, new Set()).map((b) => b.badge)).not.toContain('rewarded_activity_lev_11');
 	});
@@ -195,5 +195,41 @@ describe('claimableFor (the /badgeClaimable answer)', () => {
 		const db = fakeDb({ authors: [], rewarded: { zed: 31 }, charity: ['zed'] });
 		const list = await bc.claimableFor(db, 'zed', { now: NOW });
 		expect(list.map((b) => b.badge)).toEqual(['million_stepper_lev_1', 'rewarded_activity_lev_1', 'rewarded_activity_lev_2', 'charity_badge']);
+	});
+});
+
+describe('rewardedVerdict: older activity levels go in order, under their exact name', () => {
+	const P = 'rewarded_activity_lev_';
+	test('level 1 needs only the reports', () => {
+		expect(bc.rewardedVerdict(P + '1', 10, new Set())).toEqual({ ok: true });
+		expect(bc.rewardedVerdict(P + '1', 9, new Set())).toEqual({ ok: false, reason: 'requirements' });
+	});
+	test('a higher level needs the one below held, even with the reports', () => {
+		expect(bc.rewardedVerdict(P + '3', 200, new Set())).toEqual({ ok: false, reason: 'previous_level' });
+		expect(bc.rewardedVerdict(P + '3', 200, new Set([P + '1']))).toEqual({ ok: false, reason: 'previous_level' });
+		expect(bc.rewardedVerdict(P + '3', 200, new Set([P + '2']))).toEqual({ ok: true });
+	});
+	test('holding the level below is not enough without the reports', () => {
+		expect(bc.rewardedVerdict(P + '4', 89, new Set([P + '3']))).toEqual({ ok: false, reason: 'requirements' });
+		expect(bc.rewardedVerdict(P + '4', 90, new Set([P + '3']))).toEqual({ ok: true });
+	});
+	test.each(['01', '1x', ' 1', '1 ', '+1', '1.0', '0', '12', '', 'abc'])('name variant %p is refused', (suffix) => {
+		expect(bc.rewardedVerdict(P + suffix, 5000, new Set([P + '1']))).toEqual({ ok: false, reason: 'unknown' });
+	});
+	test('prefixed names are refused', () => {
+		expect(bc.rewardedVerdict('x' + P + '1', 5000, new Set())).toEqual({ ok: false, reason: 'unknown' });
+	});
+	test('a count given as a string is read as a number', () => {
+		expect(bc.rewardedVerdict(P + '2', '30', new Set([P + '1']))).toEqual({ ok: true });
+		expect(bc.rewardedVerdict(P + '2', 'x', new Set([P + '1']))).toEqual({ ok: false, reason: 'requirements' });
+	});
+	test('claiming the listed badges in list order always passes', () => {
+		for (const [count, held] of [[200, []], [200, [P + '3']], [1080, [P + '5', P + '9']], [65, [P + '1']]]) {
+			const claimed = new Set(held);
+			for (const b of bc.legacyClaimable({ rewardedCount: count }, claimed)) {
+				expect([b.badge, bc.rewardedVerdict(b.badge, count, claimed)]).toEqual([b.badge, { ok: true }]);
+				claimed.add(b.badge);
+			}
+		}
 	});
 });
