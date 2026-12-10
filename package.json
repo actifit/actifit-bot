@@ -1,6 +1,6 @@
 {
   "name": "actifit-curation-bot",
-  "version": "0.3.22",
+  "version": "0.3.23",
   "description": "actifit curation bot",
   "main": "app.js",
   "dependencies": {
