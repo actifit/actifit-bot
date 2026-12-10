@@ -324,6 +324,18 @@ describe('runSpotlight', () => {
 			seed(state, status);
 			expect(await sp.heldElsewhere(db, other, 'bob')).toBe(false);
 		}
+		// a 'pending' candidate beyond that round's W not-skipped candidates does not hold it
+		const draw = (cands) => {
+			db.collection('arena_spotlight').__data().length = 0;
+			db.collection('arena_spotlight').__seed([{ challenge_id: other, state: 'voting', winner_rule: { winners: 1 }, candidates: cands }]);
+		};
+		draw([{ username: 'alice', status: 'pending' }, { username: 'bob', status: 'pending' }]);
+		expect(await sp.heldElsewhere(db, other, 'alice')).toBe(true);
+		expect(await sp.heldElsewhere(db, other, 'bob')).toBe(false);
+		draw([{ username: 'alice', status: 'pending' }, { username: 'bob', status: 'waiting' }]);
+		expect(await sp.heldElsewhere(db, other, 'bob')).toBe(true);
+		draw([{ username: 'alice', status: 'skipped' }, { username: 'bob', status: 'pending' }]);
+		expect(await sp.heldElsewhere(db, other, 'bob')).toBe(true); // moved up into the slot
 	});
 
 	test('after a claimed post is dropped as unvotable, "already voted" on the new pick is not counted as voted', async () => {
@@ -466,6 +478,18 @@ describe('runSpotlight', () => {
 		android_hi: '14-दिवसीय गतिशीलता का दिन 3/14 ✅' + TAIL('मेरे साथ जुड़ें', false),
 	};
 	const q = (t) => sp.qualityCheck(t).ok;
+
+	test('an 80-char official title (quotableTitle max) is still recognised as prefill', () => {
+		const title = 'Eighty Character Official Arena Title For Testing The Prefill Head Limits Ok Yes';
+		expect(title.length).toBe(80);
+		const web = 'Day 3/14 · ' + title + ' ✅ Hip Flow (Easy)' + TAIL('join me', true);
+		const android = 'Day 3/14 of the ' + title + ' ✅ Hip Flow (Easy)' + TAIL('join me', false);
+		for (const t of [web, android]) {
+			expect(q(t)).toBe(false);
+			expect(q(t + '\n' + t)).toBe(false);
+			expect(q(t + ' My hips feel so much looser after this week, really enjoying it.')).toBe(true);
+		}
+	});
 
 	test.each(Object.entries(PREFILLS))('an unedited prefill fails, alone or pasted twice (%s)', (name, text) => {
 		expect(q(text)).toBe(false);

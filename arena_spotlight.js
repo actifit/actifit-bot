@@ -299,7 +299,7 @@ function isRoundReply(c, roundId) {
 // (60 chars or less, no . ! ?); a message written in that slot is scored. Not kept: user
 // text on the same line just before the head with no sentence punctuation in between.
 const PREFILL = new RegExp(
-	'[^\\n✅.!?。！？]{0,60}?\\p{Nd}+\\s*/\\s*\\p{Nd}+[^\\n✅]{0,80}✅' // head: "… 3/14 … ✅"
+	'[^\\n✅.!?。！？]{0,100}?\\p{Nd}+\\s*/\\s*\\p{Nd}+[^\\n✅]{0,100}✅' // head: "… 3/14 … ✅" (titles up to 80 chars)
 	+ '([^\\n✅—]{0,200}?)' // routine detail (group 1)
 	+ '\\s*—\\s*[^—\\n]{0,40}?:\\s*(?:https?://)?(?:www\\.)?actifit\\.io/arena/?' // "— join me: actifit.io/arena"
 	+ '(?:\\s*#actifit(?:arena)?(?![\\p{L}\\p{N}_]))*', 'giu');
@@ -748,12 +748,17 @@ const UNFINISHED = ['pending_settle', 'pending_block', 'voting', 'publishing'];
 
 /**
  * Whether round `id`'s spotlight still needs `user`'s reply tagged for it: the round is
- * unfinished and `user` is a candidate there not yet voted or skipped.
+ * unfinished and `user` is being voted or waited for there ('voting'/'waiting'), or is
+ * not yet voted and within that round's first W not-skipped candidates. A candidate far
+ * down the order, who may never be reached, does not block the reply.
  */
 async function heldElsewhere(db, id, user) {
 	const d = await db.collection(COLLECTION).findOne({ challenge_id: id });
-	return !!d && UNFINISHED.includes(d.state)
-		&& (d.candidates || []).some((c) => c.username === user && c.status !== 'voted' && c.status !== 'skipped');
+	if (!d || !UNFINISHED.includes(d.state)) return false;
+	const open = (d.candidates || []).filter((c) => c.status !== 'skipped');
+	const slots = d.winner_rule ? d.winner_rule.winners : Math.min(3, open.length);
+	return open.some((c, i) => c.username === user && c.status !== 'voted'
+		&& (c.status === 'voting' || c.status === 'waiting' || i < slots));
 }
 
 /** Votes until the draw's winner count is voted or nobody is left. */
