@@ -538,6 +538,66 @@ describe('runSpotlight', () => {
 		expect(chain.vote).not.toHaveBeenCalled();
 	});
 
+	test('a drawn winner with no reply yet is told once, with the 48h deadline and a link', async () => {
+		const sent = [];
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		const notify = async (n) => { sent.push(n); return true; };
+		await run(db, chain, { notify });
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toMatchObject({ user: 'alice', type: 'arena_spotlight', category: 'arena',
+			url: 'https://actifit.io/arena/' + encodeURIComponent(ch.id) + '?spotlight=1' });
+		const deadline = new Date(NOW + 48 * HOUR).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+		expect(sent[0].details).toContain(deadline);
+		expect(sent[0].details).toContain('"Hold Strong"');
+		expect(sent[0].details).not.toMatch(/steem/i);
+		await run(db, chain, { notify, now: NOW + HOUR });
+		expect(sent).toHaveLength(1); // never twice
+		expect(doc(db, ch.id).candidates[0].notified_at).toBeDefined();
+	});
+
+	test('a winner with a votable reply is voted, not notified; no notify hook is fine', async () => {
+		const sent = [];
+		const chain = fakeChain({ posts: { alice: [post('alice', 'ready')] } });
+		const { db } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain, { notify: async (n) => { sent.push(n); return true; } });
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['ready']);
+		expect(sent).toHaveLength(0);
+		const chain2 = fakeChain({ posts: {} });
+		const s2 = setup({ standings: [row('bob', 5)], chain: chain2 });
+		await run(s2.db, chain2); // no notify: just waits
+		expect(doc(s2.db, s2.ch.id).candidates[0].status).toBe('waiting');
+	});
+
+	test('a failed send is retried on the next sweep; a failed lookup sends nothing', async () => {
+		const sent = [];
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain, { notify: async () => { throw new Error('push down'); } });
+		expect(doc(db, ch.id).candidates[0].notified_at).toBeUndefined();
+		await run(db, chain, { notify: async (n) => { sent.push(n); return true; }, now: NOW + HOUR });
+		expect(sent).toHaveLength(1);
+		const chain2 = fakeChain({ posts: {} });
+		chain2.getAccountComments = async () => { throw new Error('hivemind down'); };
+		const s2 = setup({ standings: [row('bob', 5)], chain: chain2 });
+		const sent2 = [];
+		await run(s2.db, chain2, { notify: async (n) => { sent2.push(n); return true; } });
+		expect(sent2).toHaveLength(0);
+	});
+
+	test('the next finisher is told when a skipped winner hands them the slot', async () => {
+		const users = ['alice', 'bob']; // 2 finishers -> 1 winner
+		const order = sp.drawOrder(sp.seedFor(BLOCK_ID, routineChallenge().id), users).map((o) => o.username);
+		const chain = fakeChain({ posts: {} });
+		const { db } = setup({ standings: users.map((u) => row(u, 5)), chain });
+		const sent = [];
+		const notify = async (n) => { sent.push(n); return true; };
+		await run(db, chain, { notify });
+		expect(sent.map((n) => n.user)).toEqual([order[0]]);
+		await run(db, chain, { notify, now: NOW + 48 * HOUR + 1 });
+		expect(sent.map((n) => n.user)).toEqual([order[0], order[1]]);
+	});
+
 	test('pickPost returns LOOKUP_FAILED (not null) when comments cannot be read', async () => {
 		const chain = fakeChain();
 		chain.getAccountComments = async () => { throw new Error('boom'); };

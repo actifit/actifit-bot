@@ -114,7 +114,10 @@ also for vowel-less words and implausible letter pairs (thresholds in
 `arena_spotlight_quality`). It must also allow
 votes, pay out more than 13h from now (Hive's 12h upvote lockout) and not be voted yet. A
 permanent vote error or 3 failures drops that reply and the winner picks again. Nothing
-for 48h = skipped, next finisher in order. Votes wait for RC >= `arena_spotlight_min_rc_pct`
+for 48h = skipped, next finisher in order. A winner who starts waiting gets ONE "You've been drawn"
+notice (type `arena_spotlight`, inbox + push via the arena notifier, link
+`actifit.io/arena/<round>?spotlight=1`, where the site shows the thread composer); a failed
+lookup never sends it. Votes wait for RC >= `arena_spotlight_min_rc_pct`
 and voting mana >= `arena_spotlight_min_vp_pct` (default 70). Then one Ecency Wave and one
 InLeo Thread from @actifit. Never mention Steem or amounts in that text. The text names
 the block number (full id in json_metadata/API), lists as many @names as fit and then

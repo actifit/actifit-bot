@@ -33,6 +33,8 @@
  *      next finisher in the seeded order takes the slot. A comment history that could not
  *      be read is not "nothing": it never starts or expires that clock; only 7 days of
  *      unreadable history (lookup_failed_since) skips the winner.
+ *      A winner who starts waiting gets one "You've been drawn" notice (inbox + push,
+ *      type arena_spotlight, linking to the round page) when the caller passes notify.
  * A reply voted in this sweep is never picked again for another round, and an "already
  * voted" error drops that reply unless it is the very post our earlier claim broadcast.
  * Draws made under v1 finish with the v1 selection (pickPostV1).
@@ -518,6 +520,35 @@ async function findBlockAtOrAfter(chain, targetMs) {
  */
 const LOOKUP_FAILED = Object.freeze({ lookupFailed: true });
 
+/**
+ * "You've been drawn": once per (round, winner), to a winner who has no votable Actifit
+ * thread reply yet, so they know a vote is waiting for one. Claimed on the candidate
+ * (notified_at) before sending, released again if the send throws so the next sweep
+ * retries. `o.notify` is app.js's arena notifier (null = arena notifications off).
+ */
+const TYPE_DRAWN = 'arena_spotlight';
+function drawnMessage(doc, deadlineMs) {
+	const when = new Date(deadlineMs).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+	return 'You\'ve been drawn in the Arena Spotlight for "' + String(doc.challenge_title || 'your Arena round').slice(0, 80)
+		+ '"! Post a short thread from Actifit about your training by ' + when + ' to receive Actifit\'s vote.';
+}
+async function notifyDrawn(db, doc, c, o) {
+	if (typeof o.notify !== 'function' || c.notified_at) return;
+	c.notified_at = new Date(o.nowMs).toISOString();
+	await saveCandidates(db, doc, o);
+	try {
+		await o.notify({
+			user: c.username, type: TYPE_DRAWN, category: 'arena',
+			details: drawnMessage(doc, Date.parse(c.waiting_since) + o.waitMs),
+			url: 'https://actifit.io/arena/' + encodeURIComponent(doc.challenge_id) + '?spotlight=1',
+		});
+	} catch (e) {
+		o.log(`arena spotlight: drawn notice for @${c.username} on ${doc.challenge_id} failed: ${e && e.message}`);
+		delete c.notified_at;
+		await saveCandidates(db, doc, o);
+	}
+}
+
 /** dhive keeps a Hivemind assert's real reason in jse_info/data, not in message. */
 function rpcErrorText(e) {
 	const extra = e && (e.jse_info || e.data);
@@ -848,6 +879,7 @@ async function advanceVotes(db, doc, o) {
 				c.status = 'waiting';
 			}
 			await saveCandidates(db, doc, o);
+			if (c.status === 'waiting') await notifyDrawn(db, doc, c, o);
 			if (holds(c)) held++;
 			continue;
 		}
@@ -1158,6 +1190,8 @@ module.exports = {
 	findBlockAtOrAfter,
 	pickPost,
 	LOOKUP_FAILED,
+	TYPE_DRAWN,
+	drawnMessage,
 	runSpotlight,
 	publicView,
 	getLatest,
