@@ -409,6 +409,142 @@ describe('runSpotlight', () => {
 		expect(chain.comments[0].body).not.toContain('@' + postless);
 	});
 
+	test('a failed comment lookup never runs out the 48h wait; the winner is voted once lookups work', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		chain.getAccountComments = async () => { throw new Error('Assert Exception:limit = 50 outside valid range [1:20]'); };
+		await run(db, chain);
+		let c = doc(db, ch.id).candidates[0];
+		expect(c.status).toBe('waiting');
+		expect(c.waiting_since).toBeUndefined(); // a failed read does not start the clock
+		await run(db, chain, { now: NOW + 72 * HOUR });
+		expect(doc(db, ch.id).candidates[0].status).toBe('waiting'); // and never skips
+		expect(chain.vote).not.toHaveBeenCalled();
+		// lookups recover: the reply is found and voted
+		const p = post('alice', 'recovered', { created: hiveTs(NOW + 70 * HOUR) });
+		chain.content.set('alice/recovered', p);
+		chain.getAccountComments = async (u, start) => (start ? [] : [p]);
+		await run(db, chain, { now: NOW + 73 * HOUR });
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['recovered']);
+	});
+
+	test('an earlier wait clock expires only after a successful lookup finds nothing', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain); // successful empty lookup starts the clock
+		expect(doc(db, ch.id).candidates[0].waiting_since).toBeDefined();
+		const ok = chain.getAccountComments;
+		chain.getAccountComments = async () => { throw new Error('hivemind down'); };
+		await run(db, chain, { now: NOW + 49 * HOUR });
+		expect(doc(db, ch.id).candidates[0].status).toBe('waiting');
+		chain.getAccountComments = ok;
+		await run(db, chain, { now: NOW + 50 * HOUR });
+		expect(doc(db, ch.id).candidates[0].status).toBe('skipped');
+	});
+
+	test('comments unreadable for 7 days skip the winner so the round can finish', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		chain.getAccountComments = async () => { throw new Error('hivemind down'); };
+		await run(db, chain);
+		expect(doc(db, ch.id).candidates[0].lookup_failed_since).toBeDefined();
+		await run(db, chain, { now: NOW + 7 * DAY - 1 });
+		expect(doc(db, ch.id).candidates[0].status).toBe('waiting');
+		await run(db, chain, { now: NOW + 7 * DAY });
+		const c = doc(db, ch.id).candidates[0];
+		expect(c.status).toBe('skipped');
+		expect(c.reason).toBe('comment history unreadable');
+	});
+
+	test('a successful read clears the unreadable timer', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		const ok = chain.getAccountComments;
+		chain.getAccountComments = async () => { throw new Error('hivemind down'); };
+		await run(db, chain);
+		chain.getAccountComments = ok;
+		await run(db, chain, { now: NOW + HOUR });
+		expect(doc(db, ch.id).candidates[0].lookup_failed_since).toBeUndefined();
+	});
+
+	test('an account that does not exist on Hive is an empty history: normal 48h wait, then skipped', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		chain.getAccountComments = async () => {
+			const e = new Error('Assert Exception'); e.jse_info = { extension: { assertion_expression: 'Account alice does not exist' } }; throw e;
+		};
+		await run(db, chain);
+		expect(doc(db, ch.id).candidates[0].waiting_since).toBeDefined();
+		await run(db, chain, { now: NOW + 48 * HOUR + 1 });
+		expect(doc(db, ch.id).candidates[0].status).toBe('skipped');
+	});
+
+	test('a later page failing still lets a qualifying reply from page 1 be voted', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db } = setup({ standings: [row('alice', 5)], chain });
+		const p = post('alice', 'page-one', { created: hiveTs(NOW - HOUR) });
+		chain.content.set('alice/page-one', p);
+		chain.getAccountComments = async (u, start) => { if (start) throw new Error('page 2 down'); return [p]; };
+		await run(db, chain);
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['page-one']);
+	});
+
+	test('read errors log the Hivemind reason (jse_info), and the page cap is logged', async () => {
+		const logs = [];
+		const chain = fakeChain();
+		chain.getAccountComments = async () => { const e = new Error('Assert Exception'); e.jse_info = { assertion_expression: 'limit = 50 outside valid range [1:20]' }; throw e; };
+		const base = { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: (m) => logs.push(m), roundStartMs: 0 };
+		await sp.pickPost(chain, 'alice', routineChallenge().id, base);
+		expect(logs.join('\n')).toContain('outside valid range [1:20]');
+		let n = 0;
+		chain.getAccountComments = async () => [post('alice', 'c' + (n++), { created: hiveTs(NOW - HOUR), parent_author: 'someone' })];
+		await sp.pickPost(chain, 'alice', routineChallenge().id, { ...base, maxCommentPages: 3 });
+		expect(n).toBe(3);
+		expect(logs.join('\n')).toContain('3-page cap');
+	});
+
+	test('the missing-account check reads the full error, not a truncated one', async () => {
+		const chain = fakeChain();
+		chain.getAccountComments = async () => {
+			const e = new Error(' category=hivemind');
+			e.jse_info = { stack: [{ format: 'x'.repeat(600) }], extension: { assertion_expression: 'Account ghost does not exist' } };
+			throw e;
+		};
+		const r = await sp.pickPost(chain, 'ghost', routineChallenge().id, { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: 0 });
+		expect(r).toBe(null);
+	});
+
+	test('the sweep deadline stops paging (a partial read, not "no reply")', async () => {
+		const chain = fakeChain();
+		let n = 0;
+		chain.getAccountComments = async () => [post('alice', 'c' + (n++), { created: hiveTs(NOW - HOUR), parent_author: 'someone' })];
+		const r = await sp.pickPost(chain, 'alice', routineChallenge().id, { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: 0, timeUp: () => n >= 2 });
+		expect(n).toBe(2);
+		expect(r).toBe(sp.LOOKUP_FAILED);
+	});
+
+	test('a successful read that cannot vote yet (low mana) still clears the unreadable timer', async () => {
+		const p = post('alice', 'ok');
+		const chain = fakeChain({ posts: { alice: [p] } });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		const ok = chain.getAccountComments;
+		chain.getAccountComments = async () => { throw new Error('hivemind down'); };
+		await run(db, chain);
+		expect(doc(db, ch.id).candidates[0].lookup_failed_since).toBeDefined();
+		chain.getAccountComments = ok;
+		chain.getVotingPowerPct = async () => 10; // below minVpPct: advanceVotes returns before voting
+		await run(db, chain, { now: NOW + HOUR });
+		expect(doc(db, ch.id).candidates[0].lookup_failed_since).toBeUndefined();
+		expect(chain.vote).not.toHaveBeenCalled();
+	});
+
+	test('pickPost returns LOOKUP_FAILED (not null) when comments cannot be read', async () => {
+		const chain = fakeChain();
+		chain.getAccountComments = async () => { throw new Error('boom'); };
+		const r = await sp.pickPost(chain, 'alice', routineChallenge().id, { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: 0 });
+		expect(r).toBe(sp.LOOKUP_FAILED);
+	});
+
 	test('a winner who posts during the wait gets the vote', async () => {
 		const chain = fakeChain({ posts: {} });
 		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
@@ -854,6 +990,24 @@ describe('runSpotlight', () => {
 		const old = setup({ standings: [row('alice', 5)], chain, res: resolution(routineChallenge().id, [row('alice', 5)], { at: new Date(NOW - 10 * DAY).toISOString() }) });
 		await run(old.db, chain);
 		expect(chain.vote).not.toHaveBeenCalled();
+	});
+});
+
+describe('chain adapter', () => {
+	test('comment history uses bridge.get_account_posts with limit <= 20 (Hivemind rejects more)', async () => {
+		const calls = [];
+		const client = { call: async (api, method, params) => { calls.push({ api, method, params }); return []; }, database: {} };
+		const a = sp.createHiveAdapter({ client, key: null, account: 'actifit' });
+		await a.getAccountComments('alice', null);
+		await a.getAccountComments('alice', { author: 'alice', permlink: 'p' });
+		await a.getAccountPosts('alice');
+		await a.getRecentRootPosts('ecency.waves');
+		for (const c of calls) {
+			expect(c).toMatchObject({ api: 'bridge', method: 'get_account_posts' });
+			expect(c.params.limit).toBeGreaterThanOrEqual(1);
+			expect(c.params.limit).toBeLessThanOrEqual(20);
+		}
+		expect(calls[1].params).toMatchObject({ start_author: 'alice', start_permlink: 'p' });
 	});
 });
 
