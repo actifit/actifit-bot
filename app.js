@@ -1351,6 +1351,19 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 					} catch (e) {
 						utils.log('arena notify: closing-soon sweep failed: ' + (e && e.message), 'arena');
 					}
+					// Routine (check-in) challenges: tell a carried-over player once that they
+					// are in, and remind who has not checked in today from
+					// arena_checkin_reminder_hour UTC (default 18). Deduped in arena_notify_marks.
+					try {
+						const hourCfg = config.arena_checkin_reminder_hour;
+						const routine = await require('./arena_notify').notifyRoutineChallenges(db, {
+							notify: arenaNotifyUser, log: (m) => utils.log(m, 'arena'),
+							reminderHour: (hourCfg === undefined || hourCfg === null || hourCfg === '') ? undefined : Number(hourCfg),
+						});
+						if (routine.enrolled || routine.reminded) utils.log('arena notify: ' + routine.enrolled + ' enrolment notice(s), ' + routine.reminded + ' check-in reminder(s) sent', 'arena');
+					} catch (e) {
+						utils.log('arena notify: routine sweep failed: ' + (e && e.message), 'arena');
+					}
 				}
 				// Heartbeat check for the RESOLVE sweep, from here because this job ticks
 				// 4x more often and keeps running when resolve does not. recordResolveHealth
