@@ -970,6 +970,9 @@ arenaRoutes.registerArenaRoutes(app, () => db, {
 	log: utils.log,
 	limiter: arenaReadRateLimit,
 	resolveTier: (req) => resolveArenaTier(req && req.body ? req.body.username : null),
+	// our own test accounts, left out of public participant lists and standings
+	// (default ['vevita', 'mynewtestsample'] when unset; [] hides nobody)
+	testAccounts: () => config.arena_test_accounts,
 });
 
 // Actifitter of the Month (Trello #110) — public read of the editorial spotlight
