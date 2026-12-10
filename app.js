@@ -85,6 +85,8 @@ app.engine('handlebars', exphbs({defaultLayout: 'main'}));
 app.set('view engine', 'handlebars');
 
 var config = utils.getConfig();
+// Arena field sizes for podium badges leave our test accounts out (read per call).
+badges.setTestAccounts(() => config.arena_test_accounts);
 
 /*
  * Trust proxy + rate-limit client-IP key. Placed here (after config loads) so
@@ -973,6 +975,9 @@ arenaRoutes.registerArenaRoutes(app, () => db, {
 	log: utils.log,
 	limiter: arenaReadRateLimit,
 	resolveTier: (req) => resolveArenaTier(req && req.body ? req.body.username : null),
+	// our own test accounts, left out of public participant lists and standings
+	// (default ['vevita', 'mynewtestsample'] when unset; [] hides nobody)
+	testAccounts: () => config.arena_test_accounts,
 });
 
 // Actifitter of the Month (Trello #110) — public read of the editorial spotlight
@@ -1351,6 +1356,19 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 					} catch (e) {
 						utils.log('arena notify: closing-soon sweep failed: ' + (e && e.message), 'arena');
 					}
+					// Routine (check-in) challenges: tell a carried-over player once that they
+					// are in, and remind who has not checked in today from
+					// arena_checkin_reminder_hour UTC (default 18). Deduped in arena_notify_marks.
+					try {
+						const hourCfg = config.arena_checkin_reminder_hour;
+						const routine = await require('./arena_notify').notifyRoutineChallenges(db, {
+							notify: arenaNotifyUser, log: (m) => utils.log(m, 'arena'),
+							reminderHour: (hourCfg === undefined || hourCfg === null || hourCfg === '') ? undefined : Number(hourCfg),
+						});
+						if (routine.enrolled || routine.reminded) utils.log('arena notify: ' + routine.enrolled + ' enrolment notice(s), ' + routine.reminded + ' check-in reminder(s) sent', 'arena');
+					} catch (e) {
+						utils.log('arena notify: routine sweep failed: ' + (e && e.message), 'arena');
+					}
 				}
 				// Heartbeat check for the RESOLVE sweep, from here because this job ticks
 				// 4x more often and keeps running when resolve does not. recordResolveHealth
@@ -1493,6 +1511,9 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 					// still ON) is the backstop. Set arena_afit_daily_cap to re-enable.
 					afitDailyCap: arenaDailyCap(), // 0 = no per-user daily cap on contest prizes
 					afitWeeklyBudget: Number.isFinite(config.arena_afit_weekly_budget) ? config.arena_afit_weekly_budget : 50000, // global weekly emission budget (explicit 0 = off)
+					// our own test accounts never take a place, prize or podium badge (default
+					// ['vevita', 'mynewtestsample'] when unset; [] = nobody)
+					testAccounts: config.arena_test_accounts,
 					log: (m) => utils.log(m, 'arena'),
 				});
 				// The summary used to be DISCARDED here, which is why a fully stalled

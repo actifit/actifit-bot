@@ -127,10 +127,10 @@ const BADGE_RULES = ['winner', 'top3', 'all'];
  * Returns [] when the challenge awards no badge. Pure.
  * @returns {Array<{rank, badges:string[]}>}
  */
-function badgePrizes(challenge, standings) {
+function badgeSpec(challenge) {
 	const raw = (challenge && challenge.rewards && Array.isArray(challenge.rewards.badges)) ? challenge.rewards.badges : [];
 	const badges = raw.filter((b) => typeof b === 'string' && b.trim()).map((b) => b.trim());
-	if (!badges.length) return [];
+	if (!badges.length) return null;
 	const scoring = (challenge && challenge.scoring) || {};
 	const routine = arenaVerify.isSelfReportedMetric(scoring.metric);
 	const rule = routine ? 'all' : (BADGE_RULES.includes(challenge && challenge.badge_rule) ? challenge.badge_rule : 'winner');
@@ -139,7 +139,15 @@ function badgePrizes(challenge, standings) {
 	// empty alt), applied consistently to winner / top3 / all.
 	const minScore = !routine ? 0
 		: (Number.isInteger(scoring.threshold) && scoring.threshold >= 1 ? scoring.threshold : Infinity);
-	const scored = (standings || []).filter((r) => Number(r.score_verified) > 0 && Number(r.score_verified) >= minScore);
+	const qualifies = (r) => Number(r.score_verified) > 0 && Number(r.score_verified) >= minScore;
+	return { badges, rule, qualifies };
+}
+
+function badgePrizes(challenge, standings) {
+	const spec = badgeSpec(challenge);
+	if (!spec) return [];
+	const { badges, rule } = spec;
+	const scored = (standings || []).filter(spec.qualifies);
 	let ranks;
 	if (rule === 'top3') {
 		ranks = scored.filter((r) => r.rank <= 3).map((r) => r.rank);
@@ -149,6 +157,40 @@ function badgePrizes(challenge, standings) {
 		ranks = scored.filter((r) => r.rank === 1).map((r) => r.rank);
 	}
 	return [...new Set(ranks)].filter((r) => Number.isFinite(r)).map((rank) => ({ rank, badges: [...badges] }));
+}
+
+/**
+ * Internal (test) accounts never take a place at settlement: split them out of the
+ * standings BEFORE prizes are drawn, and re-rank the real finishers densely (no gap
+ * where a test account was; rows that shared a rank still share one), so the next
+ * real users move up and no place or prize is left empty. Pure.
+ * @param standings [{entity, rank, score_verified}]
+ * @param internal Set of lowercased account names
+ * @returns {{ ranked: Array, internal: Array }} internal rows come back with rank null
+ */
+function splitInternal(standings, internal) {
+	const rows = Array.isArray(standings) ? standings : [];
+	const isInternal = (r) => typeof r.entity === 'string' && internal.has(r.entity.toLowerCase());
+	const real = rows.filter((r) => !isInternal(r));
+	const ranks = [...new Set(real.map((r) => r.rank).filter(Number.isFinite))].sort((a, b) => a - b);
+	const dense = new Map(ranks.map((r, i) => [r, i + 1]));
+	return {
+		ranked: real.map((r) => (dense.has(r.rank) ? { ...r, rank: dense.get(r.rank) } : { ...r })),
+		internal: rows.filter(isInternal).map((r) => ({ ...r, rank: null })),
+	};
+}
+
+/**
+ * The finisher badge for internal accounts: a challenge whose badge goes to EVERY
+ * qualifying finisher (badge_rule 'all', and every routine challenge) still gives it
+ * to a test account that qualifies, so those flows stay testable. Podium badges
+ * (winner / top3) never do: those are places. Pure.
+ * @returns {Array<{entity, badges:string[]}>}
+ */
+function finisherBadgeAwards(challenge, rows) {
+	const spec = badgeSpec(challenge);
+	if (!spec || spec.rule !== 'all') return [];
+	return (rows || []).filter(spec.qualifies).map((r) => ({ entity: r.entity, badges: [...spec.badges] }));
 }
 
 /**
@@ -179,4 +221,6 @@ module.exports = {
 	poolPrizes,
 	badgePrizes,
 	withBadgePrizes,
+	splitInternal,
+	finisherBadgeAwards,
 };

@@ -73,6 +73,14 @@ phishing vector, and the inbox is readable without login). On by default inside
 config.json and `pm2 restart app` (never `pm2 delete` + start by hand — that drops
 `BOT_THREAD` and stops settlement).
 
+Routine (check-in) challenges get two more, from the aggregation tick: `arena_enrolled`
+("You're in ...", once per user and challenge, to players carried in by the official
+`enroll` op, not to those who joined by their own op: participant rows carry `via`)
+and `arena_checkin` (a daily reminder from `arena_checkin_reminder_hour` UTC, default 18,
+to who has not checked in on a day that counts, only while the badge threshold is still
+reachable). Both are deduped in `arena_notify_marks` (unique kind+challenge+user+day),
+so a restart never repeats one.
+
 ### Arena Spotlight (`arena_spotlight.js`)
 
 After a qualifying round settles (official, public, user rounds with scoring metric in

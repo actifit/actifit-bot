@@ -236,7 +236,9 @@ function nextOccurrence(ch, nowMs) {
  * it, settle/recurrence are skipped and only Merits/results/events are written.
  *
  * @param {object} db
- * @param {object} [opts] { now, asOf, limit, officialAccount, broadcastOp, log }
+ * @param {object} [opts] { now, asOf, limit, officialAccount, broadcastOp, log, testAccounts }
+ *   testAccounts: config arena_test_accounts as read for this sweep (default list when
+ *   not an array, [] = nobody is internal).
  * @returns {Promise<{ok, processed, resolved, settled, recurred, failed, skipped}>}
  */
 async function resolveDueChallenges(db, opts = {}) {
@@ -300,11 +302,18 @@ async function resolveDueChallenges(db, opts = {}) {
 				});
 				const board = await db.collection('standings').findOne({ id: ch.id });
 				const rows = (board && Array.isArray(board.rows)) ? board.rows : [];
-				const standings = rows.map((r) => ({
+				const boardStandings = rows.map((r) => ({
 					entity: r.entity,
 					rank: r.rank,
 					score_verified: r.score != null ? r.score : (r.points != null ? r.points : 0),
 				}));
+				// Our own test accounts (arena_test_accounts) never take a place, an AFIT
+				// prize or a podium badge: they leave the ranking BEFORE prizes are drawn,
+				// so the real finishers move up and every place is filled. They stay in the
+				// settle (rank null) and can still earn a finisher badge (rule 'all').
+				const internal = arenaApi.testAccountSet(opts.testAccounts);
+				const split = arenaRewards.splitInternal(boardStandings, internal);
+				const standings = split.ranked;
 				// Prizes: an OFFICIAL contest uses its system schedule (treasury-funded,
 				// capped); a CREATOR-FUNDED challenge distributes its own pool (top-3
 				// split, bounded by the pool budget, no treasury cap).
@@ -327,7 +336,11 @@ async function resolveDueChallenges(db, opts = {}) {
 				prizes = arenaRewards.withBadgePrizes(prizes, ch, standings);
 				// Settlement credits off-chain AFIT, records participant results + an
 				// idempotent resolution marker, and returns the settle payload.
-				resolution = await arenaPools.resolveChallenge(db, { challengeId: ch.id, poolId, standings, prizes, asOf, dailyCap: opts.afitDailyCap, weeklyBudget: opts.afitWeeklyBudget });
+				resolution = await arenaPools.resolveChallenge(db, {
+					challengeId: ch.id, poolId, standings: standings.concat(split.internal), prizes, asOf,
+					dailyCap: opts.afitDailyCap, weeklyBudget: opts.afitWeeklyBudget,
+					internal, internalAwards: arenaRewards.finisherBadgeAwards(ch, split.internal),
+				});
 				if (!resolution.ok) {
 					// NOTE this branch is the GENERIC failure path - it also carries
 					// pre-existing reasons like 'unknown pool' or 'payout exceeds remaining
