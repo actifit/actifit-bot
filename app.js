@@ -84,6 +84,8 @@ app.engine('handlebars', exphbs({defaultLayout: 'main'}));
 app.set('view engine', 'handlebars');
 
 var config = utils.getConfig();
+// Arena field sizes for podium badges leave our test accounts out (read per call).
+badges.setTestAccounts(() => config.arena_test_accounts);
 
 /*
  * Trust proxy + rate-limit client-IP key. Placed here (after config loads) so
@@ -1482,6 +1484,9 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 					// still ON) is the backstop. Set arena_afit_daily_cap to re-enable.
 					afitDailyCap: arenaDailyCap(), // 0 = no per-user daily cap on contest prizes
 					afitWeeklyBudget: Number.isFinite(config.arena_afit_weekly_budget) ? config.arena_afit_weekly_budget : 50000, // global weekly emission budget (explicit 0 = off)
+					// our own test accounts never take a place, prize or podium badge (default
+					// ['vevita', 'mynewtestsample'] when unset; [] = nobody)
+					testAccounts: config.arena_test_accounts,
 					log: (m) => utils.log(m, 'arena'),
 				});
 				// The summary used to be DISCARDED here, which is why a fully stalled
