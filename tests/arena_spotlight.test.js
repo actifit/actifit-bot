@@ -608,17 +608,20 @@ describe('runSpotlight', () => {
 
 	test('waiting -> voting -> waiting again never sends a second notice', async () => {
 		const chain = fakeChain({ posts: {} });
-		const { db } = setup({ standings: [row('alice', 5)], chain });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
 		const sent = [];
 		const notify = async (n) => { sent.push(n); return true; };
 		await run(db, chain, { notify });
 		const p = post('alice', 'later', { created: hiveTs(NOW + HOUR) });
 		chain.content.set('alice/later', p);
 		chain.getAccountComments = async (u, start) => (start ? [] : [p]);
-		chain.failVote = 'missing required posting authority'; // permanent: the post is dropped
+		chain.failVote = 'missing required posting authority:Missing Posting Authority actifit'; // hived's text: permanent, the post is dropped
 		await run(db, chain, { notify, now: NOW + 2 * HOUR });
+		expect(doc(db, ch.id).candidates[0].bad_posts).toEqual(['alice/later']);
 		chain.failVote = null;
 		await run(db, chain, { notify, now: NOW + 3 * HOUR });
+		expect(doc(db, ch.id).candidates[0].status).toBe('waiting');
+		expect(chain.votes).toHaveLength(0);
 		expect(sent).toHaveLength(1);
 	});
 

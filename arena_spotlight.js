@@ -538,7 +538,7 @@ function drawnMessage(doc, deadlineMs) {
 async function notifyDrawn(db, doc, c, o) {
 	if (typeof o.notify !== 'function' || c.notified_at) return;
 	const deadlineMs = Date.parse(c.waiting_since) + o.waitMs;
-	if (deadlineMs - o.nowMs < DRAWN_MIN_LEFT_MS) return;
+	if (deadlineMs - o.nowMs < DRAWN_MIN_LEFT_MS) { o.log(`arena spotlight: drawn notice for @${c.username} on ${doc.challenge_id} not sent: under 2h left`); return; }
 	// Claim first (never twice); a crash right after the claim loses this one notice.
 	c.notified_at = new Date(o.nowMs).toISOString();
 	await saveCandidates(db, doc, o);
