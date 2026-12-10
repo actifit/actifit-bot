@@ -61,8 +61,11 @@ function fakeChain(opts = {}) {
 		getBlockId: async (n) => (n === 1500 ? BLOCK_ID : 'id' + n),
 		getContent: async (a, p) => content.get(a + '/' + p) || null,
 		getAccountPosts: async (u) => posts[u] || [],
-		getAccountComments: async (u) => shares[u] || [],
-		getLatestRootPost: async (acct) => ({ author: acct, permlink: 'container-' + acct }),
+		getAccountComments: async (u, start) => (start ? [] : shares[u] || []),
+		getRecentRootPosts: async (acct) => [
+			{ author: acct, permlink: 'something-else' },
+			{ author: acct, permlink: (acct === 'leothreads' ? 'leothread-' : 'waves-') + '2026-12-07' },
+		],
 		getRcPercent: async () => (opts.rc !== undefined ? opts.rc : 80),
 		vote: jest.fn(async (v) => {
 			if (chain.failVote) throw new Error(chain.failVote);
@@ -154,6 +157,22 @@ describe('verifiable draw', () => {
 		expect(order.map((o) => o.username)).toEqual(manual);
 	});
 
+	test('block search survives missed blocks and a bad 3s estimate', async () => {
+		// 2000 missed slots before the target push the 3s estimate far off; brute force agrees.
+		const T = END_MS;
+		const tsOf = (n) => T - 4000000 + n * 3000 + (n > 600 ? 6000000 : 0);
+		const head = 3000;
+		const chain = {
+			getDynamicGlobalProperties: async () => ({ head_block_number: head, time: hiveTs(tsOf(head)), last_irreversible_block_num: head }),
+			getBlockTimestamp: async (n) => hiveTs(tsOf(n)),
+			getBlockId: async (n) => 'id' + n,
+		};
+		let expected = 1;
+		while (Math.floor(tsOf(expected) / 1000) * 1000 < T) expected++;
+		const r = await sp.findBlockAtOrAfter(chain, T);
+		expect(r.block_num).toBe(expected);
+	});
+
 	test('finds the first block at/after window.end, only when irreversible', async () => {
 		const chain = fakeChain();
 		expect(await sp.findBlockAtOrAfter(chain, END_MS)).toEqual({ block_num: 1500, block_id: BLOCK_ID, block_time: hiveTs(END_MS + 1000) + '.000Z' });
@@ -191,7 +210,9 @@ describe('runSpotlight', () => {
 		const body = chain.comments[0].body;
 		expect(body).toBe('🏆 Arena Spotlight, Hold Strong round Nov 23–Dec 6, 2026: '
 			+ expected.map((u) => '@' + u).join(', ')
-			+ ', picked at random from everyone who finished (seed ' + BLOCK_ID + '). Join the next round: https://actifit.io/arena #actifit #fitness');
+			+ ', picked at random from everyone who finished (seed: block 1500). Join the next round: actifit.io/arena #actifit #fitness');
+		expect(chain.comments.map((c) => c.parent_permlink)).toEqual(['waves-2026-12-07', 'leothread-2026-12-07']);
+		expect(JSON.parse(chain.comments[0].json_metadata).arena_spotlight.block_id).toBe(BLOCK_ID);
 		expect(body).not.toMatch(/steem|AFIT|HIVE/i);
 		expect(JSON.parse(chain.comments[0].json_metadata).tags).toEqual(['actifit', 'fitness']);
 
@@ -200,6 +221,22 @@ describe('runSpotlight', () => {
 		expect(chain.vote).toHaveBeenCalledTimes(3);
 		expect(chain.comment).toHaveBeenCalledTimes(2);
 		expect(doc(db, ch.id).seed).toBe(d.seed);
+	});
+
+	test('shoutout stays within 240 characters with long names and titles', () => {
+		const long = 'abcdefghijklmnop'; // 16, the Hive maximum
+		const d = {
+			challenge_title: 'A Very Long Official Challenge Title That Goes On And On For Ages',
+			window: { start: '2026-11-23T00:00:00.000Z', end: END }, block_num: 123456789,
+			candidates: ['a', 'b', 'c'].map((x) => ({ username: long.slice(0, 15) + x, status: 'voted' })),
+		};
+		const t = sp.shoutoutText(d);
+		expect(t.length).toBeLessThanOrEqual(240);
+		expect(t).toContain('seed: block 123456789');
+		expect(t).toContain('actifit.io/arena');
+		expect(t).not.toContain('https://');
+		const short = sp.shoutoutText({ ...d, challenge_title: 'Hold Strong', candidates: [{ username: 'al', status: 'voted' }] });
+		expect(short).toContain('Hold Strong round');
 	});
 
 	test('3 or fewer finishers: all win', async () => {
@@ -342,17 +379,36 @@ describe('runSpotlight', () => {
 		expect(chain.vote).toHaveBeenCalledTimes(1);
 	});
 
-	test('waits for an irreversible block and for the settle broadcast', async () => {
+	test('waits for an irreversible block', async () => {
 		const chain = fakeChain({ posts: { alice: [post('alice', 'p')] }, lib: 1400 });
 		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
 		await run(db, chain);
 		expect(doc(db, ch.id).state).toBe('pending_block');
 		expect(doc(db, ch.id).seed).toBeNull();
+	});
 
-		const chain2 = fakeChain({ posts: { alice: [post('alice', 'p')] } });
-		const s2 = setup({ standings: [row('alice', 5)], chain: chain2, res: resolution(routineChallenge().id, [row('alice', 5)], { settle_trx: undefined }) });
-		await run(s2.db, chain2);
-		expect(s2.db.collection('arena_spotlight').__data()).toEqual([]);
+	test('a slow settle: the doc is created at resolution and resumes once settle_trx lands, even past the lookback', async () => {
+		const chain = fakeChain({ posts: { alice: [post('alice', 'p', { cashout_time: '2026-12-20T00:00:00' })] } });
+		const id = routineChallenge().id;
+		const { db } = setup({ standings: [row('alice', 5)], chain, res: resolution(id, [row('alice', 5)], { settle_trx: undefined }) });
+		await run(db, chain);
+		expect(doc(db, id).state).toBe('pending_settle');
+		expect(chain.vote).not.toHaveBeenCalled();
+		// settles 5 days later, beyond the 3-day lookback
+		db.collection('challenge_resolutions').__data()[0].settle_trx = 'late';
+		await run(db, chain, { now: NOW + 5 * DAY });
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['p']);
+		expect(doc(db, id).state).toBe('done');
+	});
+
+	test('a round that never settles is closed after 7 days', async () => {
+		const chain = fakeChain({});
+		const id = routineChallenge().id;
+		const { db } = setup({ standings: [row('alice', 5)], chain, res: resolution(id, [row('alice', 5)], { settle_trx: undefined }) });
+		await run(db, chain);
+		await run(db, chain, { now: NOW + 8 * DAY });
+		expect(doc(db, id).state).toBe('done');
+		expect(doc(db, id).done_reason).toMatch(/never settled/);
 	});
 
 	test('low RC defers the votes without skipping anyone', async () => {
@@ -361,6 +417,169 @@ describe('runSpotlight', () => {
 		await run(db, chain);
 		expect(chain.vote).not.toHaveBeenCalled();
 		expect(doc(db, ch.id).candidates[0].status).toBe('pending');
+	});
+
+	test('low voting mana defers the votes (arena_spotlight_min_vp_pct)', async () => {
+		const chain = fakeChain({ posts: { alice: [post('alice', 'p')] } });
+		chain.getVotingPowerPct = async () => 65;
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain);
+		expect(chain.vote).not.toHaveBeenCalled();
+		chain.getVotingPowerPct = async () => 71;
+		await run(db, chain, { now: NOW + HOUR });
+		expect(chain.vote).toHaveBeenCalledTimes(1);
+		expect(doc(db, ch.id).state).toBe('done');
+		expect(sp.optionsFromConfig({ arena_spotlight_min_vp_pct: '80' }).minVpPct).toBe(80);
+	});
+
+	test('posts inside the 12h pre-payout lockout or with allow_votes=false are not votable', () => {
+		const at = (h) => hiveTs(NOW + h * HOUR);
+		expect(sp.votable(post('a', 'x', { cashout_time: at(12.5) }), 'actifit', NOW)).toBe(false);
+		expect(sp.votable(post('a', 'x', { cashout_time: at(13.5) }), 'actifit', NOW)).toBe(true);
+		expect(sp.votable(post('a', 'x', { allow_votes: false }), 'actifit', NOW)).toBe(false);
+	});
+
+	test('a post that enters the lockout is replaced by the next newest one', async () => {
+		const chain = fakeChain({
+			posts: { alice: [post('alice', 'newest', { cashout_time: hiveTs(NOW + 6 * HOUR) }), post('alice', 'older', { created: hiveTs(NOW - 2 * DAY) })] },
+		});
+		const { db } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain);
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['older']);
+	});
+
+	test('a permanent vote error drops that post and picks another', async () => {
+		const chain = fakeChain({
+			posts: { alice: [post('alice', 'first'), post('alice', 'second', { created: hiveTs(NOW - 2 * DAY) })] },
+		});
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		chain.failVote = 'Voting weight is too small, please accumulate more voting power';
+		await run(db, chain);
+		let c = doc(db, ch.id).candidates[0];
+		expect(c.status).toBe('pending');
+		expect(c.bad_posts).toEqual(['alice/first']);
+		chain.failVote = null;
+		await run(db, chain, { now: NOW + HOUR });
+		c = doc(db, ch.id).candidates[0];
+		expect(c.status).toBe('voted');
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['second']);
+	});
+
+	test('3 transient vote failures drop the post; with nothing else it waits then moves on', async () => {
+		const chain = fakeChain({ posts: { alice: [post('alice', 'only')], bob: [post('bob', 'b')] } });
+		const { db, ch } = setup({ standings: [row('alice', 5), row('bob', 5), row('carol', 5), row('dan', 5)], chain });
+		chain.vote.mockImplementation(async (v) => {
+			if (v.author === 'alice') throw new Error('network timeout');
+			chain.votes.push(v);
+			chain.content.get(v.author + '/' + v.permlink).active_votes = [{ voter: 'actifit' }];
+			return { id: 'tx' };
+		});
+		for (let i = 0; i < 4; i++) await run(db, chain, { now: NOW + i * 10 * 60 * 1000 });
+		const a = doc(db, ch.id).candidates.find((c) => c.username === 'alice');
+		expect(a.bad_posts).toEqual(['alice/only']);
+		expect(chain.vote.mock.calls.filter((x) => x[0].author === 'alice')).toHaveLength(3);
+		expect(a.status).toBe('waiting');
+	});
+
+	test('banned and phishing accounts are excluded before the draw and counted', async () => {
+		const chain = fakeChain({ posts: postsFor(['alice', 'bob', 'carol']) });
+		const { db, ch } = setup({ standings: ['alice', 'bob', 'carol', 'mallory', 'phish', 'vevita', 'oldban'].map((u) => row(u, 5)), chain });
+		db.collection('banned_accounts').__seed([{ user: 'mallory', ban_status: 'active' }, { user: 'oldban', ban_status: 'inactive' }]);
+		await run(db, chain, { isBlocked: (u) => u === 'phish' });
+		const d = doc(db, ch.id);
+		expect(d.finishers).toEqual(['alice', 'bob', 'carol', 'oldban']);
+		expect(d.excluded_count).toBe(3);
+		expect(sp.publicView(d).excluded_count).toBe(3);
+	});
+
+	test('the Wave and the Thread are spaced like votes', async () => {
+		const chain = fakeChain({ posts: { alice: [post('alice', 'p')] } });
+		const { db } = setup({ standings: [row('alice', 5)], chain });
+		const sleeps = [];
+		await run(db, chain, { sleep: async (ms) => { sleeps.push(ms); } });
+		// vote, then wave, then thread: two gaps
+		expect(sleeps).toEqual([3500, 3500]);
+	});
+
+	test('no live container post (permlink pattern) means retry later, not a reply to the wrong post', async () => {
+		const chain = fakeChain({ posts: { alice: [post('alice', 'p')] } });
+		chain.getRecentRootPosts = async (acct) => [{ author: acct, permlink: 'announcement' }];
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain);
+		expect(chain.comment).not.toHaveBeenCalled();
+		expect(doc(db, ch.id).state).toBe('publishing');
+		expect(doc(db, ch.id).publish.waves.parent).toBeUndefined();
+	});
+
+	test('a publish that keeps failing is marked failed after maxPublishAttempts', async () => {
+		const chain = fakeChain({ posts: { alice: [post('alice', 'p')] } });
+		chain.comment = jest.fn(async () => { throw new Error('rpc down'); });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain, { maxPublishAttempts: 2 });
+		await run(db, chain, { now: NOW + HOUR, maxPublishAttempts: 2 });
+		const d = doc(db, ch.id);
+		expect(d.publish.waves.status).toBe('failed');
+		expect(d.publish.threads.status).toBe('failed');
+		expect(d.state).toBe('done');
+	});
+
+	test('the sweep stops at its deadline and resumes next tick', async () => {
+		const chain = fakeChain({ posts: postsFor(['alice', 'bob', 'carol']) });
+		const { db, ch } = setup({ standings: ['alice', 'bob', 'carol'].map((u) => row(u, 5)), chain });
+		let t = Date.now();
+		const clock = () => t;
+		chain.vote.mockImplementation(async (v) => {
+			t += 6 * 60 * 1000; // each vote "takes" 6 minutes
+			chain.votes.push(v);
+			chain.content.get(v.author + '/' + v.permlink).active_votes = [{ voter: 'actifit' }];
+			return { id: 'tx' };
+		});
+		await run(db, chain, { clock });
+		expect(chain.votes).toHaveLength(2);
+		expect(doc(db, ch.id).state).toBe('voting');
+		expect(doc(db, ch.id).lease_until).toBe(0);
+		await run(db, chain, { clock, now: NOW + HOUR });
+		expect(chain.votes).toHaveLength(3);
+		expect(doc(db, ch.id).state).toBe('done');
+	});
+
+	test('a round leased by another runner is left alone', async () => {
+		const chain = fakeChain({ posts: { alice: [post('alice', 'p')] } });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain);
+		db.collection('arena_spotlight').__data()[0].lease_until = Date.now() + 60000;
+		db.collection('arena_spotlight').__data()[0].state = 'voting';
+		const r = await run(db, chain, { now: NOW + HOUR });
+		expect(r.states.busy).toBe(1);
+		expect(doc(db, ch.id).lease_until).toBeGreaterThan(Date.now()); // not released by us
+	});
+
+	test('ensureDraw: losing the insert race (E11000) returns the winner\'s doc', async () => {
+		const { db, ch } = setup({ standings: [row('alice', 5)] });
+		const col = db.collection('arena_spotlight');
+		const winner = { challenge_id: ch.id, state: 'voting', seed: 'theirs', finishers: ['alice'] };
+		col.insertOne.mockImplementationOnce(async () => {
+			col.__seed([winner]);
+			const e = new Error('E11000 duplicate key'); e.code = 11000; throw e;
+		});
+		col.findOne.mockImplementationOnce(async () => null);
+		const d = await sp.ensureDraw(db, ch, resolution(ch.id, [row('alice', 5)]), { exclude: new Set(), isBlocked: () => false, nowMs: NOW });
+		expect(d.seed).toBe('theirs');
+	});
+
+	test('check-in share lookup pages back to the round start', async () => {
+		const id = routineChallenge().id;
+		const filler = (i) => ({ author: 'alice', permlink: 'c' + i, parent_author: 'x', created: hiveTs(NOW - HOUR - i * 1000), json_metadata: '{}' });
+		const page1 = Array.from({ length: 50 }, (_, i) => filler(i));
+		const share = checkinShare('alice', 'deep-share', id, { created: hiveTs(NOW - 3 * DAY) });
+		const chain = fakeChain({ posts: { alice: [post('alice', 'report')] } });
+		chain.content.set('alice/deep-share', share);
+		const pages = [];
+		chain.getAccountComments = async (u, start) => { pages.push(start); return start ? [share] : page1; };
+		const { db } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain);
+		expect(pages[1]).toEqual({ author: 'alice', permlink: 'c49' });
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['deep-share']);
 	});
 
 	test('rounds that do not qualify, or settled long ago, are ignored', async () => {
@@ -385,7 +604,8 @@ describe('API', () => {
 		const r = await request(app).get('/arena/spotlight/latest');
 		expect(r.status).toBe(200);
 		expect(Object.keys(r.body).sort()).toEqual(['algorithm', 'block_id', 'block_num', 'block_time', 'challenge_id', 'challenge_title',
-			'created_at', 'finishers', 'order', 'round_id', 'seed', 'shoutouts', 'skipped', 'state', 'window', 'winners'].sort());
+			'created_at', 'excluded_count', 'exclusion_rules', 'finishers', 'order', 'round_id', 'seed', 'shoutouts', 'skipped', 'state', 'window', 'winners'].sort());
+		expect(r.body.exclusion_rules.length).toBeGreaterThan(0);
 		expect(r.body.round_id).toBe(ch.id);
 		expect(r.body.block_num).toBe(1500);
 		expect(r.body.block_id).toBe(BLOCK_ID);

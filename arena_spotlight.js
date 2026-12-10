@@ -3,7 +3,9 @@
  *
  * Once a qualifying Arena round (challenge) has settled, this job:
  *   1. takes that round's FINISHERS from the stored settlement (challenge_resolutions),
- *      minus test accounts and Actifit's own/internal accounts;
+ *      minus test accounts, Actifit's own/internal accounts, actively banned accounts
+ *      and the phishing blacklist (frozen when the round's doc is created, so the
+ *      published finishers list is what the draw ran on);
  *   2. derives a public seed from the chain and orders the finishers by it (see
  *      ALGORITHM below — anyone can re-run it);
  *   3. votes from the official account (default 50%) on a post by each of the first
@@ -20,12 +22,21 @@
  *   a. their check-in SHARE for this round: a reply by the winner under a container post
  *      of ecency.waves / peak.snaps / leothreads whose json_metadata has app 'actifit'
  *      (or 'actifit/<version>') and arena.round_id === this round's challenge id. Newest
- *      first, still before payout, not yet voted by the official account;
- *   b. otherwise their newest TOP-LEVEL post of any kind from the last 7 days that is
- *      still before payout and not yet voted — never a reblog or a cross-post/share
- *      (isSharePost);
+ *      first. Comment history is paged back to the round's start;
+ *   b. otherwise their newest TOP-LEVEL post of any kind from the last 7 days — never a
+ *      reblog or a cross-post/share (isSharePost);
+ *   Either way the post must accept votes, not be voted by the official account yet, and
+ *   pay out more than 13h from now (Hive refuses upvotes in the last 12h). A post whose
+ *   vote fails permanently, or 3 times, is marked bad and the winner picks again;
  *   c. otherwise they wait (waiting_since is stored); after 48h they are skipped and the
  *      next finisher in the seeded order takes the slot.
+ *
+ * WHEN: the round's doc is created as soon as its resolution exists (state
+ * pending_settle) and moves on once the settle op is broadcast (settle_trx), so a slow
+ * settle never makes a round miss its spotlight. Unfinished docs are always resumed;
+ * `lookbackDays` only bounds which already-resolved rounds get a doc, i.e. the backfill
+ * when the feature is first switched on. Each sweep is time-boxed (deadlineMs) so it
+ * cannot hold up the next settlement tick.
  *
  * NOTE: this intentionally overrides the older curation rule that challenge
  * participants are not voted — only for spotlight winners, only on the posts above.
@@ -52,10 +63,26 @@ const ALGORITHM_VERSION = 'arena-spotlight-v1';
 const ALGORITHM = [
 	'1. block = the first Hive block whose timestamp is >= the round\'s window.end (UTC); it must be irreversible.',
 	'2. seed = sha256_hex(block_id + ":" + challenge_id).',
-	'3. finishers = the round\'s finishers (settle standings meeting the finish rule), minus test and Actifit-internal accounts, lowercased, de-duplicated, sorted ascending.',
+	'3. finishers = the round\'s finishers (settle standings meeting the finish rule), minus excluded accounts (see exclusion_rules), lowercased, de-duplicated, sorted ascending; this list is published.',
 	'4. order = finishers sorted by sha256_hex(seed + ":" + username) ascending (username breaks a tie).',
 	'5. winners = the first 3 in order (all of them if 3 or fewer); a winner with no votable post for 48 hours is skipped and the next in order takes the slot.',
 ].join(' ');
+
+const EXCLUSION_RULES = Object.freeze([
+	'Arena test accounts (arena_test_accounts)',
+	'Actifit internal accounts (arena_spotlight_exclude) and the official account',
+	'accounts with an active Actifit ban',
+	'accounts on the Hive phishing blacklist',
+]);
+
+// Hive refuses upvotes in the last 12h before payout; keep an hour of margin.
+const CASHOUT_MARGIN_MS = 13 * HOUR;
+const MAX_VOTE_ATTEMPTS = 3;
+// Vote errors that will never succeed on that post: drop it and pick another.
+const PERMANENT_VOTE_ERROR = /twelve hours|12 hours|last 12|lockout|not allowed|allow_votes|too small|dust|payout window|paid out|cashout|does not exist|unknown key|missing posting authority/i;
+// Live container posts, by permlink prefix (their containers outlive payout; no age check).
+const CONTAINER_PREFIX = Object.freeze({ 'ecency.waves': 'waves-', leothreads: 'leothread-' });
+const SHOUTOUT_MAX = 240;
 
 const DEFAULTS = {
 	winners: 3,
@@ -74,6 +101,10 @@ const DEFAULTS = {
 	leaseMs: 15 * MINUTE,
 	voteClaimRetryMs: 2 * MINUTE,
 	maxPublishAttempts: 24,
+	minVpPct: 70,
+	deadlineMs: 10 * MINUTE,
+	maxCommentPages: 10,
+	settleGiveUpMs: 7 * DAY,
 };
 
 const DEFAULT_TEST_ACCOUNTS = Object.freeze(['vevita', 'mynewtestsample']);
@@ -116,6 +147,7 @@ function optionsFromConfig(config = {}) {
 		officialOnly: config.arena_spotlight_official_only === undefined ? DEFAULTS.officialOnly : isOn(config.arena_spotlight_official_only),
 		lookbackDays: num(config.arena_spotlight_lookback_days, DEFAULTS.lookbackDays),
 		minRcPct: num(config.arena_spotlight_min_rc_pct, DEFAULTS.minRcPct),
+		minVpPct: num(config.arena_spotlight_min_vp_pct, DEFAULTS.minVpPct),
 		exclude: excludedAccounts(config, [config.account, config.arena_official_account]),
 	};
 }
@@ -219,13 +251,19 @@ function hasVoted(content, voter) {
 	return Array.isArray(content && content.active_votes) && content.active_votes.some((v) => v && v.voter === voter);
 }
 
-/** Before payout and not already voted, on the CURRENT chain state. */
+/**
+ * On the CURRENT chain state: accepts votes, pays out more than 13h from now (paid-out
+ * posts carry the 1969 sentinel) and not already voted by `voter`.
+ */
 function votable(content, voter, nowMs) {
 	if (!content || !content.author || !content.permlink) return false;
+	if (content.allow_votes === false) return false;
 	const cashout = chainTime(content.cashout_time);
-	if (!(cashout > nowMs + MINUTE)) return false; // paid out (1969 sentinel) or about to
+	if (!(cashout > nowMs + CASHOUT_MARGIN_MS)) return false;
 	return !hasVoted(content, voter);
 }
+
+const postKey = (p) => p.author + '/' + p.permlink;
 
 function fmtDay(ms) {
 	return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -239,13 +277,20 @@ function roundDates(window) {
 	return fmtDay(s) + '–' + fmtDay(e) + ', ' + new Date(e).getUTCFullYear();
 }
 
-/** The shout-out text (no amounts, no other chains named). */
+/**
+ * The shout-out text (no amounts, no other chains named), at most SHOUTOUT_MAX
+ * characters: the title is shortened to fit. The full block id is in json_metadata and
+ * the API; the text names the block number.
+ */
 function shoutoutText(doc) {
 	const names = (doc.candidates || []).filter((c) => c.status === 'voted').map((c) => '@' + c.username);
-	const title = doc.challenge_title || 'Arena challenge';
-	return '🏆 Arena Spotlight, ' + title + ' round ' + roundDates(doc.window) + ': ' + names.join(', ')
-		+ ', picked at random from everyone who finished (seed ' + doc.block_id + '). '
-		+ 'Join the next round: https://actifit.io/arena #actifit #fitness';
+	const text = (title) => '🏆 Arena Spotlight, ' + (title ? title + ' round ' : 'round ') + roundDates(doc.window) + ': '
+		+ names.join(', ') + ', picked at random from everyone who finished (seed: block ' + doc.block_num + '). '
+		+ 'Join the next round: actifit.io/arena #actifit #fitness';
+	let title = doc.challenge_title || 'Arena challenge';
+	const room = SHOUTOUT_MAX - text('').length - 1; // a title adds itself plus one space
+	if (title.length > room) title = room >= 4 ? title.slice(0, room - 1).trimEnd() + '…' : '';
+	return text(title);
 }
 
 /** Deterministic permlink per (round, target), so a retried publish edits, never duplicates. */
@@ -288,13 +333,36 @@ async function findBlockAtOrAfter(chain, targetMs) {
 	return { block_num: hi, block_id: blockId, block_time: new Date(await ts(hi)).toISOString() };
 }
 
-/** Steps a/b of the vote rule: the post to vote for `user`, or null. */
+/** The user's comments back to `sinceMs` (paged, newest first, bounded). */
+async function commentsSince(chain, user, sinceMs, opts) {
+	const out = [];
+	const seen = new Set();
+	let start = null;
+	for (let page = 0; page < opts.maxCommentPages; page++) {
+		const batch = (await chain.getAccountComments(user, start)) || [];
+		const fresh = batch.filter((c) => c && c.permlink && !seen.has(postKey(c)));
+		if (!fresh.length) break;
+		for (const c of fresh) { seen.add(postKey(c)); out.push(c); }
+		const last = fresh[fresh.length - 1];
+		if (chainTime(last.created) < sinceMs) break;
+		start = { author: last.author, permlink: last.permlink };
+	}
+	return out;
+}
+
+/**
+ * Steps a/b of the vote rule: the post to vote for `user`, or null. `opts.skip` holds
+ * "author/permlink" keys of posts whose vote already failed for good.
+ */
 async function pickPost(chain, user, roundId, opts) {
 	const nowMs = opts.nowMs;
+	const skip = new Set(opts.skip || []);
 	// a. this round's check-in share, newest first
 	let comments = [];
-	try { comments = await chain.getAccountComments(user) || []; } catch (e) { opts.log(`arena spotlight: comments for ${user} failed: ${e && e.message}`); }
-	const shares = comments.filter((c) => isCheckinShare(c, user, roundId, opts.shareContainers))
+	try {
+		comments = await commentsSince(chain, user, Number.isFinite(opts.roundStartMs) ? opts.roundStartMs : nowMs - opts.postMaxAgeMs, opts);
+	} catch (e) { opts.log(`arena spotlight: comments for ${user} failed: ${e && e.message}`); }
+	const shares = comments.filter((c) => isCheckinShare(c, user, roundId, opts.shareContainers) && !skip.has(postKey(c)))
 		.sort((x, y) => chainTime(y.created) - chainTime(x.created));
 	for (const s of shares) {
 		const content = await chain.getContent(s.author, s.permlink);
@@ -306,7 +374,7 @@ async function pickPost(chain, user, roundId, opts) {
 	// b. newest top-level post from the last 7 days, never a share
 	const posts = (await chain.getAccountPosts(user)) || [];
 	const candidates = posts
-		.filter((p) => p && p.author === user && isTopLevel(p) && !isSharePost(p, user)
+		.filter((p) => p && p.author === user && isTopLevel(p) && !isSharePost(p, user) && !skip.has(postKey(p))
 			&& nowMs - chainTime(p.created) < opts.postMaxAgeMs)
 		.sort((x, y) => chainTime(y.created) - chainTime(x.created));
 	for (const p of candidates) {
@@ -326,9 +394,35 @@ function resolvedOpts(opts) {
 	o.log = typeof opts.log === 'function' ? opts.log : () => {};
 	o.sleep = typeof opts.sleep === 'function' ? opts.sleep : (ms) => new Promise((r) => setTimeout(r, ms));
 	o.nowMs = Number.isFinite(opts.now) ? opts.now : (opts.now ? Date.parse(opts.now) : Date.now());
+	// Real elapsed time (leases, the sweep deadline), separate from the logical `now`.
+	o.clock = typeof opts.clock === 'function' ? opts.clock : Date.now;
+	o.deadline = o.clock() + o.deadlineMs;
+	o.timeUp = () => o.clock() >= o.deadline;
 	o.voter = opts.voter || 'actifit';
 	o.exclude = opts.exclude instanceof Set ? opts.exclude : excludedAccounts({}, [o.voter]);
+	o.isBlocked = typeof opts.isBlocked === 'function' ? opts.isBlocked : () => false;
+	o.broadcasts = 0;
 	return o;
+}
+
+/** Waits voteSpacingMs before every broadcast after the first one of this sweep. */
+async function spaceBroadcast(o) {
+	if (o.broadcasts > 0) await o.sleep(o.voteSpacingMs);
+	o.broadcasts++;
+}
+
+/** Finishers minus every exclusion rule (see EXCLUSION_RULES), plus how many were dropped. */
+async function eligibleFinishers(db, ch, resolution, o) {
+	const all = finishersOf(ch, resolution);
+	const banned = new Set((await db.collection('banned_accounts')
+		.find({ ban_status: 'active' }, { projection: { user: 1, _id: 0 } }).toArray())
+		.map((b) => String(b && b.user || '').toLowerCase()));
+	const kept = [];
+	for (const u of all) {
+		if (o.exclude.has(u) || banned.has(u) || await o.isBlocked(u)) continue;
+		kept.push(u);
+	}
+	return { finishers: kept, excluded_count: all.length - kept.length };
 }
 
 /** Creates the round's draw document once (or returns the existing one). */
@@ -336,13 +430,15 @@ async function ensureDraw(db, ch, resolution, o) {
 	const col = db.collection(COLLECTION);
 	const existing = await col.findOne({ challenge_id: ch.id });
 	if (existing) return existing;
+	const { finishers, excluded_count } = await eligibleFinishers(db, ch, resolution, o);
 	const doc = {
 		challenge_id: ch.id,
 		challenge_title: arenaNotify.quotableTitle(ch),
 		window: { start: ch.window.start, end: ch.window.end },
-		state: 'pending_block',
+		state: 'pending_settle',
 		algorithm: ALGORITHM_VERSION,
-		finishers: finishersOf(ch, resolution, o.exclude),
+		finishers,
+		excluded_count,
 		block_num: null, block_id: null, block_time: null, seed: null,
 		order: [], candidates: [],
 		publish: {},
@@ -387,17 +483,34 @@ async function saveCandidates(db, doc, o) {
 	await setFields(db, doc.challenge_id, { candidates: doc.candidates }, o);
 }
 
+/** Drops the candidate's current post for good; they pick another next time. */
+function dropPost(c, reason) {
+	if (c.post) c.bad_posts = [...new Set([...(c.bad_posts || []), postKey(c.post)])];
+	c.status = 'pending';
+	c.last_error = String(reason).slice(0, 200);
+	delete c.post; delete c.vote_claimed_at; c.vote_attempts = 0;
+}
+
+/** Whether the official account has the RC and voting mana for spotlight votes now. */
+async function canVote(o) {
+	const rc = o.chain.getRcPercent ? await o.chain.getRcPercent(o.voter) : 100;
+	if (!(rc >= o.minRcPct)) { o.log(`arena spotlight: ${o.voter} RC ${rc}% below ${o.minRcPct}% - votes deferred`); return false; }
+	const vp = o.chain.getVotingPowerPct ? await o.chain.getVotingPowerPct(o.voter) : 100;
+	if (!(vp >= o.minVpPct)) { o.log(`arena spotlight: ${o.voter} voting power ${vp}% below ${o.minVpPct}% - votes deferred`); return false; }
+	return true;
+}
+
 /** Votes until min(3, finishers) winners are voted or nobody is left. */
 async function advanceVotes(db, doc, o) {
 	const slots = Math.min(o.winners, doc.candidates.length);
 	const voted = () => doc.candidates.filter((c) => c.status === 'voted').length;
-	let rcChecked = false;
-	let broadcasts = 0;
-	let held = 0; // earlier candidates still waiting/voting: they keep their slot
-	const holds = (c) => c.status === 'waiting' || c.status === 'voting';
+	let checked = false;
+	let held = 0; // earlier candidates not yet voted or skipped keep their slot
+	const holds = (c) => c.status !== 'voted' && c.status !== 'skipped';
 	for (const c of doc.candidates) {
 		if (voted() + held >= slots) break;
-		if (c.status === 'voted' || c.status === 'skipped') continue;
+		if (!holds(c)) continue;
+		if (o.timeUp()) return { finished: false };
 
 		// Resume a claimed vote: it either landed (record it) or is re-sent after a grace period.
 		if (c.status === 'voting' && c.post) {
@@ -408,11 +521,14 @@ async function advanceVotes(db, doc, o) {
 				continue;
 			}
 			if (o.nowMs - Date.parse(c.vote_claimed_at) < o.voteClaimRetryMs) { held++; continue; } // may still be in flight
-			if (!votable(content, o.voter, o.nowMs)) { c.status = 'pending'; delete c.post; }
+			if (!votable(content, o.voter, o.nowMs)) dropPost(c, 'post no longer votable');
 		}
 
 		let post = c.status === 'voting' ? c.post : null;
-		if (!post) post = await pickPost(o.chain, c.username, doc.challenge_id, o);
+		if (!post) {
+			post = await pickPost(o.chain, c.username, doc.challenge_id,
+				Object.assign({}, o, { skip: c.bad_posts, roundStartMs: Date.parse(doc.window.start) }));
+		}
 		if (!post) {
 			if (!c.waiting_since) c.waiting_since = new Date(o.nowMs).toISOString();
 			if (o.nowMs - Date.parse(c.waiting_since) >= o.waitMs) {
@@ -426,20 +542,15 @@ async function advanceVotes(db, doc, o) {
 			continue;
 		}
 
-		if (!rcChecked) {
-			rcChecked = true;
-			const rc = o.chain.getRcPercent ? await o.chain.getRcPercent(o.voter) : 100;
-			if (!(rc >= o.minRcPct)) {
-				o.log(`arena spotlight: ${o.voter} RC ${rc}% below ${o.minRcPct}% - votes deferred`);
-				return { deferred: true };
-			}
+		if (!checked) {
+			checked = true;
+			if (!(await canVote(o))) return { finished: false };
 		}
-		if (broadcasts > 0) await o.sleep(o.voteSpacingMs);
+		await spaceBroadcast(o);
 		// Claim before acting: a crash after the broadcast resumes above, never re-picks.
 		c.status = 'voting'; c.post = post; c.vote_claimed_at = new Date(o.nowMs).toISOString();
 		await saveCandidates(db, doc, o);
 		try {
-			broadcasts++;
 			const r = await o.chain.vote({ voter: o.voter, author: post.author, permlink: post.permlink, weight: o.voteWeight });
 			c.status = 'voted'; c.tx_id = (r && (r.id || r.trx_id)) || null; c.voted_at = new Date(o.nowMs).toISOString();
 			o.log(`arena spotlight: voted @${post.author}/${post.permlink} for ${doc.challenge_id}`);
@@ -448,15 +559,18 @@ async function advanceVotes(db, doc, o) {
 			if (/identical|already voted/i.test(msg)) {
 				c.status = 'voted'; c.voted_at = new Date(o.nowMs).toISOString();
 			} else {
-				// Stays 'voting': the next run checks active_votes before trying again.
-				c.last_error = msg.slice(0, 200);
-				o.log(`arena spotlight: vote for @${c.username} on ${doc.challenge_id} failed: ${msg}`);
+				c.vote_attempts = (c.vote_attempts || 0) + 1;
+				o.log(`arena spotlight: vote for @${c.username} on ${doc.challenge_id} failed (${c.vote_attempts}): ${msg}`);
+				// A permanent error, or too many tries: drop this post and pick another next
+				// time. Otherwise it stays 'voting' and the next run checks active_votes first.
+				if (PERMANENT_VOTE_ERROR.test(msg) || c.vote_attempts >= MAX_VOTE_ATTEMPTS) dropPost(c, msg);
+				else c.last_error = msg.slice(0, 200);
 			}
 		}
 		await saveCandidates(db, doc, o);
 		if (holds(c)) held++;
 	}
-	const open = doc.candidates.some((c) => c.status === 'waiting' || c.status === 'voting' || c.status === 'pending');
+	const open = doc.candidates.some(holds);
 	const finished = voted() >= slots || !open;
 	if (finished) {
 		const anyone = voted() > 0;
@@ -464,6 +578,14 @@ async function advanceVotes(db, doc, o) {
 		doc.state = anyone ? 'publishing' : 'done';
 	}
 	return { finished };
+}
+
+/** The live container post of `account`: newest of its last 5 root posts with the right permlink prefix. */
+async function containerPost(o, account) {
+	const recent = (await o.chain.getRecentRootPosts(account, 5)) || [];
+	const prefix = CONTAINER_PREFIX[account];
+	const hit = recent.find((p) => p && p.author === account && p.permlink && (!prefix || p.permlink.startsWith(prefix)));
+	return hit ? { author: hit.author, permlink: hit.permlink } : null;
 }
 
 /** Publishes the wave + the thread once each (deterministic permlinks). */
@@ -477,21 +599,25 @@ async function advancePublish(db, doc, o) {
 	for (const t of targets) {
 		const p = publish[t.key] || {};
 		if (p.status === 'done' || p.status === 'failed') continue;
+		if (o.timeUp()) return;
 		try {
-			const parent = p.parent || await o.chain.getLatestRootPost(t.container);
-			if (!parent || !parent.permlink) throw new Error('no container post for ' + t.container);
+			// The parent is fixed once a broadcast has been attempted (it may have landed);
+			// until then it is picked fresh, so a stale container is never reused.
+			const parent = p.parent || await containerPost(o, t.container);
+			if (!parent) throw new Error('no live container post for ' + t.container);
 			const permlink = publishPermlink(doc.challenge_id, t.key);
 			// Claim (parent + permlink) before broadcasting; a retry re-sends the SAME
 			// permlink under the SAME parent, which edits rather than duplicates.
-			Object.assign(p, { status: 'posting', parent: { author: parent.author, permlink: parent.permlink }, permlink });
+			Object.assign(p, { status: 'posting', parent, author: o.voter, permlink });
 			publish[t.key] = p;
 			await setFields(db, doc.challenge_id, { publish }, o);
+			await spaceBroadcast(o);
 			const r = await o.chain.comment({
 				parent_author: parent.author, parent_permlink: parent.permlink,
 				author: o.voter, permlink, title: '', body,
 				json_metadata: JSON.stringify({
 					app: 'actifit/arena-spotlight', format: 'markdown', tags: ['actifit', 'fitness'],
-					arena_spotlight: { round_id: doc.challenge_id, seed: doc.seed, block_num: doc.block_num },
+					arena_spotlight: { round_id: doc.challenge_id, seed: doc.seed, block_num: doc.block_num, block_id: doc.block_id },
 				}),
 			});
 			Object.assign(p, { status: 'done', tx_id: (r && (r.id || r.trx_id)) || null, at: new Date(o.nowMs).toISOString() });
@@ -515,13 +641,24 @@ async function advancePublish(db, doc, o) {
 async function processRound(db, ch, resolution, o) {
 	let doc = await ensureDraw(db, ch, resolution, o);
 	if (!doc || doc.state === 'done') return 'done';
-	// Lease: one runner per round at a time.
-	const lease = await db.collection(COLLECTION).updateOne(
-		{ challenge_id: ch.id, lease_until: { $lt: o.nowMs } },
-		{ $set: { lease_until: o.nowMs + o.leaseMs } });
+	// Lease: one runner per round at a time. Real clock; only our own lease is released.
+	const col = db.collection(COLLECTION);
+	const leaseUntil = o.clock() + o.leaseMs;
+	const lease = await col.updateOne({ challenge_id: ch.id, lease_until: { $lt: o.clock() } }, { $set: { lease_until: leaseUntil } });
 	if (!lease || lease.modifiedCount === 0) return 'busy';
 	try {
-		doc = await db.collection(COLLECTION).findOne({ challenge_id: ch.id });
+		doc = await col.findOne({ challenge_id: ch.id });
+		if (doc.state === 'pending_settle') {
+			if (!o.requireSettled || resolution.settle_trx) {
+				await setFields(db, ch.id, { state: 'pending_block' }, o);
+				doc.state = 'pending_block';
+			} else if (o.nowMs - Date.parse(doc.created_at) > o.settleGiveUpMs) {
+				await setFields(db, ch.id, { state: 'done', done_reason: 'round never settled on chain' }, o);
+				return 'done';
+			} else {
+				return 'pending_settle';
+			}
+		}
 		if (!doc.seed) {
 			doc = await drawIfReady(db, doc, o);
 			if (!doc) return 'pending_block';
@@ -533,15 +670,17 @@ async function processRound(db, ch, resolution, o) {
 		if (doc.state === 'publishing') await advancePublish(db, doc, o);
 		return doc.state;
 	} finally {
-		await db.collection(COLLECTION).updateOne({ challenge_id: ch.id }, { $set: { lease_until: 0 } });
+		await col.updateOne({ challenge_id: ch.id, lease_until: leaseUntil }, { $set: { lease_until: 0 } });
 	}
 }
 
 /**
- * One spotlight pass: starts a draw for every qualifying round settled within the
- * lookback, and advances every unfinished draw. Never throws per round.
- * @param {object} opts { enabled, chain, voter, voteWeight, exclude, metrics, officialOnly,
- *   lookbackDays, minRcPct, now, log, sleep }
+ * One spotlight pass: creates a doc for every qualifying round resolved within the
+ * lookback (first-enable backfill bound; new rounds get theirs on the first tick after
+ * resolving) and advances every unfinished doc. Never throws per round; stops at the
+ * sweep deadline and resumes next tick.
+ * @param {object} opts { enabled, chain, voter, voteWeight, exclude, isBlocked, metrics,
+ *   officialOnly, lookbackDays, minRcPct, minVpPct, deadlineMs, now, clock, log, sleep }
  */
 async function runSpotlight(db, opts = {}) {
 	if (!isOn(opts.enabled)) return { ok: true, disabled: true };
@@ -549,16 +688,16 @@ async function runSpotlight(db, opts = {}) {
 	const o = resolvedOpts(opts);
 	const since = new Date(o.nowMs - o.lookbackDays * DAY).toISOString();
 	const recent = await db.collection(RESOLUTIONS).find({ at: { $gte: since } }).toArray();
-	const unfinished = await db.collection(COLLECTION).find({ state: { $in: ['pending_block', 'voting', 'publishing'] } }).toArray();
-	const ids = [...new Set([...recent.map((r) => r.challenge_id), ...unfinished.map((d) => d.challenge_id)])];
+	const unfinished = await db.collection(COLLECTION).find({ state: { $in: ['pending_settle', 'pending_block', 'voting', 'publishing'] } }).toArray();
+	const ids = [...new Set([...unfinished.map((d) => d.challenge_id), ...recent.map((r) => r.challenge_id)])];
 	const summary = { ok: true, rounds: 0, states: {} };
 	for (const id of ids) {
+		if (o.timeUp()) { summary.timedOut = true; break; }
 		try {
 			const ch = await db.collection('challenges').findOne({ id });
 			if (!qualifies(ch, o) || !ch.window || !Number.isFinite(Date.parse(ch.window.end))) continue;
 			const res = recent.find((r) => r.challenge_id === id) || await db.collection(RESOLUTIONS).findOne({ challenge_id: id });
 			if (!res) continue;
-			if (o.requireSettled && !res.settle_trx) continue; // settle op not on chain yet
 			const st = await processRound(db, ch, res, o);
 			summary.rounds++;
 			summary.states[st] = (summary.states[st] || 0) + 1;
@@ -580,7 +719,7 @@ function publicView(doc) {
 	if (!doc) return null;
 	const cands = Array.isArray(doc.candidates) ? doc.candidates : [];
 	const pub = doc.publish || {};
-	const link = (k) => (pub[k] && pub[k].status === 'done' ? postUrl({ author: 'actifit', permlink: pub[k].permlink }) : null);
+	const link = (k) => (pub[k] && pub[k].status === 'done' ? postUrl({ author: pub[k].author || 'actifit', permlink: pub[k].permlink }) : null);
 	return {
 		round_id: doc.challenge_id,
 		challenge_id: doc.challenge_id,
@@ -593,6 +732,8 @@ function publicView(doc) {
 		seed: doc.seed,
 		algorithm: { version: ALGORITHM_VERSION, description: ALGORITHM },
 		finishers: Array.isArray(doc.finishers) ? doc.finishers : [],
+		excluded_count: Number.isInteger(doc.excluded_count) ? doc.excluded_count : 0,
+		exclusion_rules: EXCLUSION_RULES,
 		order: Array.isArray(doc.order) ? doc.order : [],
 		winners: cands.filter((c) => c.status === 'voted').map((c) => ({
 			username: c.username,
@@ -636,7 +777,7 @@ async function ensureSpotlightIndexes(db) {
  * Builds the chain adapter over a dhive Client. `key` is a dhive PrivateKey (posting
  * authority of `account`); it is never logged or returned.
  */
-function createHiveAdapter({ client, key, account }) {
+function createHiveAdapter({ client, key, account, votingPowerPct }) {
 	const bridge = (method, params) => client.call('bridge', method, params);
 	return {
 		getDynamicGlobalProperties: () => client.database.getDynamicGlobalProperties(),
@@ -650,11 +791,12 @@ function createHiveAdapter({ client, key, account }) {
 		},
 		getContent: (author, permlink) => client.call('condenser_api', 'get_content', [author, permlink]),
 		getAccountPosts: (user) => bridge('get_account_posts', { sort: 'posts', account: user, limit: 20 }),
-		getAccountComments: (user) => bridge('get_account_posts', { sort: 'comments', account: user, limit: 50 }),
-		getLatestRootPost: async (container) => {
-			const posts = await bridge('get_account_posts', { sort: 'posts', account: container, limit: 1 });
-			return Array.isArray(posts) && posts[0] ? { author: posts[0].author, permlink: posts[0].permlink } : null;
-		},
+		getAccountComments: (user, start) => bridge('get_account_posts', Object.assign(
+			{ sort: 'comments', account: user, limit: 50 },
+			start ? { start_author: start.author, start_permlink: start.permlink } : {})),
+		getRecentRootPosts: (container, limit) => bridge('get_account_posts', { sort: 'posts', account: container, limit: limit || 5 }),
+		// Voting mana %, through the caller's existing manabar logic (utils.getVotingPower).
+		getVotingPowerPct: typeof votingPowerPct === 'function' ? votingPowerPct : undefined,
 		getRcPercent: async (who) => {
 			const r = await client.call('rc_api', 'find_rc_accounts', { accounts: [who] });
 			const a = r && r.rc_accounts && r.rc_accounts[0];
@@ -676,6 +818,7 @@ module.exports = {
 	DEFAULTS,
 	DEFAULT_TEST_ACCOUNTS,
 	DEFAULT_EXCLUDE,
+	EXCLUSION_RULES,
 	testAccounts,
 	excludedAccounts,
 	optionsFromConfig,
@@ -687,6 +830,8 @@ module.exports = {
 	isCheckinShare,
 	shoutoutText,
 	publishPermlink,
+	votable,
+	ensureDraw,
 	findBlockAtOrAfter,
 	pickPost,
 	runSpotlight,

@@ -1421,10 +1421,13 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 				try {
 					const dhive = require('@hiveio/dhive');
 					const spotNodes = [config.active_hive_node, ...(config.alt_hive_nodes || [])].filter(Boolean);
+					const spotClient = new dhive.Client(spotNodes.length ? spotNodes : ['https://api.hive.blog']);
 					arenaSpotlightChain = arenaSpotlight.createHiveAdapter({
-						client: new dhive.Client(spotNodes.length ? spotNodes : ['https://api.hive.blog']),
+						client: spotClient,
 						key: dhive.PrivateKey.fromString(config.posting_key),
 						account: arenaOfficialAccount,
+						// The bot's existing manabar math (utils.getVotingPower); 0 when the read fails.
+						votingPowerPct: async (who) => utils.getVotingPower((await spotClient.database.getAccounts([who]))[0]),
 					});
 					console.log('Arena spotlight enabled (runs after each resolve sweep)');
 				} catch (e) {
@@ -1562,7 +1565,12 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 					try {
 						const spot = await arenaSpotlight.runSpotlight(db, Object.assign(
 							arenaSpotlight.optionsFromConfig(config),
-							{ chain: arenaSpotlightChain, log: (m) => utils.log(m, 'arena') }));
+							{
+								chain: arenaSpotlightChain,
+								// Same blacklist the site and apps use to flag hacked/phishing accounts.
+								isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+								log: (m) => utils.log(m, 'arena'),
+							}));
 						if (spot.rounds) utils.log('arena spotlight: ' + JSON.stringify(spot), 'arena');
 					} catch (e) {
 						utils.log('arena spotlight: sweep failed: ' + (e && e.message), 'arena');

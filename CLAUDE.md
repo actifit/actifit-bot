@@ -79,18 +79,25 @@ After a qualifying round settles (official, public, user rounds with scoring met
 `arena_spotlight_metrics`, default the two routine metrics), the resolve tick draws up
 to 3 of that round's FINISHERS (same rule as the finisher badge: routine score >=
 `scoring.threshold`, otherwise score > 0), minus `arena_test_accounts`,
-`arena_spotlight_exclude` and the official account. Seed = sha256(<id of the first
+`arena_spotlight_exclude`, the official account, active `banned_accounts` and the
+phishing blacklist (frozen into the round's doc, so the published list is reproducible). Seed = sha256(<id of the first
 irreversible block with timestamp >= window.end> + ':' + challenge_id); order =
 finishers sorted by sha256(seed + ':' + username). Never change this algorithm without
 bumping `ALGORITHM_VERSION`: published draws must stay re-verifiable.
 @actifit votes `arena_spotlight_vote_weight` (default 5000 = 50%) on each winner's
 check-in share for that round (a reply under ecency.waves / peak.snaps / leothreads
 with json_metadata app 'actifit' and arena.round_id = challenge id), else their newest
-top-level post < 7 days old (never a reblog/cross-post), still before payout and not
-already voted. No post for 48h = skipped, next finisher in order. Then one Ecency Wave
+top-level post < 7 days old (never a reblog/cross-post); it must allow votes, pay out
+more than 13h from now (Hive's 12h upvote lockout) and not be voted yet. A permanent vote
+error or 3 failures drops that post and the winner picks again. No post for 48h =
+skipped, next finisher in order. Votes wait for RC >= `arena_spotlight_min_rc_pct` and
+voting mana >= `arena_spotlight_min_vp_pct` (default 70). Then one Ecency Wave
 and one InLeo Thread from @actifit. Never mention Steem or amounts in that text.
-One doc per round in `arena_spotlight` (unique challenge_id); every step claims before
-acting and resumes, so restarts never redraw, re-vote or re-post. Public reads:
+The text names the block number (full id in json_metadata/API) and stays <= 240 chars.
+One doc per round in `arena_spotlight` (unique challenge_id), created as soon as the
+resolution exists (`pending_settle`) and advanced once `settle_trx` lands; the lookback
+only bounds first-enable backfill. Every step claims before acting and resumes, so
+restarts never redraw, re-vote or re-post; each sweep is time-boxed (10 min). Public reads:
 `GET /arena/spotlight/latest`, `GET /arena/spotlight/:challengeId`.
 OFF by default: `arena_spotlight_enabled: true` on **api2** (needs `posting_key`,
 `arena_jobs_enabled`) and `pm2 restart app`. This intentionally overrides the old

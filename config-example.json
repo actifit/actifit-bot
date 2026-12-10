@@ -54,6 +54,7 @@
   "arena_spotlight_official_only": true,
   "arena_spotlight_lookback_days": 3,
   "arena_spotlight_min_rc_pct": 10,
+  "arena_spotlight_min_vp_pct": 70,
   "trust_proxy_hops": 2,
   "mongo_uri": "mongodb://localhost:27017",
   "mongo_local": "mongodb://localhost:27017",
