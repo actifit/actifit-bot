@@ -522,7 +522,7 @@ const LOOKUP_FAILED = Object.freeze({ lookupFailed: true });
 function rpcErrorText(e) {
 	const extra = e && (e.jse_info || e.data);
 	let detail = '';
-	try { detail = extra ? JSON.stringify(extra).slice(0, 300) : ''; } catch (_) { /* circular */ }
+	try { detail = extra ? JSON.stringify(extra) : ''; } catch (_) { /* circular */ }
 	return ((e && e.message) || String(e)) + (detail ? ' ' + detail : '');
 }
 const NO_SUCH_ACCOUNT = /account \S+ does not exist/i;
@@ -537,13 +537,15 @@ async function commentsSince(chain, user, sinceMs, opts) {
 	const seen = new Set();
 	let start = null;
 	for (let page = 0; page < opts.maxCommentPages; page++) {
+		// A slow node must not let one round eat every sweep's deadline.
+		if (page > 0 && typeof opts.timeUp === 'function' && opts.timeUp()) return { comments: out, failed: true };
 		let batch;
 		try {
 			batch = (await chain.getAccountComments(user, start)) || [];
 		} catch (e) {
 			const why = rpcErrorText(e);
 			if (NO_SUCH_ACCOUNT.test(why)) return { comments: out, failed: false };
-			opts.log(`arena spotlight: comments for ${user} failed (page ${page + 1}): ${why}`);
+			opts.log(`arena spotlight: comments for ${user} failed (page ${page + 1}): ${why.slice(0, 400)}`);
 			return { comments: out, failed: true };
 		}
 		const fresh = batch.filter((c) => c && c.permlink && !seen.has(postKey(c)));
@@ -827,8 +829,8 @@ async function advanceVotes(db, doc, o) {
 			// round's shout-out forever.
 			if (!c.lookup_failed_since) c.lookup_failed_since = new Date(o.nowMs).toISOString();
 			if (o.nowMs - Date.parse(c.lookup_failed_since) >= o.lookupGiveUpMs) {
-				c.status = 'skipped'; c.reason = 'comment history unreadable for 7 days';
-				o.log(`arena spotlight: ${doc.challenge_id} skips @${c.username} (comments unreadable for 7 days)`);
+				c.status = 'skipped'; c.reason = 'comment history unreadable';
+				o.log(`arena spotlight: ${doc.challenge_id} skips @${c.username} (comment history unreadable)`);
 			} else {
 				c.status = 'waiting';
 			}
@@ -836,7 +838,7 @@ async function advanceVotes(db, doc, o) {
 			if (holds(c)) held++;
 			continue;
 		}
-		if (c.lookup_failed_since) delete c.lookup_failed_since;
+		if (c.lookup_failed_since) { delete c.lookup_failed_since; await saveCandidates(db, doc, o); } // before any early return
 		if (!post) {
 			if (!c.waiting_since) c.waiting_since = new Date(o.nowMs).toISOString();
 			if (o.nowMs - Date.parse(c.waiting_since) >= o.waitMs) {

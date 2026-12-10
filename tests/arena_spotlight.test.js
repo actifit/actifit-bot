@@ -453,7 +453,7 @@ describe('runSpotlight', () => {
 		await run(db, chain, { now: NOW + 7 * DAY });
 		const c = doc(db, ch.id).candidates[0];
 		expect(c.status).toBe('skipped');
-		expect(c.reason).toBe('comment history unreadable for 7 days');
+		expect(c.reason).toBe('comment history unreadable');
 	});
 
 	test('a successful read clears the unreadable timer', async () => {
@@ -501,6 +501,41 @@ describe('runSpotlight', () => {
 		await sp.pickPost(chain, 'alice', routineChallenge().id, { ...base, maxCommentPages: 3 });
 		expect(n).toBe(3);
 		expect(logs.join('\n')).toContain('3-page cap');
+	});
+
+	test('the missing-account check reads the full error, not a truncated one', async () => {
+		const chain = fakeChain();
+		chain.getAccountComments = async () => {
+			const e = new Error(' category=hivemind');
+			e.jse_info = { stack: [{ format: 'x'.repeat(600) }], extension: { assertion_expression: 'Account ghost does not exist' } };
+			throw e;
+		};
+		const r = await sp.pickPost(chain, 'ghost', routineChallenge().id, { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: 0 });
+		expect(r).toBe(null);
+	});
+
+	test('the sweep deadline stops paging (a partial read, not "no reply")', async () => {
+		const chain = fakeChain();
+		let n = 0;
+		chain.getAccountComments = async () => [post('alice', 'c' + (n++), { created: hiveTs(NOW - HOUR), parent_author: 'someone' })];
+		const r = await sp.pickPost(chain, 'alice', routineChallenge().id, { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: 0, timeUp: () => n >= 2 });
+		expect(n).toBe(2);
+		expect(r).toBe(sp.LOOKUP_FAILED);
+	});
+
+	test('a successful read that cannot vote yet (low mana) still clears the unreadable timer', async () => {
+		const p = post('alice', 'ok');
+		const chain = fakeChain({ posts: { alice: [p] } });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		const ok = chain.getAccountComments;
+		chain.getAccountComments = async () => { throw new Error('hivemind down'); };
+		await run(db, chain);
+		expect(doc(db, ch.id).candidates[0].lookup_failed_since).toBeDefined();
+		chain.getAccountComments = ok;
+		chain.getVotingPowerPct = async () => 10; // below minVpPct: advanceVotes returns before voting
+		await run(db, chain, { now: NOW + HOUR });
+		expect(doc(db, ch.id).candidates[0].lookup_failed_since).toBeUndefined();
+		expect(chain.vote).not.toHaveBeenCalled();
 	});
 
 	test('pickPost returns LOOKUP_FAILED (not null) when comments cannot be read', async () => {
