@@ -83,30 +83,38 @@ so a restart never repeats one.
 
 ### Arena Spotlight (`arena_spotlight.js`)
 
-After a qualifying round settles (official, public, user rounds with scoring metric in
-`arena_spotlight_metrics`, default the two routine metrics), the resolve tick draws up
-to 3 of that round's FINISHERS (same rule as the finisher badge: routine score >=
-`scoring.threshold`, otherwise score > 0), minus `arena_test_accounts`,
-`arena_spotlight_exclude`, the official account, active `banned_accounts` and the
-phishing blacklist (frozen into the round's doc, so the published list is reproducible). Seed = sha256(<id of the first
-irreversible block with timestamp >= window.end> + ':' + challenge_id); order =
-finishers sorted by sha256(seed + ':' + username). Never change this algorithm without
-bumping `ALGORITHM_VERSION`: published draws must stay re-verifiable.
-@actifit votes `arena_spotlight_vote_weight` (default 5000 = 50%) on each winner's
-check-in share for that round (a reply under ecency.waves / peak.snaps / leothreads
-with json_metadata app 'actifit' and arena.round_id = challenge id), else their newest
-top-level post < 7 days old (never a reblog/cross-post); it must allow votes, pay out
-more than 13h from now (Hive's 12h upvote lockout) and not be voted yet. A permanent vote
-error or 3 failures drops that post and the winner picks again. No post for 48h =
-skipped, next finisher in order. Votes wait for RC >= `arena_spotlight_min_rc_pct` and
-voting mana >= `arena_spotlight_min_vp_pct` (default 70). Then one Ecency Wave
-and one InLeo Thread from @actifit. Never mention Steem or amounts in that text.
-The text names the block number (full id in json_metadata/API) and stays <= 240 chars.
+After a qualifying round settles — every OFFICIAL, public, individual round of any metric
+except daily ones (recurrence 'Daily' or a window <= 1 day; `arena_spotlight_metrics` can
+restrict metrics; community/user rounds stay out via `arena_spotlight_official_only`) —
+the resolve tick draws W = min(`arena_spotlight_max_winners` (10), max(1,
+ceil(finishers * `arena_spotlight_winners_per_5` (2) / 5))) of that round's FINISHERS
+(same rule as the finisher badge: routine score >= `scoring.threshold`, otherwise
+score > 0), minus `arena_test_accounts`, `arena_spotlight_exclude`, the official
+account, active `banned_accounts` and the phishing blacklist (frozen into the round's
+doc, so the published list is reproducible). Seed = sha256(<id of the first irreversible
+block with timestamp >= window.end> + ':' + challenge_id); order = finishers sorted by
+sha256(seed + ':' + username). W is stored per draw (`winner_rule`). Never change the
+algorithm without bumping `ALGORITHM_VERSION` (now v2; v1 draws keep their fixed 3).
+@actifit votes `arena_spotlight_vote_weight` (default 3000 = 30%) ONLY on a short thread
+reply made from the Actifit app/site: a reply directly under an ecency.waves /
+peak.snaps / leothreads container with json_metadata.app 'actifit' or 'actifit/*'. Never a
+top-level post. Newest reply tagged arena.round_id = this round first, else the newest
+such reply since the round started (and < 7 days old). It must pass `qualityCheck`
+(after stripping links, mentions, hashtags, emoji, "Day n/total", "join me" and the round
+title: >= 30 letters, >= 5 real words, no keyboard mash / repeated word / long letter
+runs / vowel-less text / greeting only; thresholds in `arena_spotlight_quality`), allow
+votes, pay out more than 13h from now (Hive's 12h upvote lockout) and not be voted yet. A
+permanent vote error or 3 failures drops that reply and the winner picks again. Nothing
+for 48h = skipped, next finisher in order. Votes wait for RC >= `arena_spotlight_min_rc_pct`
+and voting mana >= `arena_spotlight_min_vp_pct` (default 70). Then one Ecency Wave and one
+InLeo Thread from @actifit. Never mention Steem or amounts in that text. The text names
+the block number (full id in json_metadata/API), lists as many @names as fit and then
+"+N more", and stays <= 240 chars.
 One doc per round in `arena_spotlight` (unique challenge_id), created as soon as the
 resolution exists (`pending_settle`) and advanced once `settle_trx` lands; the lookback
 only bounds first-enable backfill. Every step claims before acting and resumes, so
 restarts never redraw, re-vote or re-post; each sweep is time-boxed (10 min). Public reads:
-`GET /arena/spotlight/latest`, `GET /arena/spotlight/:challengeId`.
+`GET /arena/spotlight/latest`, `GET /arena/spotlight/:challengeId` (include `winner_rule`).
 OFF by default: `arena_spotlight_enabled: true` on **api2** (needs `posting_key`,
 `arena_jobs_enabled`) and `pm2 restart app`. This intentionally overrides the old
 "curation never votes challenge participants" rule, for spotlight winners only.

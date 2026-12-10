@@ -18,6 +18,7 @@ const NOW = END_MS + 2 * HOUR;
 const BLOCK_ID = '06a4c1f0aabbccddeeff00112233445566778899';
 const FUTURE = '2026-12-13T00:00:00';
 
+const GOOD = 'Planks felt much easier today, my core is finally getting stronger after two weeks!';
 const hiveTs = (ms) => new Date(ms).toISOString().slice(0, 19); // chain format, no Z
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
@@ -38,7 +39,8 @@ function resolution(id, standings, over = {}) {
 const row = (entity, score) => ({ entity, rank: 1, score_verified: score });
 
 /**
- * Fake chain: blocks every 3s from block 1000 at T0; posts per user; records votes and comments.
+ * Fake chain: blocks every 3s from block 1000 at T0; comment history per user (`posts` and
+ * `shares` are both served as the user's comments); records votes and comments.
  */
 function fakeChain(opts = {}) {
 	const T0 = END_MS - 3000 * 500 + 1000; // block 1500 is the first >= END
@@ -60,8 +62,7 @@ function fakeChain(opts = {}) {
 		getBlockTimestamp: async (n) => hiveTs(T0 + (n - 1000) * 3000),
 		getBlockId: async (n) => (n === 1500 ? BLOCK_ID : 'id' + n),
 		getContent: async (a, p) => content.get(a + '/' + p) || null,
-		getAccountPosts: async (u) => posts[u] || [],
-		getAccountComments: async (u, start) => (start ? [] : shares[u] || []),
+		getAccountComments: async (u, start) => (start ? [] : [...(posts[u] || []), ...(shares[u] || [])]),
 		getRecentRootPosts: async (acct) => [
 			{ author: acct, permlink: 'something-else' },
 			{ author: acct, permlink: (acct === 'leothreads' ? 'leothread-' : 'waves-') + '2026-12-07' },
@@ -79,17 +80,18 @@ function fakeChain(opts = {}) {
 	return chain;
 }
 
+/** An Actifit thread reply (the only thing the spotlight votes), not tied to a round. */
 function post(author, permlink, over = {}) {
 	return {
-		author, permlink, parent_author: '', depth: 0, created: hiveTs(NOW - DAY),
-		cashout_time: FUTURE, active_votes: [], json_metadata: '{"app":"actifit/0.17.1","tags":["actifit"]}', ...over,
+		author, permlink, parent_author: 'ecency.waves', parent_permlink: 'waves-container', depth: 1, created: hiveTs(NOW - DAY),
+		cashout_time: FUTURE, active_votes: [], body: GOOD, json_metadata: '{"app":"actifit/0.17.1","tags":["actifit"]}', ...over,
 	};
 }
 
 function checkinShare(author, permlink, roundId, over = {}) {
 	return {
 		author, permlink, parent_author: 'ecency.waves', parent_permlink: 'waves-container', depth: 1,
-		created: hiveTs(NOW - HOUR), cashout_time: FUTURE, active_votes: [],
+		created: hiveTs(NOW - HOUR), cashout_time: FUTURE, active_votes: [], body: GOOD,
 		json_metadata: JSON.stringify({ app: 'actifit/1.0', arena: { challenge_id: roundId, round_id: roundId, day: '2026-12-06' } }),
 		...over,
 	};
@@ -132,11 +134,17 @@ describe('finishers', () => {
 		expect(sp.testAccounts({})).toEqual(['vevita', 'mynewtestsample']);
 	});
 
-	test('qualifies: routine metrics, official, public, user rounds only by default', () => {
+	test('qualifies: official public user rounds of any metric, never daily ones', () => {
 		expect(sp.qualifies(routineChallenge())).toBe(true);
 		expect(sp.qualifies(routineChallenge({ scoring: { metric: 'routine_completion', threshold: 3 } }))).toBe(true);
-		expect(sp.qualifies(routineChallenge({ scoring: { metric: 'steps' } }))).toBe(false);
-		expect(sp.qualifies(routineChallenge({ scoring: { metric: 'steps' } }), { metrics: ['steps'] })).toBe(true);
+		// non-routine official round
+		expect(sp.qualifies(routineChallenge({ id: 'def_weekly_steps@x', scoring: { metric: 'steps' }, recurrence: 'Weekly' }))).toBe(true);
+		// daily rounds: by recurrence, or by a window of a day or less
+		expect(sp.qualifies(routineChallenge({ id: 'def_daily_focus@x', scoring: { metric: 'goal_hit' }, recurrence: 'Daily' }))).toBe(false);
+		expect(sp.qualifies(routineChallenge({ window: { start: '2026-12-06T00:00:00.000Z', end: END } }))).toBe(false);
+		// a config override still restricts metrics
+		expect(sp.qualifies(routineChallenge({ scoring: { metric: 'steps' } }), { metrics: ['routine_sessions'] })).toBe(false);
+		expect(sp.optionsFromConfig({}).metrics).toBeNull();
 		expect(sp.qualifies(routineChallenge({ origin_tier: 'friendly' }))).toBe(false);
 		expect(sp.qualifies(routineChallenge({ origin_tier: 'friendly' }), { officialOnly: false })).toBe(true);
 		expect(sp.qualifies(routineChallenge({ visibility: 'private' }))).toBe(false);
@@ -195,16 +203,19 @@ describe('runSpotlight', () => {
 		expect(sp.optionsFromConfig({}).enabled).toBe(false);
 	});
 
-	test('votes 3 winners in seeded order at 50%, then publishes wave + thread once', async () => {
+	test('votes ceil(5*2/5)=2 winners in seeded order at 30%, then publishes wave + thread once', async () => {
 		const users = ['alice', 'bob', 'carol', 'dave', 'erin'];
 		const chain = fakeChain({ posts: postsFor(users) });
 		const { db, ch } = setup({ standings: fiveFinishers, chain });
 		await run(db, chain);
 		const d = doc(db, ch.id);
 		expect(d.seed).toBe(sp.seedFor(BLOCK_ID, ch.id));
-		const expected = sp.drawOrder(d.seed, users).slice(0, 3).map((o) => o.username);
+		const expected = sp.drawOrder(d.seed, users).slice(0, 2).map((o) => o.username);
 		expect(chain.votes.map((v) => v.author)).toEqual(expected);
-		expect(chain.votes.every((v) => v.weight === 5000 && v.voter === 'actifit')).toBe(true);
+		expect(chain.votes.every((v) => v.weight === 3000 && v.voter === 'actifit')).toBe(true);
+		expect(sp.optionsFromConfig({}).voteWeight).toBe(3000);
+		expect(d.winner_rule).toEqual({ winners_per_5: 2, max_winners: 10, min_winners: 1, winners: 2 });
+		expect(d.algorithm).toBe('arena-spotlight-v2');
 		expect(d.state).toBe('done');
 		expect(chain.comments.map((c) => c.parent_author)).toEqual(['ecency.waves', 'leothreads']);
 		const body = chain.comments[0].body;
@@ -218,7 +229,7 @@ describe('runSpotlight', () => {
 
 		// second run: no redraw, no second vote, no second post
 		await run(db, chain, { now: NOW + HOUR });
-		expect(chain.vote).toHaveBeenCalledTimes(3);
+		expect(chain.vote).toHaveBeenCalledTimes(2);
 		expect(chain.comment).toHaveBeenCalledTimes(2);
 		expect(doc(db, ch.id).seed).toBe(d.seed);
 	});
@@ -239,16 +250,37 @@ describe('runSpotlight', () => {
 		expect(short).toContain('Hold Strong round');
 	});
 
-	test('3 or fewer finishers: all win', async () => {
-		const chain = fakeChain({ posts: postsFor(['alice', 'bob']) });
-		const { db, ch } = setup({ standings: [row('alice', 4), row('bob', 9), row('vevita', 9)], chain });
-		await run(db, chain);
-		expect(chain.votes.map((v) => v.author).sort()).toEqual(['alice', 'bob']);
-		expect(doc(db, ch.id).state).toBe('done');
+	test('winner count: ceil(finishers * 2 / 5), at least 1, at most 10', () => {
+		const table = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => sp.winnersFor(n));
+		expect(table).toEqual([1, 1, 2, 2, 2, 3, 3, 4, 4, 4, 5, 5]);
+		expect(sp.winnersFor(0)).toBe(0);
+		expect(sp.winnersFor(25)).toBe(10);
+		expect(sp.winnersFor(100)).toBe(10);
+		expect(sp.winnersFor(10, 3, 4)).toBe(4);
+		const o = sp.optionsFromConfig({ arena_spotlight_winners_per_5: 3, arena_spotlight_max_winners: '6' });
+		expect([o.winnersPer5, o.maxWinners]).toEqual([3, 6]);
 	});
 
-	test('waits up to 48h for a post, then moves to the next finisher', async () => {
-		const users = ['alice', 'bob', 'carol', 'dave'];
+	test('shoutout lists as many names as fit, then "+N more", within 240 characters', () => {
+		const names = Array.from({ length: 10 }, (_, i) => 'abcdefghijklmn' + String(i).padStart(2, '0'));
+		const d = {
+			challenge_title: 'Weekly Step League',
+			window: { start: '2026-11-30T00:00:00.000Z', end: END }, block_num: 123456789,
+			candidates: names.map((username) => ({ username, status: 'voted' })),
+		};
+		const t = sp.shoutoutText(d);
+		expect(t.length).toBeLessThanOrEqual(240);
+		const m = t.match(/\+(\d+) more/);
+		expect(m).not.toBeNull();
+		const listed = (t.match(/@abcdefghijklmn\d\d/g) || []).length;
+		expect(listed + Number(m[1])).toBe(10);
+		expect(listed).toBeGreaterThan(0);
+		expect(t).toContain('Weekly Step League round');
+		expect(sp.shoutoutText({ ...d, candidates: d.candidates.slice(0, 2) })).not.toMatch(/more/);
+	});
+
+	test('waits up to 48h for a reply, then moves to the next finisher', async () => {
+		const users = ['alice', 'bob', 'carol', 'dave', 'erin', 'fred']; // 6 finishers -> 3 winners
 		const seed = sp.seedFor(BLOCK_ID, routineChallenge().id);
 		const order = sp.drawOrder(seed, users).map((o) => o.username);
 		const postless = order[0];
@@ -280,45 +312,87 @@ describe('runSpotlight', () => {
 		expect(doc(db, ch.id).candidates[0].status).toBe('waiting');
 		const p = post('alice', 'late', { created: hiveTs(NOW + 10 * HOUR) });
 		chain.content.set('alice/late', p);
-		chain.getAccountPosts = async () => [p];
+		chain.getAccountComments = async (u, start) => (start ? [] : [p]);
 		await run(db, chain, { now: NOW + 12 * HOUR });
-		expect(chain.votes).toEqual([{ voter: 'actifit', author: 'alice', permlink: 'late', weight: 5000 }]);
+		expect(chain.votes).toEqual([{ voter: 'actifit', author: 'alice', permlink: 'late', weight: 3000 }]);
 	});
 
-	test('vote selection: round check-in share first, wrong round ignored, then top-level post', async () => {
+	test('vote selection: round reply preferred over a newer generic Actifit reply; wrong round falls back to generic', async () => {
 		const id = routineChallenge().id;
 		const chain = fakeChain({
-			posts: { alice: [post('alice', 'report')], bob: [post('bob', 'report-b')] },
+			posts: { alice: [post('alice', 'generic-newest', { created: hiveTs(NOW - 10 * 60 * 1000) })], bob: [post('bob', 'generic-b', { created: hiveTs(NOW - 2 * DAY) })] },
 			shares: {
 				alice: [checkinShare('alice', 'share-old', id, { created: hiveTs(NOW - 5 * HOUR) }), checkinShare('alice', 'share-new', id)],
-				bob: [checkinShare('bob', 'share-other-round', 'def_hold_strong@2026-11-09')],
+				bob: [checkinShare('bob', 'share-other-round', 'def_weekly_steps@2026-11-30', { created: hiveTs(NOW - 3 * DAY) })],
 			},
 		});
-		const { db } = setup({ standings: [row('alice', 5), row('bob', 5)], chain });
+		const pickFor = (u) => sp.pickPost(chain, u, id, { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: Date.parse(routineChallenge().window.start) });
+		expect(await pickFor('alice')).toEqual({ author: 'alice', permlink: 'share-new', kind: 'round_reply' });
+		// another round's reply is not preferred; it only counts as a generic Actifit reply (newest wins)
+		expect(await pickFor('bob')).toEqual({ author: 'bob', permlink: 'generic-b', kind: 'actifit_reply' });
+	});
+
+	test('a non-routine official round (steps) gets a spotlight too', async () => {
+		const ch = routineChallenge({ id: 'def_weekly_steps@2026-11-30', title: 'Weekly Step League', recurrence: 'Weekly', scoring: { metric: 'steps' }, window: { start: '2026-11-30T00:00:00.000Z', end: END } });
+		const chain = fakeChain({ posts: { alice: [post('alice', 'p')] } });
+		const { db } = setup({ standings: [row('alice', 12000), row('bob', 0)], chain, ch });
 		await run(db, chain);
-		const by = Object.fromEntries(chain.votes.map((v) => [v.author, v.permlink]));
-		expect(by).toEqual({ alice: 'share-new', bob: 'report-b' });
+		expect(chain.votes.map((v) => v.author)).toEqual(['alice']);
+		expect(doc(db, ch.id).finishers).toEqual(['alice']);
 	});
 
-	test('a check-in share needs actifit app metadata and an allowed container', () => {
-		const id = 'r1';
-		const ok = checkinShare('a', 'x', id);
-		expect(sp.isCheckinShare(ok, 'a', id, sp.DEFAULTS.shareContainers)).toBe(true);
-		expect(sp.isCheckinShare({ ...ok, json_metadata: JSON.stringify({ app: 'ecency/3', arena: { round_id: id } }) }, 'a', id, sp.DEFAULTS.shareContainers)).toBe(false);
-		expect(sp.isCheckinShare({ ...ok, parent_author: 'someone' }, 'a', id, sp.DEFAULTS.shareContainers)).toBe(false);
-		expect(sp.isCheckinShare({ ...ok, json_metadata: { app: 'actifit', arena: { round_id: id } } }, 'a', id, sp.DEFAULTS.shareContainers)).toBe(true);
+	test('only Actifit-app replies directly under a thread container count', () => {
+		const C = sp.DEFAULTS.shareContainers;
+		const ok = checkinShare('a', 'x', 'r1');
+		expect(sp.isActifitThreadReply(ok, 'a', C)).toBe(true);
+		expect(sp.isRoundReply(ok, 'r1')).toBe(true);
+		expect(sp.isActifitThreadReply({ ...ok, json_metadata: JSON.stringify({ app: 'ecency/3', arena: { round_id: 'r1' } }) }, 'a', C)).toBe(false);
+		expect(sp.isActifitThreadReply({ ...ok, json_metadata: '{"app":"actifitx/1"}' }, 'a', C)).toBe(false);
+		expect(sp.isActifitThreadReply({ ...ok, parent_author: 'someone' }, 'a', C)).toBe(false);
+		expect(sp.isActifitThreadReply({ ...ok, parent_author: '' }, 'a', C)).toBe(false); // top-level
+		expect(sp.isActifitThreadReply({ ...ok, parent_author: 'peak.snaps', json_metadata: { app: 'actifit' } }, 'a', C)).toBe(true);
 	});
 
-	test('share posts (reblogs, cross-posts) are never chosen; voted or paid-out posts are skipped', async () => {
+	test('quality filter: gibberish, greetings and prefill-only replies are rejected; a real sentence passes', () => {
+		const q = (t) => sp.qualityCheck(t, sp.DEFAULTS.quality, ['Hold Strong']).ok;
+		expect(q(GOOD)).toBe(true);
+		expect(q('Day 3/14 of Hold Strong ✅ Join me: https://actifit.io/arena #actifit #fitness @actifit')).toBe(false);
+		expect(q('hi')).toBe(false);
+		expect(q('hello hello gm test hi hey hello gm test hi')).toBe(false);
+		expect(q('asdf qwer zxcv asdfgh jkl qwerty uiop hjkl fghj')).toBe(false);
+		expect(q('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')).toBe(false);
+		expect(q('great great great great great great great great')).toBe(false);
+		expect(q('xkcd bcdf ghjkl mnpq rstvw xzbc dfgh brrr')).toBe(false);
+		expect(q('🔥🔥🔥💪💪💪 #actifit #fitness #hive @friend https://example.com/x')).toBe(false);
+		expect(q('Day 5/14 done! Hold Strong is tough but the side planks are getting easier every single day.')).toBe(true);
+		// thresholds come from config
+		const strict = sp.optionsFromConfig({ arena_spotlight_quality: { min_words: 40 } }).quality;
+		expect(strict.minWords).toBe(40);
+		expect(sp.qualityCheck(GOOD, strict).ok).toBe(false);
+	});
+
+	test('a low-quality round reply is passed over for a good generic one', async () => {
+		const id = routineChallenge().id;
+		const chain = fakeChain({
+			posts: { alice: [post('alice', 'good-generic', { created: hiveTs(NOW - 2 * DAY) })] },
+			shares: { alice: [checkinShare('alice', 'round-mash', id, { body: 'asdf qwer zxcv asdfgh jkl qwerty' })] },
+		});
+		const { db } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain);
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['good-generic']);
+	});
+
+	test('top-level posts and non-Actifit replies are never voted; voted, paid-out and old replies are skipped', async () => {
 		const chain = fakeChain({
 			posts: {
 				alice: [
-					post('bob', 'reblogged', { reblogged_by: ['alice'] }),
-					post('alice', 'xpost', { json_metadata: JSON.stringify({ tags: ['cross-post'], original_author: 'zed' }) }),
+					post('alice', 'top-level', { parent_author: '', depth: 0 }),
+					post('alice', 'ecency-wave', { json_metadata: '{"app":"ecency/3.2"}' }),
+					post('alice', 'reply-to-friend', { parent_author: 'friend' }),
+					post('bob', 'not-hers'),
 					post('alice', 'already', { active_votes: [{ voter: 'actifit' }] }),
 					post('alice', 'paid', { cashout_time: '1969-12-31T23:59:59' }),
 					post('alice', 'old', { created: hiveTs(NOW - 8 * DAY) }),
-					post('alice', 'reply', { parent_author: 'x', depth: 1 }),
 					post('alice', 'good', { created: hiveTs(NOW - 3 * DAY) }),
 				],
 			},
@@ -326,7 +400,14 @@ describe('runSpotlight', () => {
 		const { db } = setup({ standings: [row('alice', 5)], chain });
 		await run(db, chain);
 		expect(chain.votes.map((v) => v.permlink)).toEqual(['good']);
-		expect(sp.isSharePost(post('alice', 'a', { json_metadata: '{"arena":{"round_id":"r"}}' }), 'alice')).toBe(true);
+	});
+
+	test('a reply made before the round started is not used', async () => {
+		const ch = routineChallenge({ window: { start: '2026-12-03T00:00:00.000Z', end: END } });
+		const chain = fakeChain({ posts: { alice: [post('alice', 'before-round', { created: hiveTs(Date.parse('2026-12-02T12:00:00Z')) })] } });
+		const { db } = setup({ standings: [row('alice', 5)], chain, ch });
+		await run(db, chain);
+		expect(chain.vote).not.toHaveBeenCalled();
 	});
 
 	test('resume: a claimed vote that landed is recorded, not re-sent', async () => {
@@ -524,8 +605,9 @@ describe('runSpotlight', () => {
 	});
 
 	test('the sweep stops at its deadline and resumes next tick', async () => {
-		const chain = fakeChain({ posts: postsFor(['alice', 'bob', 'carol']) });
-		const { db, ch } = setup({ standings: ['alice', 'bob', 'carol'].map((u) => row(u, 5)), chain });
+		const six = ['alice', 'bob', 'carol', 'dave', 'erin', 'fred']; // 3 winners
+		const chain = fakeChain({ posts: postsFor(six) });
+		const { db, ch } = setup({ standings: six.map((u) => row(u, 5)), chain });
 		let t = Date.now();
 		const clock = () => t;
 		chain.vote.mockImplementation(async (v) => {
@@ -582,10 +664,13 @@ describe('runSpotlight', () => {
 		expect(chain.votes.map((v) => v.permlink)).toEqual(['deep-share']);
 	});
 
-	test('rounds that do not qualify, or settled long ago, are ignored', async () => {
+	test('community, daily and long-settled rounds are ignored', async () => {
 		const chain = fakeChain({ posts: { alice: [post('alice', 'p')] } });
-		const steps = setup({ standings: [row('alice', 5)], chain, ch: routineChallenge({ scoring: { metric: 'steps' } }) });
-		await run(steps.db, chain);
+		const community = setup({ standings: [row('alice', 5)], chain, ch: routineChallenge({ origin_tier: 'community', scoring: { metric: 'steps' } }) });
+		await run(community.db, chain);
+		const daily = setup({ standings: [row('alice', 5)], chain, ch: routineChallenge({ id: 'def_daily_focus@2026-12-06', recurrence: 'Daily', scoring: { metric: 'goal_hit' }, window: { start: '2026-12-06T00:00:00.000Z', end: END } }) });
+		await run(daily.db, chain);
+		expect(daily.db.collection('arena_spotlight').__data()).toEqual([]);
 		const old = setup({ standings: [row('alice', 5)], chain, res: resolution(routineChallenge().id, [row('alice', 5)], { at: new Date(NOW - 10 * DAY).toISOString() }) });
 		await run(old.db, chain);
 		expect(chain.vote).not.toHaveBeenCalled();
@@ -604,14 +689,15 @@ describe('API', () => {
 		const r = await request(app).get('/arena/spotlight/latest');
 		expect(r.status).toBe(200);
 		expect(Object.keys(r.body).sort()).toEqual(['algorithm', 'block_id', 'block_num', 'block_time', 'challenge_id', 'challenge_title',
-			'created_at', 'excluded_count', 'exclusion_rules', 'finishers', 'order', 'round_id', 'seed', 'shoutouts', 'skipped', 'state', 'window', 'winners'].sort());
+			'created_at', 'winner_rule', 'excluded_count', 'exclusion_rules', 'finishers', 'order', 'round_id', 'seed', 'shoutouts', 'skipped', 'state', 'window', 'winners'].sort());
 		expect(r.body.exclusion_rules.length).toBeGreaterThan(0);
 		expect(r.body.round_id).toBe(ch.id);
 		expect(r.body.block_num).toBe(1500);
 		expect(r.body.block_id).toBe(BLOCK_ID);
-		expect(r.body.algorithm.version).toBe('arena-spotlight-v1');
+		expect(r.body.algorithm.version).toBe('arena-spotlight-v2');
+		expect(r.body.winner_rule).toEqual({ winners_per_5: 2, max_winners: 10, min_winners: 1, winners: 2 });
 		expect(r.body.algorithm.description).toMatch(/sha256/);
-		expect(r.body.winners).toHaveLength(3);
+		expect(r.body.winners).toHaveLength(2);
 		expect(Object.keys(r.body.winners[0]).sort()).toEqual(['post', 'tx_id', 'username', 'voted_at']);
 		expect(r.body.winners[0].post.url).toMatch(/^https:\/\/actifit\.io\/@/);
 		expect(r.body.shoutouts.waves).toMatch(/^https:\/\/actifit\.io\/@actifit\/arena-spotlight-/);
