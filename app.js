@@ -24,6 +24,7 @@ var arenaPools = require('./arena_pools');
 var arenaTier = require('./arena_tier');
 var arenaJobs = require('./arena_jobs');
 var arenaRoutes = require('./arena_routes');
+var arenaSpotlight = require('./arena_spotlight');
 var signupWithKeys = require('./signup_with_keys');
 var featured = require('./featured');
 const phishingAccounts = require('./phishing_accounts');
@@ -260,6 +261,8 @@ client.connect()
 	      .catch(() => { /* never rejects; see afit_balance.ensureLedgerIndexes */ });
 	    arenaJobs.ensureArenaJobIndexes(db); // {author,date} on verified_posts (aggregation hot path)
 	    featured.ensureFeaturedIndexes(db); // Actifitter of the Month (Trello #110)
+	    // Arena Spotlight: unique per round. Not awaited, so .catch() is load-bearing.
+	    arenaSpotlight.ensureSpotlightIndexes(db).catch((e) => { try { utils.log('ensureSpotlightIndexes failed: ' + (e && e.message), 'arena'); } catch (_) { /* logging must not throw */ } });
 	    threespeakUpload.ensureUploadIndexes(db); // 3Speak upload tokens per user
 	  } catch (e) {
 	    utils.log(e, 'api');
@@ -1408,6 +1411,27 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 		} else {
 			utils.log('arena resolve: no posting_key — settle/recurrence broadcasts disabled', 'arena');
 		}
+		// Arena Spotlight chain adapter (votes + Wave/Thread from the official account,
+		// POSTING authority only). Built only when arena_spotlight_enabled is on.
+		let arenaSpotlightChain = null;
+		if (config.arena_spotlight_enabled === true || config.arena_spotlight_enabled === 'true') {
+			if (!config.posting_key) {
+				utils.log('arena spotlight: enabled but no posting_key - spotlight disabled', 'arena');
+			} else {
+				try {
+					const dhive = require('@hiveio/dhive');
+					const spotNodes = [config.active_hive_node, ...(config.alt_hive_nodes || [])].filter(Boolean);
+					arenaSpotlightChain = arenaSpotlight.createHiveAdapter({
+						client: new dhive.Client(spotNodes.length ? spotNodes : ['https://api.hive.blog']),
+						key: dhive.PrivateKey.fromString(config.posting_key),
+						account: arenaOfficialAccount,
+					});
+					console.log('Arena spotlight enabled (runs after each resolve sweep)');
+				} catch (e) {
+					utils.log('arena spotlight: could not init (' + (e && e.message) + ') - spotlight disabled', 'arena');
+				}
+			}
+		}
 		// Same in-flight guard as the aggregation sweep, and it matters more here:
 		// resolveDueChallenges credits AFIT, so two overlapping runs in this one
 		// process are exactly the double-credit the single-instance guard exists to
@@ -1527,6 +1551,21 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 						});
 					} catch (e) {
 						utils.log(e, 'arena');
+					}
+				}
+				// Arena Spotlight (arena_spotlight.js): after rounds settle, a verifiable
+				// random draw among each qualifying round's finishers, a 50% @actifit vote on
+				// each winner's post and one Wave + one Thread naming them. OFF by default
+				// (arena_spotlight_enabled). Idempotent per round and resumable, so it simply
+				// continues on the next tick (it also waits up to 48h for a winner's post).
+				if (arenaSpotlightChain) {
+					try {
+						const spot = await arenaSpotlight.runSpotlight(db, Object.assign(
+							arenaSpotlight.optionsFromConfig(config),
+							{ chain: arenaSpotlightChain, log: (m) => utils.log(m, 'arena') }));
+						if (spot.rounds) utils.log('arena spotlight: ' + JSON.stringify(spot), 'arena');
+					} catch (e) {
+						utils.log('arena spotlight: sweep failed: ' + (e && e.message), 'arena');
 					}
 				}
 			} catch (e) {

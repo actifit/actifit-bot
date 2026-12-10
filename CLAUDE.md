@@ -73,6 +73,29 @@ phishing vector, and the inbox is readable without login). On by default inside
 config.json and `pm2 restart app` (never `pm2 delete` + start by hand — that drops
 `BOT_THREAD` and stops settlement).
 
+### Arena Spotlight (`arena_spotlight.js`)
+
+After a qualifying round settles (official, public, user rounds with scoring metric in
+`arena_spotlight_metrics`, default the two routine metrics), the resolve tick draws up
+to 3 of that round's FINISHERS (same rule as the finisher badge: routine score >=
+`scoring.threshold`, otherwise score > 0), minus `arena_test_accounts`,
+`arena_spotlight_exclude` and the official account. Seed = sha256(<id of the first
+irreversible block with timestamp >= window.end> + ':' + challenge_id); order =
+finishers sorted by sha256(seed + ':' + username). Never change this algorithm without
+bumping `ALGORITHM_VERSION`: published draws must stay re-verifiable.
+@actifit votes `arena_spotlight_vote_weight` (default 5000 = 50%) on each winner's
+check-in share for that round (a reply under ecency.waves / peak.snaps / leothreads
+with json_metadata app 'actifit' and arena.round_id = challenge id), else their newest
+top-level post < 7 days old (never a reblog/cross-post), still before payout and not
+already voted. No post for 48h = skipped, next finisher in order. Then one Ecency Wave
+and one InLeo Thread from @actifit. Never mention Steem or amounts in that text.
+One doc per round in `arena_spotlight` (unique challenge_id); every step claims before
+acting and resumes, so restarts never redraw, re-vote or re-post. Public reads:
+`GET /arena/spotlight/latest`, `GET /arena/spotlight/:challengeId`.
+OFF by default: `arena_spotlight_enabled: true` on **api2** (needs `posting_key`,
+`arena_jobs_enabled`) and `pm2 restart app`. This intentionally overrides the old
+"curation never votes challenge participants" rule, for spotlight winners only.
+
 ## Gemini (AI) — the key lives only here
 
 `ai_proxy.js` serves the apps' AI features (`/ai/chat`, `/ai/workoutPlan`,

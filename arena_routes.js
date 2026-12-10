@@ -9,7 +9,7 @@
  * Reads are public and sanitized in arena_api; `includeNonPublic` is NEVER
  * forwarded from the query string, so private challenges don't leak.
  *
- * Load-time safe: requires only ./arena_api, ./arena_write (config/Firebase-free)
+ * Load-time safe: requires only ./arena_api, ./arena_write, ./arena_spotlight (config/Firebase-free)
  * and express (a library).
  */
 
@@ -19,6 +19,7 @@ const express = require('express');
 const arenaApi = require('./arena_api');
 const arenaWrite = require('./arena_write');
 const arenaRoutines = require('./arena_routines');
+const arenaSpotlight = require('./arena_spotlight');
 
 function intOr(v, dflt) {
 	return (v !== undefined && v !== '' && !Number.isNaN(Number(v))) ? parseInt(v, 10) : dflt;
@@ -92,6 +93,24 @@ function registerArenaRoutes(app, getDb, opts = {}) {
 			if (req.fresh) return res.status(304).end();
 			res.send(r.body);
 		} catch (err) { fail(res, 'arena_routine', err); }
+	});
+
+	// Arena Spotlight (arena_spotlight.js): the latest round's verifiable draw, or one
+	// round's by challenge id. Public verification data + winners only.
+	app.get('/arena/spotlight/latest', ...mw, async (req, res) => {
+		try {
+			const s = await arenaSpotlight.getLatest(getDb());
+			if (!s) return res.status(404).send({ error: 'not found' });
+			res.send(s);
+		} catch (err) { fail(res, 'arena_spotlight', err); }
+	});
+
+	app.get('/arena/spotlight/:id', ...mw, async (req, res) => {
+		try {
+			const s = await arenaSpotlight.getForChallenge(getDb(), req.params.id);
+			if (!s) return res.status(404).send({ error: 'not found' });
+			res.send(s);
+		} catch (err) { fail(res, 'arena_spotlight', err); }
 	});
 
 	app.get('/arena/pools/:id', ...mw, async (req, res) => {
