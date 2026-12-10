@@ -1578,10 +1578,11 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 					}
 				}
 				// Arena Spotlight (arena_spotlight.js): after rounds settle, a verifiable
-				// random draw among each qualifying round's finishers, a 50% @actifit vote on
-				// each winner's post and one Wave + one Thread naming them. OFF by default
+				// random draw among each qualifying round's finishers, an @actifit vote
+				// (arena_spotlight_vote_weight, default 30%) on each winner's Actifit thread
+				// reply and one Wave + one Thread naming them. OFF by default
 				// (arena_spotlight_enabled). Idempotent per round and resumable, so it simply
-				// continues on the next tick (it also waits up to 48h for a winner's post).
+				// continues on the next tick (it also waits up to 48h for a winner's reply).
 				if (arenaSpotlightChain) {
 					try {
 						const spot = await arenaSpotlight.runSpotlight(db, Object.assign(
