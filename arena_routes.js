@@ -29,6 +29,9 @@ function registerArenaRoutes(app, getDb, opts = {}) {
 	const fail = (res, name, err) => { log(err, 'api'); res.status(500).send({ error: name }); };
 	// Optional rate-limit middleware for these public, unauthenticated reads.
 	const mw = typeof opts.limiter === 'function' ? [opts.limiter] : [];
+	// Internal test accounts hidden from public lists/counts: opts.testAccounts() is read
+	// per request (app.js passes config.arena_test_accounts), default list otherwise.
+	const hidden = () => arenaApi.testAccountSet(typeof opts.testAccounts === 'function' ? opts.testAccounts() : undefined);
 
 	app.get('/arena/challenges', ...mw, async (req, res) => {
 		try {
@@ -39,7 +42,9 @@ function registerArenaRoutes(app, getDb, opts = {}) {
 
 	app.get('/arena/challenges/:id', ...mw, async (req, res) => {
 		try {
-			const c = await arenaApi.getChallenge(getDb(), req.params.id);
+			// ?viewer=<account>: that account's own row is kept even when it is a test
+			// account, so it still sees itself as joined.
+			const c = await arenaApi.getChallenge(getDb(), req.params.id, { hidden: hidden(), viewer: req.query.viewer });
 			if (!c) return res.status(404).send({ error: 'not found' });
 			res.send(c);
 		} catch (err) { fail(res, 'arena_challenge', err); }
@@ -59,7 +64,7 @@ function registerArenaRoutes(app, getDb, opts = {}) {
 	app.get('/arena/standings', ...mw, async (req, res) => {
 		try {
 			const { id, scope, cohort } = req.query;
-			res.send(await arenaApi.getStandings(getDb(), { id, scope, cohort }));
+			res.send(await arenaApi.getStandings(getDb(), { id, scope, cohort }, { hidden: hidden() }));
 		} catch (err) { fail(res, 'arena_standings', err); }
 	});
 

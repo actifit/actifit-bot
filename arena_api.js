@@ -65,6 +65,26 @@ function publicParticipant(p) {
 	return rest;
 }
 
+// ---- internal test accounts ---------------------------------------------
+//
+// Our own test accounts take part in challenges like anyone else (they join and
+// check in on chain), but they must not inflate what the public sees: participant
+// lists ("N joined"), standings. The list comes from config `arena_test_accounts`,
+// read by the CALLER at request time (this module stays config-free); absent or not
+// an array, the default applies. An empty array hides nobody.
+const DEFAULT_TEST_ACCOUNTS = Object.freeze(['vevita', 'mynewtestsample']);
+
+/** The set of accounts to hide from public counts, from a configured value. */
+function testAccountSet(configured) {
+	const list = Array.isArray(configured) ? configured : DEFAULT_TEST_ACCOUNTS;
+	return new Set(list.filter((u) => typeof u === 'string').map((u) => u.trim().toLowerCase()).filter(Boolean));
+}
+
+/** opts.hidden (a Set, or a list for testAccountSet) or the default list. */
+function hiddenFrom(opts) {
+	return opts.hidden instanceof Set ? opts.hidden : testAccountSet(opts.hidden);
+}
+
 /** Browse challenges by optional type / state / community / entity filters.
  *  Returns PUBLIC challenges only unless `filter.includeNonPublic` is set. */
 async function listChallenges(db, filter = {}) {
@@ -84,11 +104,20 @@ async function listChallenges(db, filter = {}) {
 	return rows;
 }
 
-/** One challenge + its participants (internal flags/source projected out). */
-async function getChallenge(db, id) {
+/**
+ * One challenge + its participants (internal flags/source projected out). Internal
+ * test accounts (opts.hidden, default DEFAULT_TEST_ACCOUNTS) are left out, so every
+ * client's participant count and standings exclude them - except the row of
+ * `opts.viewer` itself, so a test account looking at a challenge still sees that it
+ * is in it.
+ */
+async function getChallenge(db, id, opts = {}) {
 	const challenge = await db.collection(COLLECTIONS.CHALLENGES).findOne({ id: scalar(id) });
 	if (!challenge) return null;
-	const parts = await db.collection(COLLECTIONS.PARTICIPANTS).find({ challenge_id: challenge.id }).toArray();
+	const hidden = hiddenFrom(opts);
+	const viewer = scalar(opts.viewer);
+	const parts = (await db.collection(COLLECTIONS.PARTICIPANTS).find({ challenge_id: challenge.id }).toArray())
+		.filter((p) => !(typeof p.entity === 'string' && hidden.has(p.entity.toLowerCase()) && p.entity !== viewer));
 	return { challenge, participants: parts.map(publicParticipant) };
 }
 
@@ -160,16 +189,25 @@ async function checkinStatus(db, id, user, opts = {}) {
 	};
 }
 
-/** A materialized standings table (weekly/season) by id or scope/cohort. */
-async function getStandings(db, params = {}) {
+/** A standings doc with internal test accounts' rows left out. The stored doc is
+ *  untouched (settlement reads it), and the remaining rows keep their ranks. */
+function publicStandings(doc, hidden) {
+	if (!doc || !Array.isArray(doc.rows) || !hidden.size) return doc;
+	return { ...doc, rows: doc.rows.filter((r) => !(r && typeof r.entity === 'string' && hidden.has(r.entity.toLowerCase()))) };
+}
+
+/** A materialized standings table (weekly/season) by id or scope/cohort, without
+ *  internal test accounts (opts.hidden, default DEFAULT_TEST_ACCOUNTS). */
+async function getStandings(db, params = {}, opts = {}) {
+	const hidden = hiddenFrom(opts);
 	const id = scalar(params.id);
-	if (id) return db.collection(COLLECTIONS.STANDINGS).findOne({ id });
+	if (id) return publicStandings(await db.collection(COLLECTIONS.STANDINGS).findOne({ id }), hidden);
 	const q = {};
 	for (const k of ['scope', 'cohort']) {
 		const v = scalar(params[k]);
 		if (v !== undefined) q[k] = v;
 	}
-	return db.collection(COLLECTIONS.STANDINGS).find(q).toArray();
+	return (await db.collection(COLLECTIONS.STANDINGS).find(q).toArray()).map((d) => publicStandings(d, hidden));
 }
 
 // Hard cap on a returned page — bounds the response for public reads.
@@ -509,6 +547,8 @@ module.exports = {
 	EVENT_TYPES,
 	listChallenges,
 	getChallenge,
+	DEFAULT_TEST_ACCOUNTS,
+	testAccountSet,
 	checkinStatus,
 	getStandings,
 	getMerits,

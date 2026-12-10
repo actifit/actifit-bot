@@ -39,6 +39,7 @@
   "arena_jobs_enabled": false,
   "arena_aggregate_cron": "*/15 * * * *",
   "arena_resolve_cron": "35 * * * *",
+  "arena_test_accounts": ["vevita", "mynewtestsample"],
   "arena_autoenroll_enabled": false,
   "arena_autoenroll_lookback_days": 7,
   "arena_autoenroll_max_roster": 250,
