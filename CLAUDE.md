@@ -99,10 +99,16 @@ algorithm without bumping `ALGORITHM_VERSION` (now v2; v1 draws keep their fixed
 reply made from the Actifit app/site: a reply directly under an ecency.waves /
 peak.snaps / leothreads container with json_metadata.app 'actifit' or 'actifit/*'. Never a
 top-level post. Newest reply tagged arena.round_id = this round first, else the newest
-such reply since the round started (and < 7 days old). It must pass `qualityCheck`
-(after stripping links, mentions, hashtags, emoji, "Day n/total", "join me" and the round
-title: >= 30 letters, >= 5 real words, no keyboard mash / repeated word / long letter
-runs / vowel-less text / greeting only; thresholds in `arena_spotlight_quality`), allow
+UNTAGGED such reply since the round started (and < 7 days old); a reply tagged with
+another round is never used, and one reply never serves two rounds. It must pass
+`qualityCheck`: the app/site prefill ("<head> ✅ <routine> — <join me>: actifit.io/arena
+#actifit #actifitarena", any locale) is stripped STRUCTURALLY, so an unedited prefill
+always fails; keep that in step with the web `utils/arenaShare.js` and Android
+`ArenaShare.java` formats. Then links, mentions, hashtags and emoji go and letter runs
+collapse; lorem ipsum and generic-only comments fail; Han/Hangul/kana/Thai need 12
+characters, other text 20 letters and 5 real words; Latin text is also checked for
+keyboard mash, vowel-less words and implausible letter pairs (thresholds in
+`arena_spotlight_quality`). It must also allow
 votes, pay out more than 13h from now (Hive's 12h upvote lockout) and not be voted yet. A
 permanent vote error or 3 failures drops that reply and the winner picks again. Nothing
 for 48h = skipped, next finisher in order. Votes wait for RC >= `arena_spotlight_min_rc_pct`
@@ -115,6 +121,9 @@ resolution exists (`pending_settle`) and advanced once `settle_trx` lands; the l
 only bounds first-enable backfill. Every step claims before acting and resumes, so
 restarts never redraw, re-vote or re-post; each sweep is time-boxed (10 min). Public reads:
 `GET /arena/spotlight/latest`, `GET /arena/spotlight/:challengeId` (include `winner_rule`).
+**Deploy note (v2):** if api2's config.json was copied from the v1 example, remove
+`arena_spotlight_metrics` (or set it to null; the v1 routine-only list would block other
+rounds) and set `arena_spotlight_vote_weight` to 3000 (v1 had 5000).
 OFF by default: `arena_spotlight_enabled: true` on **api2** (needs `posting_key`,
 `arena_jobs_enabled`) and `pm2 restart app`. This intentionally overrides the old
 "curation never votes challenge participants" rule, for spotlight winners only.

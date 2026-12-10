@@ -142,6 +142,9 @@ describe('finishers', () => {
 		// daily rounds: by recurrence, or by a window of a day or less
 		expect(sp.qualifies(routineChallenge({ id: 'def_daily_focus@x', scoring: { metric: 'goal_hit' }, recurrence: 'Daily' }))).toBe(false);
 		expect(sp.qualifies(routineChallenge({ window: { start: '2026-12-06T00:00:00.000Z', end: END } }))).toBe(false);
+		expect(sp.qualifies(routineChallenge({ id: 'def_daily_focus@2026-12-01' }))).toBe(false); // by id, any window
+		expect(sp.qualifies(routineChallenge({ id: 'x@1', parent_id: 'def_daily_stretch' }))).toBe(false);
+		expect(sp.qualifies(routineChallenge({ recurrence: 'Daily (UTC)' }))).toBe(false);
 		// a config override still restricts metrics
 		expect(sp.qualifies(routineChallenge({ scoring: { metric: 'steps' } }), { metrics: ['routine_sessions'] })).toBe(false);
 		expect(sp.optionsFromConfig({}).metrics).toBeNull();
@@ -259,6 +262,8 @@ describe('runSpotlight', () => {
 		expect(sp.winnersFor(10, 3, 4)).toBe(4);
 		const o = sp.optionsFromConfig({ arena_spotlight_winners_per_5: 3, arena_spotlight_max_winners: '6' });
 		expect([o.winnersPer5, o.maxWinners]).toEqual([3, 6]);
+		const capped = sp.optionsFromConfig({ arena_spotlight_winners_per_5: 0.2, arena_spotlight_max_winners: 500 });
+		expect([capped.winnersPer5, capped.maxWinners]).toEqual([1, 25]);
 	});
 
 	test('shoutout lists as many names as fit, then "+N more", within 240 characters', () => {
@@ -277,6 +282,53 @@ describe('runSpotlight', () => {
 		expect(listed).toBeGreaterThan(0);
 		expect(t).toContain('Weekly Step League round');
 		expect(sp.shoutoutText({ ...d, candidates: d.candidates.slice(0, 2) })).not.toMatch(/more/);
+		// a cut title never leaves half an emoji
+		const emoji = sp.shoutoutText({ ...d, challenge_title: '💪'.repeat(80) });
+		expect(emoji.length).toBeLessThanOrEqual(240);
+		expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(emoji)).toBe(false);
+	});
+
+	test('one reply never serves two rounds in the same sweep', async () => {
+		const chain = fakeChain({ posts: { alice: [post('alice', 'only-reply')] } });
+		const a = routineChallenge();
+		const b = routineChallenge({ id: 'def_weekly_steps@2026-11-30', title: 'Weekly Step League', scoring: { metric: 'steps' }, window: { start: '2026-11-30T00:00:00.000Z', end: END } });
+		const db = createMockDb();
+		db.collection('challenges').__seed([a, b]);
+		db.collection('challenge_resolutions').__seed([resolution(a.id, [row('alice', 5)]), resolution(b.id, [row('alice', 5)])]);
+		// as if the node still served the pre-vote state: only the sweep's own record stops a second vote
+		chain.vote.mockImplementation(async (v) => { chain.votes.push(v); return { id: 'tx' }; });
+		await run(db, chain);
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['only-reply']);
+		const states = [a.id, b.id].map((id) => doc(db, id).candidates[0].status).sort();
+		expect(states).toEqual(['voted', 'waiting']);
+	});
+
+	test('"already voted" on a FRESH pick drops that reply (only a resumed claim counts as voted)', async () => {
+		const chain = fakeChain({ posts: { alice: [post('alice', 'first'), post('alice', 'second', { created: hiveTs(NOW - 2 * DAY) })] } });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		chain.failVote = 'Your current vote on this comment is identical to this vote.';
+		await run(db, chain);
+		const c = doc(db, ch.id).candidates[0];
+		expect(c.status).toBe('pending');
+		expect(c.bad_posts).toEqual(['alice/first']);
+	});
+
+	test('a v1 draw mid-vote finishes with v1 selection and its fixed 3 winners', async () => {
+		const chain = fakeChain({});
+		const top = { author: 'alice', permlink: 'v1-top-level', parent_author: '', depth: 0, created: hiveTs(NOW - DAY), cashout_time: FUTURE, active_votes: [], json_metadata: '{}' };
+		chain.content.set('alice/v1-top-level', top);
+		chain.getAccountPosts = async (u) => (u === 'alice' ? [top] : []);
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		db.collection('arena_spotlight').__seed([{
+			challenge_id: ch.id, challenge_title: 'Hold Strong', window: ch.window, state: 'voting', algorithm: 'arena-spotlight-v1',
+			finishers: ['alice'], excluded_count: 0, block_num: 1500, block_id: BLOCK_ID, seed: 'v1seed', order: ['alice'],
+			candidates: [{ username: 'alice', status: 'pending' }], publish: {}, lease_until: 0, created_at: new Date(NOW).toISOString(),
+		}]);
+		await run(db, chain);
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['v1-top-level']);
+		const view = sp.publicView(doc(db, ch.id));
+		expect(view.algorithm.version).toBe('arena-spotlight-v1');
+		expect(view.winner_rule.max_winners).toBe(3);
 	});
 
 	test('waits up to 48h for a reply, then moves to the next finisher', async () => {
@@ -323,12 +375,12 @@ describe('runSpotlight', () => {
 			posts: { alice: [post('alice', 'generic-newest', { created: hiveTs(NOW - 10 * 60 * 1000) })], bob: [post('bob', 'generic-b', { created: hiveTs(NOW - 2 * DAY) })] },
 			shares: {
 				alice: [checkinShare('alice', 'share-old', id, { created: hiveTs(NOW - 5 * HOUR) }), checkinShare('alice', 'share-new', id)],
-				bob: [checkinShare('bob', 'share-other-round', 'def_weekly_steps@2026-11-30', { created: hiveTs(NOW - 3 * DAY) })],
+				bob: [checkinShare('bob', 'share-other-round', 'def_weekly_steps@2026-11-30', { created: hiveTs(NOW - HOUR) })],
 			},
 		});
 		const pickFor = (u) => sp.pickPost(chain, u, id, { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: Date.parse(routineChallenge().window.start) });
 		expect(await pickFor('alice')).toEqual({ author: 'alice', permlink: 'share-new', kind: 'round_reply' });
-		// another round's reply is not preferred; it only counts as a generic Actifit reply (newest wins)
+		// a NEWER reply tagged with another round belongs to that round: never used here
 		expect(await pickFor('bob')).toEqual({ author: 'bob', permlink: 'generic-b', kind: 'actifit_reply' });
 	});
 
@@ -350,25 +402,69 @@ describe('runSpotlight', () => {
 		expect(sp.isActifitThreadReply({ ...ok, json_metadata: '{"app":"actifitx/1"}' }, 'a', C)).toBe(false);
 		expect(sp.isActifitThreadReply({ ...ok, parent_author: 'someone' }, 'a', C)).toBe(false);
 		expect(sp.isActifitThreadReply({ ...ok, parent_author: '' }, 'a', C)).toBe(false); // top-level
+		expect(sp.isActifitThreadReply({ ...ok, depth: 2 }, 'a', C)).toBe(false); // a reply to a reply
 		expect(sp.isActifitThreadReply({ ...ok, parent_author: 'peak.snaps', json_metadata: { app: 'actifit' } }, 'a', C)).toBe(true);
 	});
 
-	test('quality filter: gibberish, greetings and prefill-only replies are rejected; a real sentence passes', () => {
-		const q = (t) => sp.qualityCheck(t, sp.DEFAULTS.quality, ['Hold Strong']).ok;
+	// The exact prefills the website (utils/arenaShare.js + lang/*.js) and the Android app
+	// (ArenaShare.java + values-*/strings.xml) build.
+	const TAIL = (join, https) => ' — ' + join + ': ' + (https ? 'https://' : '') + 'actifit.io/arena #actifit #actifitarena';
+	const PREFILLS = {
+		web_en: 'Day 3/14 · 14-Day Mobility ✅ Hip Flow (Easy)' + TAIL('join me', true),
+		web_en_session: 'Session 2/6 · Hold Strong ✅ Plank Ladder (Hard)' + TAIL('join me', true),
+		web_es: 'Día 3/14 · Movilidad de 14 días ✅ Flujo de cadera (Fácil)' + TAIL('únete', true),
+		web_it: 'Giorno 3/14 · Mobilità in 14 giorni ✅' + TAIL('unisciti a me', true),
+		web_ar: 'اليوم 3/14 · تحدي المرونة ✅ تمارين الورك' + TAIL('انضم إليّ', true),
+		web_de: 'Einheit 2/6 · Hold Strong ✅ Plank-Leiter (Schwer)' + TAIL('mach mit', true),
+		android_en: 'Day 3/14 of the 14-Day Mobility ✅ Hip Flow (Easy)' + TAIL('join me', false),
+		android_es: 'Sesión 2/6: Hold Strong ✅' + TAIL('únete', false),
+		android_it: 'Giorno 3/14: Mobilità in 14 giorni ✅ Flusso anche (Facile)' + TAIL('unisciti a me', false),
+		android_ar: 'الجلسة 2/6 من Hold Strong ✅' + TAIL('انضم إليّ', false),
+		android_de: 'Tag 3/14: 14-Tage-Mobilität ✅ Hüftfluss (Leicht)' + TAIL('mach mit', false),
+		android_ko: '14일 모빌리티 3/14일차 ✅ 고관절 플로우' + TAIL('함께해요', false),
+		android_zh: '14天灵活性挑战 第 3/14 天 ✅' + TAIL('和我一起', false),
+		android_hi: '14-दिवसीय गतिशीलता का दिन 3/14 ✅' + TAIL('मेरे साथ जुड़ें', false),
+	};
+	const q = (t) => sp.qualityCheck(t).ok;
+
+	test.each(Object.entries(PREFILLS))('an unedited prefill fails, alone or pasted twice (%s)', (name, text) => {
+		expect(q(text)).toBe(false);
+		expect(q(text + '\n' + text)).toBe(false);
+	});
+
+	test.each(Object.entries(PREFILLS))('the prefill plus a real sentence passes (%s)', (name, text) => {
+		expect(q(text + ' My hips feel so much looser after this week, really enjoying it.')).toBe(true);
+	});
+
+	test('quality filter: gibberish, greetings, generic comments and lorem ipsum fail; real sentences pass', () => {
 		expect(q(GOOD)).toBe(true);
-		expect(q('Day 3/14 of Hold Strong ✅ Join me: https://actifit.io/arena #actifit #fitness @actifit')).toBe(false);
+		expect(q('Rainy walk today but got my steps in')).toBe(true);
+		expect(q('soooooo good today, really proud of finishing it all')).toBe(true); // runs collapse
+		expect(q('Oggi mi sono allenato molto e mi sento davvero bene')).toBe(true);
+		expect(q('Hoy terminé la rutina completa y me siento con mucha energía')).toBe(true);
 		expect(q('hi')).toBe(false);
 		expect(q('hello hello gm test hi hey hello gm test hi')).toBe(false);
+		expect(q('Nice post, thanks for sharing, keep it up! Great work')).toBe(false);
+		expect(q('lorem ipsum dolor sit amet consectetur adipiscing elit sed do')).toBe(false);
 		expect(q('asdf qwer zxcv asdfgh jkl qwerty uiop hjkl fghj')).toBe(false);
 		expect(q('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')).toBe(false);
 		expect(q('great great great great great great great great')).toBe(false);
 		expect(q('xkcd bcdf ghjkl mnpq rstvw xzbc dfgh brrr')).toBe(false);
+		expect(q('baeiou teaoui miaeou souiea luoeai riaeou')).toBe(false); // vowel-heavy mash
 		expect(q('🔥🔥🔥💪💪💪 #actifit #fitness #hive @friend https://example.com/x')).toBe(false);
-		expect(q('Day 5/14 done! Hold Strong is tough but the side planks are getting easier every single day.')).toBe(true);
+		// words that merely contain a 4-key run are not mash
+		expect(q('Property values and liberty matter less than a good workout every morning')).toBe(true);
 		// thresholds come from config
 		const strict = sp.optionsFromConfig({ arena_spotlight_quality: { min_words: 40 } }).quality;
 		expect(strict.minWords).toBe(40);
 		expect(sp.qualityCheck(GOOD, strict).ok).toBe(false);
+	});
+
+	test('quality filter: non-Latin scripts are measured fairly', () => {
+		expect(q('오늘 스트레칭이 정말 시원했어요 내일도 꼭 할게요')).toBe(true);
+		expect(q('今天的拉伸感觉很好，明天继续坚持锻炼身体')).toBe(true);
+		expect(q('आज की सैर बहुत अच्छी रही और मैंने अपने कदम पूरे किए')).toBe(true);
+		expect(q('今天很好')).toBe(false); // under 12 characters
 	});
 
 	test('a low-quality round reply is passed over for a good generic one', async () => {

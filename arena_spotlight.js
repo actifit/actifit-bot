@@ -27,9 +27,13 @@
  * leothreads whose json_metadata.app is 'actifit' or starts with 'actifit/'. Never a
  * top-level post. Per winner, newest first:
  *   a. such a reply whose json_metadata.arena.round_id is this round's challenge id;
- *   b. otherwise any such reply created since the round started (and within 7 days);
+ *   b. otherwise any such reply NOT tagged with another round, created since the round
+ *      started (and within 7 days);
  *   c. otherwise they wait (waiting_since is stored); after 48h they are skipped and the
  *      next finisher in the seeded order takes the slot.
+ * A reply voted in this sweep is never picked again for another round, and an "already
+ * voted" error on a fresh pick drops that reply (only a resumed claim counts as voted).
+ * Draws made under v1 finish with the v1 selection (pickPostV1).
  * The reply must pass qualityCheck (real words, not gibberish or just the prefill), accept
  * votes, not be voted by the official account yet, and pay out more than 13h from now
  * (Hive refuses upvotes in the last 12h). A reply whose vote fails permanently, or 3
@@ -114,13 +118,15 @@ const DEFAULTS = {
 	maxCommentPages: 10,
 	settleGiveUpMs: 7 * DAY,
 	quality: {
-		minLetters: 30,          // letters left after stripping links, mentions, tags, emoji, prefill
-		minWords: 5,             // real words (2+ letters; Latin words need a vowel)
-		minDistinctLetters: 8,   // "aaaa bbbb" style text has very few
-		maxCharRun: 4,           // "soooooo" (5+ of one letter in a row) is mash
-		minUniqueWordRatio: 0.5, // "great great great great great" fails
-		minVowelWordRatio: 0.6,  // share of Latin words that contain a vowel
-		maxMashWordRatio: 0.2,   // share of words that are keyboard runs (asdf, qwerty...)
+		minLetters: 20,            // letters left after stripping prefill, links, mentions, tags, emoji
+		minWords: 5,               // real words (2+ letters; Latin words need a vowel)
+		minDenseChars: 12,         // Han/Hangul/kana/Thai text: characters instead of letters + words
+		minDistinctLetters: 8,     // "aaaa bbbb" style text has very few
+		minUniqueWordRatio: 0.5,   // "great great great great great" fails
+		minVowelWordRatio: 0.6,    // share of Latin words that contain a vowel
+		maxMashWordRatio: 0.2,     // share of Latin words that are keyboard runs (asdf, qwerty...)
+		maxVowelPairRatio: 0.45,   // share of vowel-vowel letter pairs ("aeiou eaoui" mash)
+		minDistinctPairRatio: 0.2, // distinct letter pairs / pairs ("ababab abab" mash)
 	},
 };
 
@@ -177,8 +183,8 @@ function optionsFromConfig(config = {}) {
 		enabled: isOn(config.arena_spotlight_enabled),
 		voter: config.arena_official_account || config.account || 'actifit',
 		voteWeight: Math.min(10000, Math.max(1, weight)),
-		winnersPer5: Math.max(0.1, num(config.arena_spotlight_winners_per_5, DEFAULTS.winnersPer5)),
-		maxWinners: Math.max(1, Math.round(num(config.arena_spotlight_max_winners, DEFAULTS.maxWinners))),
+		winnersPer5: Math.min(5, Math.max(1, num(config.arena_spotlight_winners_per_5, DEFAULTS.winnersPer5))),
+		maxWinners: Math.min(25, Math.max(1, Math.round(num(config.arena_spotlight_max_winners, DEFAULTS.maxWinners)))),
 		metrics: Array.isArray(config.arena_spotlight_metrics) ? config.arena_spotlight_metrics : DEFAULTS.metrics,
 		quality: Object.assign({}, DEFAULTS.quality, qualityFromConfig(config.arena_spotlight_quality)),
 		officialOnly: config.arena_spotlight_official_only === undefined ? DEFAULTS.officialOnly : isOn(config.arena_spotlight_official_only),
@@ -225,7 +231,9 @@ function qualifies(ch, opts = {}) {
 
 /** A daily round (recurrence 'Daily', or a window of a day or less): never spotlighted. */
 function isDaily(ch) {
-	if (typeof ch.recurrence === 'string' && ch.recurrence.trim().toLowerCase() === 'daily') return true;
+	if (typeof ch.recurrence === 'string' && /^\s*daily/i.test(ch.recurrence)) return true;
+	const base = String(ch.parent_id || ch.id || '').split('@')[0];
+	if (base.startsWith('def_daily')) return true;
 	const start = Date.parse(ch.window && ch.window.start);
 	const end = Date.parse(ch.window && ch.window.end);
 	return Number.isFinite(start) && Number.isFinite(end) && end - start <= DAY;
@@ -268,54 +276,116 @@ function isActifitApp(app) {
 /** A reply by `user` made from Actifit, directly under one of the thread containers. */
 function isActifitThreadReply(c, user, containers) {
 	if (!c || c.author !== user || !c.parent_author || !containers.includes(c.parent_author)) return false;
+	if (c.depth !== undefined && Number(c.depth) !== 1) return false;
 	return isActifitApp(parseMeta(c.json_metadata).app);
 }
 
-/** ...and tagged with this round (json_metadata.arena.round_id). */
-function isRoundReply(c, roundId) {
+/** The round a reply is tagged with (json_metadata.arena.round_id), or null. */
+function replyRound(c) {
 	const meta = parseMeta(c && c.json_metadata);
-	return !!meta.arena && typeof meta.arena === 'object' && meta.arena.round_id === roundId;
+	return meta.arena && typeof meta.arena === 'object' && typeof meta.arena.round_id === 'string' ? meta.arena.round_id : null;
 }
 
-const TRIVIAL = new Set(['hi', 'hello', 'hey', 'gm', 'gn', 'test', 'testing', 'ok', 'yo', 'lol', 'done']);
-const MASH = /(qwer|wert|erty|asdf|sdfg|dfgh|fghj|ghjk|hjkl|zxcv|xcvb|cvbn|vbnm|uiop)/i;
+function isRoundReply(c, roundId) {
+	return replyRound(c) === roundId;
+}
+
+// The app/site prefill: "<head> ✅[ <routine detail>] — <join me>: actifit.io/arena #actifit #actifitarena",
+// where <head> is the localized "Day n/total · <title>" (word order varies by locale). The
+// tail is matched structurally (any language, with or without https://), so a reply that is
+// only the prefill, even pasted twice, has nothing left to score.
+const PREFILL_TAIL = /—\s*[^—\n]{0,40}?:\s*(?:https?:\/\/)?(?:www\.)?actifit\.io\/arena\/?/gi;
+const PREFILL_MAX_DETAIL = 80; // routine title + level between "✅" and " — "
+
+function stripPrefill(text) {
+	const parts = text.split(PREFILL_TAIL);
+	const hadTail = parts.length > 1;
+	return parts.map((seg, i) => {
+		const tick = seg.indexOf('✅');
+		if (tick < 0) return seg;
+		const rest = seg.slice(tick + 1);
+		// A segment followed by a tail ends in the routine detail; drop it when it is short.
+		const followedByTail = hadTail && i < parts.length - 1;
+		return followedByTail && rest.trim().length <= PREFILL_MAX_DETAIL ? ' ' : rest;
+	}).join(' ');
+}
+
+// Content-free comments: a reply made only of these (plus filler) is rejected.
+const GENERIC = new RegExp('\\b(?:' + ['thanks for sharing', 'congratulations', 'keep it up', 'keep going', 'well done',
+	'good job', 'great work', 'great job', 'nice post', 'great post', 'thank you', 'awesome', 'amazing', 'congrats',
+	'testing', 'thanks', 'great', 'hello', 'nice', 'good', 'cool', 'test', 'wow', 'hey', 'lol', 'done', 'hi', 'gm', 'gn', 'ok', 'yo']
+	.join('|') + ')\\b', 'gi'); // longest first, so a phrase wins over its first word
+const LOREM = /\blorem\s+ipsum\b|\bdolor\s+sit\s+amet\b/i;
+const KEYBOARD_ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
+const MASH_WORDS = new Set(['qwer', 'asdf', 'zxcv', 'hjkl', 'uiop', 'sdfg', 'dfgh', 'fghj', 'ghjk', 'xcvb', 'cvbn', 'vbnm']);
+// Han, Hangul, kana and Thai pack a word into few characters (and Han/kana/Thai use no
+// spaces), so those texts are measured in characters instead of words.
+const DENSE = /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/gu;
+
+function isMashWord(w) {
+	if (MASH_WORDS.has(w)) return true;
+	for (const row of KEYBOARD_ROWS) {
+		for (const r of [row, [...row].reverse().join('')]) {
+			for (let k = 0; k + 5 <= r.length; k++) if (w.includes(r.slice(k, k + 5))) return true;
+		}
+	}
+	return false;
+}
 
 /**
  * Whether a reply's text is a real sentence, not gibberish or just the app's prefill.
- * Strips links, images, @mentions, #hashtags, emoji and the prefill ("Day n/total",
- * "join me", actifit.io/arena), then needs `minLetters` letters and `minWords` real
- * words, and rejects keyboard mash, one word repeated, long single-letter runs, vowel-less
- * text and trivial greetings. Thresholds: DEFAULTS.quality / arena_spotlight_quality.
+ *
+ * 1. Strips the prefill structurally (stripPrefill), links, images, @mentions, #hashtags
+ *    and emoji, and collapses letter runs ("sooooo" -> "soo").
+ * 2. Rejects lorem ipsum, and text that is only generic comments/greetings ("nice post,
+ *    keep it up").
+ * 3. Han/Hangul/kana/Thai text needs `minDenseChars` such characters (no word count).
+ *    Other text needs `minLetters` letters (a letter plus its combining marks counts once)
+ *    and `minWords` real words (2+ letters; Latin words need a vowel).
+ * 4. Rejects few distinct letters, one word repeated, and for Latin text: vowel-less
+ *    words, keyboard mash (whole words like "asdf", or 5+ keys of one keyboard row), and
+ *    implausible letter pairs (mostly vowel-vowel pairs, or very few distinct pairs).
+ *
+ * NOT caught: fluent but off-topic or copied text, nonsense made of real words, mash in
+ * non-Latin scripts, and short genuine replies below the thresholds.
+ * Thresholds: DEFAULTS.quality / arena_spotlight_quality.
  * @returns {{ok:boolean, reason?:string}}
  */
-function qualityCheck(body, q = DEFAULTS.quality, boilerplate = []) {
-	let text = String(body || '');
-	// The round's own title is part of the prefill too.
-	for (const b of boilerplate) {
-		if (typeof b === 'string' && b.trim()) text = text.replace(new RegExp(b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), ' ');
-	}
-	text = text
+function qualityCheck(body, q = DEFAULTS.quality) {
+	const text = stripPrefill(String(body || ''))
 		.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
 		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
 		.replace(/\bhttps?:\/\/\S+/gi, ' ')
 		.replace(/\b(?:www\.)?[a-z0-9-]+\.(?:io|com|net|org|blog|app|me|tv|co)\b\S*/gi, ' ')
-		.replace(/(^|\s)[@#][\w.-]+/g, ' ')
+		.replace(/(^|\s)[@#][\p{L}\p{N}_.-]+/gu, ' ')
 		.replace(/\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}\u200d\ufe0f]/gu, ' ')
-		.replace(/\bday\s*\d+\s*(?:\/|of)\s*\d+\b/gi, ' ')
-		.replace(/\bjoin\s+me\b/gi, ' ');
-	const letters = (text.match(/\p{L}/gu) || []).map((ch) => ch.toLowerCase());
-	if (letters.length < q.minLetters) return { ok: false, reason: 'too short' };
+		.replace(/(\p{L})\1{2,}/gu, '$1$1')
+		.toLowerCase();
+	if (LOREM.test(text)) return { ok: false, reason: 'lorem ipsum' };
+	if (((text.replace(GENERIC, ' ').match(/\p{L}/gu)) || []).length < 5) return { ok: false, reason: 'no content beyond prefill or generic comments' };
+	const letters = text.match(/\p{L}\p{M}*/gu) || [];
+	const dense = (text.match(DENSE) || []).length;
+	const words = (text.match(/\p{L}[\p{L}\p{M}'’-]*/gu) || []).filter((w) => w.length >= 2);
+	if (dense > 0 && dense >= letters.length / 2) {
+		if (dense < q.minDenseChars) return { ok: false, reason: 'too short' };
+	} else {
+		if (letters.length < q.minLetters) return { ok: false, reason: 'too short' };
+		const real = words.filter((w) => !/^[a-z'’-]+$/.test(w) || /[aeiouy]/.test(w));
+		if (real.length < q.minWords) return { ok: false, reason: 'too few words' };
+	}
 	if (new Set(letters).size < q.minDistinctLetters) return { ok: false, reason: 'too few distinct letters' };
-	if (new RegExp('(\\p{L})\\1{' + q.maxCharRun + ',}', 'iu').test(text)) return { ok: false, reason: 'repeated characters' };
-	const words = (text.toLowerCase().match(/\p{L}[\p{L}'’-]*/gu) || []).filter((w) => w.length >= 2);
+	if (words.length && new Set(words).size / words.length < q.minUniqueWordRatio) return { ok: false, reason: 'repeated words' };
 	const latin = words.filter((w) => /^[a-z'’-]+$/.test(w));
-	const voweled = latin.filter((w) => /[aeiouy]/.test(w));
-	const real = words.filter((w) => !/^[a-z'’-]+$/.test(w) || /[aeiouy]/.test(w));
-	if (real.length < q.minWords) return { ok: false, reason: 'too few words' };
-	if (words.every((w) => TRIVIAL.has(w))) return { ok: false, reason: 'greeting only' };
-	if (new Set(words).size / words.length < q.minUniqueWordRatio) return { ok: false, reason: 'repeated words' };
-	if (latin.length && voweled.length / latin.length < q.minVowelWordRatio) return { ok: false, reason: 'no vowels' };
-	if (words.filter((w) => MASH.test(w)).length / words.length > q.maxMashWordRatio) return { ok: false, reason: 'keyboard mash' };
+	if (latin.length) {
+		if (latin.filter((w) => /[aeiouy]/.test(w)).length / latin.length < q.minVowelWordRatio) return { ok: false, reason: 'no vowels' };
+		if (latin.filter(isMashWord).length / latin.length > q.maxMashWordRatio) return { ok: false, reason: 'keyboard mash' };
+		const pairs = [];
+		for (const w of latin) { const l = w.replace(/[^a-z]/g, ''); for (let k = 0; k + 1 < l.length; k++) pairs.push(l.slice(k, k + 2)); }
+		if (pairs.length >= 10) {
+			if (pairs.filter((x) => /^[aeiouy]{2}$/.test(x)).length / pairs.length > q.maxVowelPairRatio) return { ok: false, reason: 'implausible letters' };
+			if (new Set(pairs).size / pairs.length < q.minDistinctPairRatio) return { ok: false, reason: 'implausible letters' };
+		}
+	}
 	return { ok: true };
 }
 
@@ -349,6 +419,16 @@ function roundDates(window) {
 	return fmtDay(s) + '–' + fmtDay(e) + ', ' + new Date(e).getUTCFullYear();
 }
 
+/** The longest prefix of `s` within `max` UTF-16 units, cut on code points (never half an emoji). */
+function cutTitle(s, max) {
+	let out = '';
+	for (const ch of s) {
+		if (out.length + ch.length > max) break;
+		out += ch;
+	}
+	return out.trimEnd();
+}
+
 /**
  * The shout-out text (no amounts, no other chains named), at most SHOUTOUT_MAX
  * characters: the title is shortened to fit. The full block id is in json_metadata and
@@ -365,7 +445,7 @@ function shoutoutText(doc) {
 	for (let k = names.length; k >= 1; k--) {
 		const room = SHOUTOUT_MAX - text('', k).length - 1; // a title adds itself plus one space
 		if (room >= Math.min(fullTitle.length, 12)) {
-			const title = fullTitle.length > room ? fullTitle.slice(0, room - 1).trimEnd() + '…' : fullTitle;
+			const title = fullTitle.length > room ? cutTitle(fullTitle, room - 1) + '…' : fullTitle;
 			return text(title, k);
 		}
 	}
@@ -435,7 +515,7 @@ async function commentsSince(chain, user, sinceMs, opts) {
  */
 async function pickPost(chain, user, roundId, opts) {
 	const nowMs = opts.nowMs;
-	const skip = new Set(opts.skip || []);
+	const skip = new Set([...(opts.skip || []), ...(opts.votedKeys || [])]);
 	const sinceMs = Math.max(Number.isFinite(opts.roundStartMs) ? opts.roundStartMs : 0, nowMs - opts.postMaxAgeMs);
 	let comments = [];
 	try {
@@ -444,14 +524,84 @@ async function pickPost(chain, user, roundId, opts) {
 	const replies = comments
 		.filter((c) => isActifitThreadReply(c, user, opts.shareContainers) && !skip.has(postKey(c)) && chainTime(c.created) >= sinceMs)
 		.sort((x, y) => chainTime(y.created) - chainTime(x.created));
-	// a. this round's replies first, then b. any other recent Actifit reply; newest first in each.
-	const ordered = [...replies.filter((c) => isRoundReply(c, roundId)), ...replies.filter((c) => !isRoundReply(c, roundId))];
+	// a. this round's replies first, then b. untagged recent Actifit replies (a reply tagged
+	// with ANOTHER round belongs to that round's spotlight); newest first in each.
+	const ordered = [...replies.filter((c) => isRoundReply(c, roundId)), ...replies.filter((c) => replyRound(c) === null)];
 	for (const r of ordered) {
 		const content = await chain.getContent(r.author, r.permlink);
 		// Re-check on the live content: metadata, text or payout may have changed.
 		if (!content || !isActifitThreadReply(content, user, opts.shareContainers) || !votable(content, opts.voter, nowMs)) continue;
-		if (!qualityCheck(content.body, opts.quality, [opts.roundTitle]).ok) continue;
-		return { author: content.author, permlink: content.permlink, kind: isRoundReply(content, roundId) ? 'round_reply' : 'actifit_reply' };
+		const tag = replyRound(content);
+		if (tag !== null && tag !== roundId) continue;
+		if (!qualityCheck(content.body, opts.quality).ok) continue;
+		return { author: content.author, permlink: content.permlink, kind: tag === roundId ? 'round_reply' : 'actifit_reply' };
+	}
+	return null;
+}
+
+// ---- legacy v1 post selection (arena-spotlight-v1 draws only) ------------------------
+
+/**
+ * A "share" is never voted through the top-level path: a reblog (someone else's post on
+ * the user's blog), a cross-post, or an Actifit check-in share (those are only voted
+ * through the round-matched check-in path).
+ */
+function isSharePost(post, user) {
+	if (!post) return true;
+	if (user && post.author !== user) return true;
+	if (Array.isArray(post.reblogged_by) && post.reblogged_by.length) return true;
+	const meta = parseMeta(post.json_metadata);
+	if (meta.original_author || meta.original_permlink || meta.cross_post_key) return true;
+	const tags = Array.isArray(meta.tags) ? meta.tags.map((t) => String(t).toLowerCase()) : [];
+	if (tags.includes('cross-post') || tags.includes('crosspost')) return true;
+	if (meta.arena && typeof meta.arena === 'object') return true;
+	return false;
+}
+
+function isTopLevel(post) {
+	return !!post && (!post.parent_author || post.parent_author === '') && (post.depth === undefined || Number(post.depth) === 0);
+}
+
+/** A round-matched check-in share by `user` under one of the share containers. */
+function isCheckinShare(c, user, roundId, containers) {
+	if (!c || c.author !== user || !containers.includes(c.parent_author)) return false;
+	return isActifitApp(parseMeta(c.json_metadata).app) && isRoundReply(c, roundId);
+}
+
+/**
+ * LEGACY v1 selection, kept only so v1 draws finish the way they were published: the
+ * round's check-in share, else the newest top-level post (never a share). `opts.skip` holds
+ * "author/permlink" keys of posts whose vote already failed for good.
+ */
+async function pickPostV1(chain, user, roundId, opts) {
+	const nowMs = opts.nowMs;
+	const skip = new Set([...(opts.skip || []), ...(opts.votedKeys || [])]);
+	// a. this round's check-in share, newest first
+	let comments = [];
+	try {
+		comments = await commentsSince(chain, user, Number.isFinite(opts.roundStartMs) ? opts.roundStartMs : nowMs - opts.postMaxAgeMs, opts);
+	} catch (e) { opts.log(`arena spotlight: comments for ${user} failed: ${e && e.message}`); }
+	const shares = comments.filter((c) => isCheckinShare(c, user, roundId, opts.shareContainers) && !skip.has(postKey(c)))
+		.sort((x, y) => chainTime(y.created) - chainTime(x.created));
+	for (const s of shares) {
+		const content = await chain.getContent(s.author, s.permlink);
+		if (content && content.author === user && votable(content, opts.voter, nowMs)
+			&& isCheckinShare(content, user, roundId, opts.shareContainers)) {
+			return { author: content.author, permlink: content.permlink, kind: 'checkin_share' };
+		}
+	}
+	// b. newest top-level post from the last 7 days, never a share
+	const posts = (await chain.getAccountPosts(user)) || [];
+	const candidates = posts
+		.filter((p) => p && p.author === user && isTopLevel(p) && !isSharePost(p, user) && !skip.has(postKey(p))
+			&& nowMs - chainTime(p.created) < opts.postMaxAgeMs)
+		.sort((x, y) => chainTime(y.created) - chainTime(x.created));
+	for (const p of candidates) {
+		const content = await chain.getContent(p.author, p.permlink);
+		// Re-check on the live content: metadata or payout may have changed.
+		if (content && isTopLevel(content) && !isSharePost(content, user) && votable(content, opts.voter, nowMs)) {
+			return { author: content.author, permlink: content.permlink, kind: 'post' };
+		}
 	}
 	return null;
 }
@@ -471,6 +621,8 @@ function resolvedOpts(opts) {
 	o.exclude = opts.exclude instanceof Set ? opts.exclude : excludedAccounts({}, [o.voter]);
 	o.isBlocked = typeof opts.isBlocked === 'function' ? opts.isBlocked : () => false;
 	o.broadcasts = 0;
+	// Replies voted in this sweep, across rounds: one reply never serves two spotlights.
+	o.votedKeys = new Set();
 	return o;
 }
 
@@ -572,7 +724,7 @@ async function canVote(o) {
 	return true;
 }
 
-/** Votes until min(3, finishers) winners are voted or nobody is left. */
+/** Votes until the draw's winner count is voted or nobody is left. */
 async function advanceVotes(db, doc, o) {
 	// v1 draws (before winner_rule) kept their fixed 3.
 	const slots = doc.winner_rule ? doc.winner_rule.winners : Math.min(3, doc.candidates.length);
@@ -586,7 +738,8 @@ async function advanceVotes(db, doc, o) {
 		if (o.timeUp()) return { finished: false };
 
 		// Resume a claimed vote: it either landed (record it) or is re-sent after a grace period.
-		if (c.status === 'voting' && c.post) {
+		const resuming = c.status === 'voting' && !!c.post;
+		if (resuming) {
 			const content = await o.chain.getContent(c.post.author, c.post.permlink);
 			if (hasVoted(content, o.voter)) {
 				c.status = 'voted'; c.voted_at = c.voted_at || new Date(o.nowMs).toISOString();
@@ -599,8 +752,10 @@ async function advanceVotes(db, doc, o) {
 
 		let post = c.status === 'voting' ? c.post : null;
 		if (!post) {
-			post = await pickPost(o.chain, c.username, doc.challenge_id,
-				Object.assign({}, o, { skip: c.bad_posts, roundStartMs: Date.parse(doc.window.start), roundTitle: doc.challenge_title }));
+			// v1 draws finish with the selection they were published under.
+			const pick = doc.algorithm === 'arena-spotlight-v1' ? pickPostV1 : pickPost;
+			post = await pick(o.chain, c.username, doc.challenge_id,
+				Object.assign({}, o, { skip: c.bad_posts, roundStartMs: Date.parse(doc.window.start) }));
 		}
 		if (!post) {
 			if (!c.waiting_since) c.waiting_since = new Date(o.nowMs).toISOString();
@@ -626,11 +781,16 @@ async function advanceVotes(db, doc, o) {
 		try {
 			const r = await o.chain.vote({ voter: o.voter, author: post.author, permlink: post.permlink, weight: o.voteWeight });
 			c.status = 'voted'; c.tx_id = (r && (r.id || r.trx_id)) || null; c.voted_at = new Date(o.nowMs).toISOString();
+			o.votedKeys.add(postKey(post));
 			o.log(`arena spotlight: voted @${post.author}/${post.permlink} for ${doc.challenge_id}`);
 		} catch (e) {
 			const msg = (e && e.message) || String(e);
-			if (/identical|already voted/i.test(msg)) {
+			if (/identical|already voted/i.test(msg) && resuming) {
+				// Our own earlier broadcast landed after all.
 				c.status = 'voted'; c.voted_at = new Date(o.nowMs).toISOString();
+			} else if (/identical|already voted/i.test(msg)) {
+				// A fresh pick someone (another round's spotlight) already voted: not ours, pick again.
+				dropPost(c, msg);
 			} else {
 				c.vote_attempts = (c.vote_attempts || 0) + 1;
 				o.log(`arena spotlight: vote for @${c.username} on ${doc.challenge_id} failed (${c.vote_attempts}): ${msg}`);
@@ -806,7 +966,8 @@ function publicView(doc) {
 		algorithm: doc.algorithm === 'arena-spotlight-v1'
 			? { version: doc.algorithm, description: ALGORITHM_V1 }
 			: { version: ALGORITHM_VERSION, description: ALGORITHM },
-		winner_rule: doc.winner_rule || { winners_per_5: null, max_winners: 3, min_winners: 1, winners: Math.min(3, cands.length) },
+		winner_rule: doc.winner_rule
+			|| (doc.algorithm === 'arena-spotlight-v1' ? { winners_per_5: null, max_winners: 3, min_winners: 1, winners: Math.min(3, cands.length) } : null),
 		finishers: Array.isArray(doc.finishers) ? doc.finishers : [],
 		excluded_count: Number.isInteger(doc.excluded_count) ? doc.excluded_count : 0,
 		exclusion_rules: EXCLUSION_RULES,
@@ -866,6 +1027,7 @@ function createHiveAdapter({ client, key, account, votingPowerPct }) {
 			return r && r.block && r.block.block_id;
 		},
 		getContent: (author, permlink) => client.call('condenser_api', 'get_content', [author, permlink]),
+		getAccountPosts: (user) => bridge('get_account_posts', { sort: 'posts', account: user, limit: 20 }), // v1 draws only
 		getAccountComments: (user, start) => bridge('get_account_posts', Object.assign(
 			{ sort: 'comments', account: user, limit: 50 },
 			start ? { start_author: start.author, start_permlink: start.permlink } : {})),
