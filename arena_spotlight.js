@@ -33,6 +33,8 @@
  *      next finisher in the seeded order takes the slot. A comment history that could not
  *      be read is not "nothing": it never starts or expires that clock; only 7 days of
  *      unreadable history (lookup_failed_since) skips the winner.
+ *      A winner who starts waiting gets one "You've been drawn" notice (inbox + push,
+ *      type arena_spotlight, linking to the round page) when the caller passes notify.
  * A reply voted in this sweep is never picked again for another round, and an "already
  * voted" error drops that reply unless it is the very post our earlier claim broadcast.
  * Draws made under v1 finish with the v1 selection (pickPostV1).
@@ -309,10 +311,55 @@ const PREFILL = new RegExp(
 const PREFILL_TAIL = /—\s*[^—\n]{0,40}?:\s*(?:https?:\/\/)?(?:www\.)?actifit\.io\/arena\/?/gi;
 const PREFILL_MAX_DETAIL = 60; // routine title + level; a longer text there is the user's
 
+// Routine titles in every language (arena_routines/*.json title + i18n.*.title) and the
+// level names the site and apps write next to them (web lang Arena_Level_*, Android
+// arena_level_*). A prefill detail whose letters and digits are exactly a title, or a
+// title plus a level name (either order), is prefill whatever its brackets, separator
+// (" (Hard)", " · Hard", " - Hard"), punctuation, emoji or length. Anything else there
+// is the user's text. KEEP IN STEP with the site (actifit-landingpage
+// utils/arenaSpotlight.js ROUTINE_TITLES / LEVEL_NAMES) and Android.
+const LEVEL_NAMES = Object.freeze([
+	'Easy', 'Standard', 'Hard', 'سهل', 'عادي', 'صعب', 'Leicht', 'Schwer', 'Fácil', 'Estándar', 'Difícil', 'Facile', 'Difficile', 'आसान', 'सामान्य', 'कठिन', 'やさしい', '標準', 'きつい', 'Łatwy', 'Standardowy', 'Trudny', 'Padrão', 'Лёгкий', 'Стандартный', 'Сложный', 'Kolay', 'Standart', 'Zor', 'Легкий', 'Стандартний', 'Складний', '简单', '标准', '困难', '쉬움', '보통', '어려움', 'Makkelijk', 'Standaard', 'Zwaar', 'Normal', 'Rọrùn', 'Àárín', 'Le',
+]);
+const titleKey = (t) => String(t || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+let prefillDetailKeys = null;
+/** Every routine title (all languages), read once per process (a deploy restarts it). */
+function routineTitles() {
+	const out = new Set();
+	const fs = require('fs');
+	const path = require('path');
+	const dir = require('./arena_routines').ROUTINES_DIR;
+	let files = [];
+	try { files = fs.readdirSync(dir).filter((x) => x.endsWith('.json')); } catch (e) { console.error('arena spotlight: cannot read routines for prefill titles: ' + e.message); }
+	for (const f of files) {
+		try {
+			const r = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+			for (const t of [r.title, ...Object.values(r.i18n || {}).map((x) => x && x.title)]) if (t && titleKey(t)) out.add(String(t));
+		} catch (e) { console.error('arena spotlight: routine ' + f + ' skipped for prefill titles: ' + e.message); }
+	}
+	return out;
+}
+function knownRoutineTitle(detail, titles) {
+	let keys = prefillDetailKeys;
+	if (titles || !keys) {
+		keys = new Set();
+		const levels = LEVEL_NAMES.map(titleKey).filter(Boolean);
+		for (const t of (titles || routineTitles())) {
+			const k = titleKey(t);
+			keys.add(k);
+			for (const l of levels) { keys.add(k + l); keys.add(l + k); }
+		}
+		if (!titles && keys.size) prefillDetailKeys = keys; // an unreadable folder retries next time
+	}
+	const d = titleKey(detail);
+	return d !== '' && keys.has(d);
+}
+
 function stripPrefill(text) {
 	return text
 		.replace(PREFILL, (m, detail) => {
 			const d = detail.trim();
+			if (knownRoutineTitle(d)) return ' ';
 			return d.length <= PREFILL_MAX_DETAIL && !/[.!?。！？؟]/.test(d) ? ' ' : ' ' + detail + ' ';
 		})
 		.replace(PREFILL_TAIL, ' '); // a tail left without its head
@@ -517,6 +564,47 @@ async function findBlockAtOrAfter(chain, targetMs) {
  * It is not "no reply": the winner keeps waiting and the 48h skip clock does not run out on it.
  */
 const LOOKUP_FAILED = Object.freeze({ lookupFailed: true });
+
+/**
+ * "You've been drawn": once per (round, winner), to a winner who has no votable Actifit
+ * thread reply yet, so they know a vote is waiting for one. Claimed on the candidate
+ * (notified_at) before sending, released again if the send throws so the next sweep
+ * retries. `o.notify` is app.js's arena notifier (null = arena notifications off).
+ */
+const TYPE_DRAWN = 'arena_spotlight';
+const DRAWN_MIN_LEFT_MS = 2 * HOUR; // too late to act on: do not tell them "by <minutes from now>"
+function drawnMessage(doc, deadlineMs) {
+	const when = new Date(deadlineMs).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+	// challenge_title is quotableTitle(): null unless official + public, already capped.
+	const round = doc.challenge_title ? '"' + doc.challenge_title + '"' : 'your Arena round';
+	return 'You\'ve been drawn in the Arena Spotlight for ' + round
+		+ '! Post a short thread from Actifit about your training, in your own words, by ' + when + ' to receive Actifit\'s vote.';
+}
+async function notifyDrawn(db, doc, c, o) {
+	if (typeof o.notify !== 'function' || c.notified_at) return;
+	const deadlineMs = Date.parse(c.waiting_since) + o.waitMs;
+	if (deadlineMs - o.nowMs < DRAWN_MIN_LEFT_MS) { o.log(`arena spotlight: drawn notice for @${c.username} on ${doc.challenge_id} not sent: under 2h left`); return; }
+	// Claim first (never twice); a crash right after the claim loses this one notice.
+	c.notified_at = new Date(o.nowMs).toISOString();
+	await saveCandidates(db, doc, o);
+	let delivered;
+	try {
+		delivered = await o.notify({
+			user: c.username, type: TYPE_DRAWN, category: 'arena',
+			details: drawnMessage(doc, deadlineMs),
+			url: 'https://actifit.io/arena/' + encodeURIComponent(doc.challenge_id) + '?spotlight=1',
+		});
+	} catch (e) {
+		o.log(`arena spotlight: drawn notice for @${c.username} on ${doc.challenge_id} failed: ${e && e.message}`);
+		delivered = false;
+	}
+	// utils.sendNotification never throws: false = not stored/sent (DB error or the user's
+	// notifications are off). Release, so the next sweep tries again, as arena_notify does.
+	if (delivered === false) {
+		delete c.notified_at;
+		await saveCandidates(db, doc, o).catch((e) => o.log(`arena spotlight: releasing the drawn notice for @${c.username} failed: ${e && e.message}`));
+	}
+}
 
 /** dhive keeps a Hivemind assert's real reason in jse_info/data, not in message. */
 function rpcErrorText(e) {
@@ -848,6 +936,7 @@ async function advanceVotes(db, doc, o) {
 				c.status = 'waiting';
 			}
 			await saveCandidates(db, doc, o);
+			if (c.status === 'waiting') await notifyDrawn(db, doc, c, o);
 			if (holds(c)) held++;
 			continue;
 		}
@@ -1158,6 +1247,11 @@ module.exports = {
 	findBlockAtOrAfter,
 	pickPost,
 	LOOKUP_FAILED,
+	knownRoutineTitle,
+	routineTitles,
+	LEVEL_NAMES,
+	TYPE_DRAWN,
+	drawnMessage,
 	runSpotlight,
 	publicView,
 	getLatest,

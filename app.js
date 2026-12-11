@@ -1591,6 +1591,8 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 								chain: arenaSpotlightChain,
 								// Same blacklist the site and apps use to flag hacked/phishing accounts.
 								isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+								// "You've been drawn" notices (inbox + push, 'arena' category).
+								notify: arenaNotifyUser,
 								log: (m) => utils.log(m, 'arena'),
 							}));
 						if (spot.rounds) utils.log('arena spotlight: ' + JSON.stringify(spot), 'arena');
