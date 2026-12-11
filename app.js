@@ -3383,6 +3383,8 @@ const modHandlers = modActions.createHandlers({
 	isModerator: (u) => isModerator(u),
 	// keys in this server's config (it signs as @actifit and other service accounts) never approve
 	isServerKey: modActions.serverKeyChecker(() => config),
+	// @actifit, @actifit.* and every account this config acts as: their keys live on servers
+	isServiceAccount: modActions.serviceAccountChecker(() => config),
 });
 app.post('/modActionChallenge', modSignedRateLimit, checkHdrs, keyRotationGate, modHandlers.challenge);
 app.post('/modAction', modSignedRateLimit, checkHdrs, keyRotationGate, modHandlers.execute);

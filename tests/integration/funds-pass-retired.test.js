@@ -18,6 +18,8 @@ for (const m of ['node:fs', 'fs']) {
 				if (path.basename(p) !== 'config.json') return actual.readFileSync(p, o);
 				const cfg = JSON.parse(actual.readFileSync(path.join(__dirname, '../test-config.json'), 'utf8'));
 				Object.assign(cfg, { mongo_uri: MONGO_URI, mongo_local: MONGO_URI, db_name: DB_NAME });
+				// a key this server holds, also on alice's active authority (see the modAction test)
+				cfg.test_server_active_key = jest.requireActual('@hiveio/dhive').PrivateKey.fromSeed('funds-pass-retired-server').toString();
 				return JSON.stringify(cfg);
 			}),
 		};
@@ -43,6 +45,7 @@ jest.doMock('sscjs', () => jest.fn(() => ({ find: jest.fn(() => Promise.resolve(
 const dhive = jest.requireActual('@hiveio/dhive');
 const KEY = dhive.PrivateKey.fromSeed('funds-pass-retired-alice');
 const ACTIVE = dhive.PrivateKey.fromSeed('funds-pass-retired-alice-active');
+const SERVER = dhive.PrivateKey.fromSeed('funds-pass-retired-server');
 const pub = (k) => k.createPublic().toString();
 const sign = (k, msg) => k.sign(dhive.cryptoUtils.sha256(Buffer.from(msg, 'utf8'))).toString();
 const modActions = require('../../mod_actions');
@@ -65,7 +68,7 @@ const RETIRED = { error: 'Funds passwords have been retired. Your login session 
 		app = require('../../app');
 		express.application.listen = listen;
 		const utils = require('../../utils');
-		utils.getAccountData = jest.fn(async (u) => ({ HIVE: u === 'alice' ? { name: 'alice', posting: { weight_threshold: 1, account_auths: [], key_auths: [[pub(KEY), 1]] }, active: { weight_threshold: 1, account_auths: [], key_auths: [[pub(ACTIVE), 1]] } } : null }));
+		utils.getAccountData = jest.fn(async (u) => ({ HIVE: u === 'alice' ? { name: 'alice', posting: { weight_threshold: 1, account_auths: [], key_auths: [[pub(KEY), 1]] }, active: { weight_threshold: 1, account_auths: [], key_auths: [[pub(ACTIVE), 1], [pub(SERVER), 1]] } } : null }));
 		mc = await MongoClient.connect(MONGO_URI);
 		db = mc.db(DB_NAME);
 		// wait until app.js has connected to MongoDB and answers a DB-backed route
@@ -241,13 +244,18 @@ const RETIRED = { error: 'Funds passwords have been retired. Your login session 
 			// the nonce was used up by the failed try
 			const late = await post('/modAction', { nonce: ch.body.nonce, signature: sign(ACTIVE, ch.body.message) });
 			expect(late.status).toBe(403);
+			// a key this server holds never approves, even when it is on the moderator's authority
+			const chs = await post('/modActionChallenge', { targetAction: 'ban', banuser: 'bob', ban_length: '30', ban_reason: 'spam' });
+			const serverKey = await post('/modAction', { nonce: chs.body.nonce, signature: sign(SERVER, chs.body.message) });
+			expect(serverKey.status).toBe(403);
+			expect(await db.collection('team_transactions').countDocuments({ result: 'refused: signed with a server-held key', signed_by: pub(SERVER) })).toBe(1);
 			// the posting key is not enough
 			const chp = await post('/modActionChallenge', { targetAction: 'ban', banuser: 'bob', ban_length: '30', ban_reason: 'spam' });
 			const posting = await post('/modAction', { nonce: chp.body.nonce, signature: sign(KEY, chp.body.message) });
 			expect(posting.status).toBe(403);
 			expect(await db.collection('banned_accounts').countDocuments({})).toBe(0);
 			// refusals are kept for review
-			expect(await db.collection('team_transactions').countDocuments({ result: /^refused/ })).toBe(2);
+			expect(await db.collection('team_transactions').countDocuments({ result: /^refused/ })).toBe(3);
 			await db.collection('team_transactions').deleteMany({});
 
 			const ch2 = await post('/modActionChallenge', { targetAction: 'ban', banuser: 'bob', ban_length: '30', ban_reason: 'spam' });

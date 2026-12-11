@@ -10,8 +10,10 @@
  *     of the moderator's CURRENT ACTIVE keys, read from the chain, over that exact message.
  *     Active, not posting: posting keys are shared with many Hive apps and could be typed
  *     into this server's posting-key login. A key that is ALSO in the posting authority, or
- *     that this server itself holds (its config signs as @actifit and other service
- *     accounts), never approves: whoever takes the server must not be able to moderate.
+ *     that this server itself holds, never approves; and Actifit's SERVICE accounts (@actifit,
+ *     @actifit.*, and every account this config acts as) cannot moderate at all, because
+ *     their keys live on servers (api, api2, the voter, post-creator): whoever takes one of
+ *     them must not be able to moderate.
  *     The server then performs the stored action - never fields from the second request.
  * A signature therefore approves one action, once, for a short time.
  */
@@ -59,10 +61,10 @@ function normalizeAction(body) {
 			if (!user) return { error: 'Enter a valid Hive account to ban' };
 			const length = text(b.ban_length);
 			if (length === null || !/^\d{1,6}$/.test(length)) return { error: 'Ban length must be a whole number' };
-			// checked as typed, then runs of spaces collapsed (a long pad could wrap in Keychain
-			// so the rest reads like a separate field)
+			// checked as typed, then every run of spaces (Unicode ones too) becomes one space: a
+			// long pad could wrap in Keychain so the rest reads like a separate field
 			const raw = cleanLine(b.ban_reason, 300);
-			const reason = raw && raw.replace(/ {2,}/g, ' ');
+			const reason = raw && raw.replace(/\s+/gu, ' ');
 			if (!reason) return { error: 'Enter a ban reason: one line of plain text, up to 300 characters' };
 			return { action, params: { user, ban_length: length, ban_reason: reason } };
 		}
@@ -126,19 +128,46 @@ function verifyActiveSignature(account, message, signatureHex) {
  */
 function serverKeyChecker(getConfig) {
 	let keys = null;
-	const collect = (v, out, depth) => {
-		if (depth > 5 || v === null || v === undefined) return;
+	const WIF = /5[HJK][1-9A-HJ-NP-Za-km-z]{49}/g;
+	const collect = (v, out, seen) => {
 		if (typeof v === 'string') {
-			if (/^5[HJK][1-9A-HJ-NP-Za-km-z]{49}$/.test(v)) {
-				try { out.add(dhive.PrivateKey.fromString(v).createPublic().toString()); } catch (e) { /* not a key */ }
+			for (const m of v.match(WIF) || []) {
+				try { out.add(dhive.PrivateKey.fromString(m).createPublic().toString()); } catch (e) { /* not a key */ }
 			}
 			return;
 		}
-		if (typeof v === 'object') for (const k of Object.keys(v)) collect(v[k], out, depth + 1);
+		if (v && typeof v === 'object' && !seen.has(v)) {
+			seen.add(v);
+			for (const k of Object.keys(v)) collect(v[k], out, seen);
+		}
 	};
 	return (pub) => {
-		if (!keys) { keys = new Set(); collect(getConfig(), keys, 0); }
+		if (!keys) {
+			const found = new Set();
+			collect(getConfig(), found, new Set()); // throws -> the caller refuses; nothing cached
+			keys = found;
+		}
 		return keys.has(pub);
+	};
+}
+
+/**
+ * Builds isServiceAccount(name): @actifit, @actifit.<anything>, and every account name this
+ * server's config acts as (fields named account / *_account). Read on first use.
+ */
+function serviceAccountChecker(getConfig) {
+	let names = null;
+	return (name) => {
+		if (/^actifit($|\.)/.test(name)) return true;
+		if (!names) {
+			const cfg = getConfig() || {};
+			const found = new Set();
+			for (const k of Object.keys(cfg)) {
+				if ((k === 'account' || /_account$/.test(k)) && typeof cfg[k] === 'string') found.add(cfg[k].toLowerCase());
+			}
+			names = found;
+		}
+		return names.has(name);
 	};
 }
 
@@ -204,11 +233,16 @@ async function perform(db, moderator, action, params) {
  * @param {(username) => Promise<object|null>} deps.getAccount   the Hive account from chain
  * @param {(username) => Promise<boolean>} deps.isModerator
  */
-function createHandlers({ getDb, getAccount, isModerator, isServerKey = () => false, log = console.log }) {
+function createHandlers({ getDb, getAccount, isModerator, isServerKey = () => false, isServiceAccount = () => false, log = console.log }) {
 	async function moderatorOf(req, res) {
 		const moderator = req.user && req.user._id;
 		if (typeof moderator !== 'string' || !(await isModerator(moderator))) {
 			res.status(403).send({ error: 'Account does not have proper privileges' });
+			return null;
+		}
+		if (isServiceAccount(moderator)) {
+			log('modAction refused: service account @' + moderator + ' cannot moderate');
+			res.status(403).send({ error: 'Actifit service accounts cannot perform moderator actions. Use your personal account.' });
 			return null;
 		}
 		return moderator;
@@ -245,13 +279,19 @@ function createHandlers({ getDb, getAccount, isModerator, isServerKey = () => fa
 			const audit = getDb().collection('team_transactions');
 			const entry = Object.assign({}, c.params, { moderator, action: c.action, date: new Date() });
 			let signer = verifyActiveSignature(acct, actionMessage(moderator, c._id, c.action, c.params), body.signature);
-			if (signer && isServerKey(signer)) {
-				log('modAction refused for ' + moderator + ': signed with a key this server holds');
+			let refusal = 'refused: signature does not match a current active key';
+			let serverHeld = false;
+			try { serverHeld = !!signer && isServerKey(signer); } catch (e) { serverHeld = true; } // fail closed
+			if (serverHeld) {
+				// the clearest sign that a server was taken: keep it apart in the audit
+				log('SECURITY modAction refused for ' + moderator + ': signed with a key this server holds');
+				refusal = 'refused: signed with a server-held key';
+				entry.signed_by = signer;
 				signer = null;
 			}
 			if (!signer) {
 				// kept for review: a forged moderator session would show up here
-				await audit.insertOne(Object.assign(entry, { result: 'refused: signature does not match a current active key' }))
+				await audit.insertOne(Object.assign(entry, { result: refusal }))
 					.catch((err) => log('modAction audit insert failed - ' + (err && err.message ? err.message : err)));
 				log('modAction refused for ' + moderator + ': signature does not match a current active key');
 				return res.status(403).send({ error: 'The Keychain approval did not match. Approve it with your active key.' });
@@ -279,6 +319,6 @@ function createHandlers({ getDb, getAccount, isModerator, isServerKey = () => fa
 }
 
 module.exports = {
-	createHandlers, serverKeyChecker, normalizeAction, actionMessage, createChallenge, consumeChallenge, perform, verifyActiveSignature,
+	createHandlers, serverKeyChecker, serviceAccountChecker, normalizeAction, actionMessage, createChallenge, consumeChallenge, perform, verifyActiveSignature,
 	ENABLED_ACTIONS, CHALLENGE_TTL_MS,
 };

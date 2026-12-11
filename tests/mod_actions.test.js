@@ -28,6 +28,7 @@ describe('normalizeAction', () => {
 
 	test('ban reasons collapse runs of spaces; links with a user or password part are refused', () => {
 		expect(m.normalizeAction({ targetAction: 'ban', banuser: 'bob', ban_length: '1', ban_reason: 'spam' + ' '.repeat(280) + 'user: carol' }).params.ban_reason).toBe('spam user: carol');
+		expect(m.normalizeAction({ targetAction: 'ban', banuser: 'bob', ban_length: '1', ban_reason: 'spam' + '\u3000'.repeat(60) + 'action:\u00a0unban' }).params.ban_reason).toBe('spam action: unban');
 		expect(m.normalizeAction({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'https://a@evil.com/x' }).error).toBeTruthy();
 	});
 
@@ -86,5 +87,23 @@ describe('verifyActiveSignature', () => {
 		expect(isServerKey(pub(posting))).toBe(true);
 		expect(isServerKey(pub(dhive.PrivateKey.fromSeed('someone-else')))).toBe(false);
 		expect(getConfig).toHaveBeenCalledTimes(1);
+	});
+	test('serverKeyChecker finds keys padded, embedded, or nested deep; a config read error is not cached', () => {
+		let deep = { k: ' ' + active.toString() + '\n' };
+		for (let i = 0; i < 10; i++) deep = { d: deep };
+		const cfg = { deep, list: ['user:' + posting.toString()] };
+		cfg.self = cfg; // cycles are fine
+		const isServerKey = m.serverKeyChecker(() => cfg);
+		expect(isServerKey(pub(active))).toBe(true);
+		expect(isServerKey(pub(posting))).toBe(true);
+		let calls = 0;
+		const flaky = m.serverKeyChecker(() => { if (calls++ === 0) throw new Error('not loaded'); return { k: active.toString() }; });
+		expect(() => flaky(pub(active))).toThrow();
+		expect(flaky(pub(active))).toBe(true);
+	});
+	test('serviceAccountChecker: @actifit, @actifit.*, and every account the config acts as', () => {
+		const isService = m.serviceAccountChecker(() => ({ account: 'actifit', pay_account: 'Actifit.Pay', signup_account: 'acti.signer', flag_signal_accounts: ['spaminator'], other: 'bob' }));
+		for (const n of ['actifit', 'actifit.funds', 'actifit.exchange', 'acti.signer']) expect(isService(n)).toBe(true);
+		for (const n of ['mcfarhat', 'actifitfan', 'spaminator', 'bob']) expect(isService(n)).toBe(false);
 	});
 });
