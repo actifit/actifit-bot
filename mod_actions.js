@@ -7,17 +7,20 @@
  *     action's fields, stores them under a single-use nonce, and returns a message that
  *     spells out the action.
  *  2. POST /modAction (logged in) with { nonce, signature }: the signature must be by one
- *     of the moderator's CURRENT posting keys, read from the chain, over that exact message.
+ *     of the moderator's CURRENT ACTIVE keys, read from the chain, over that exact message.
+ *     Active, not posting: posting keys are shared with many Hive apps and could be typed
+ *     into this server's posting-key login, while active keys never reach it.
  *     The server then performs the stored action - never fields from the second request.
  * A signature therefore approves one action, once, for a short time.
  */
 
 const crypto = require('crypto');
-const { verifyPostingSignature } = require('./login_challenge');
+const dhive = require('@hiveio/dhive');
 
 const CHALLENGE_TTL_MS = 3 * 60 * 1000;
 const COLLECTION = 'mod_action_challenges';
-const HIVE_NAME = /^(?=.{3,16}$)[a-z][a-z0-9-]*[a-z0-9](\.[a-z][a-z0-9-]*[a-z0-9])*$/;
+// Hive account names: 3-16 characters, dot-separated segments of at least 3
+const HIVE_NAME = /^(?=.{3,16}$)[a-z][a-z0-9-]+[a-z0-9](\.[a-z][a-z0-9-]+[a-z0-9])*$/;
 
 // Actions that can run today. 'reward' (votes from the rewards account) and 'freesignup'
 // (free account codes) stay off until they get their own limits.
@@ -25,10 +28,11 @@ const ENABLED_ACTIONS = new Set(['ban', 'unban', 'verifynewbie']);
 const KNOWN_ACTIONS = new Set(['ban', 'unban', 'verifynewbie', 'reward', 'freesignup']);
 
 const text = (v) => (typeof v === 'string' ? v.trim() : null);
-// single line, no control characters, so the signed message cannot be made ambiguous
+// one line of visible text: no control, format (bidi), line or paragraph separator
+// characters, so what Keychain shows the moderator reads exactly as the action
 const cleanLine = (v, max) => {
 	const s = text(v);
-	if (s === null || s.length > max || /[\u0000-\u001f\u007f]/.test(s)) return null;
+	if (s === null || s.length > max || /[\p{C}\p{Zl}\p{Zp}]/u.test(s)) return null;
 	return s;
 };
 const account = (v) => {
@@ -84,6 +88,25 @@ function actionMessage(moderator, nonce, action, params) {
 	return lines.join('\n');
 }
 
+/**
+ * The public key that signed `message`, if it is one of the account's current ACTIVE keys
+ * with enough weight on its own; otherwise null.
+ */
+function verifyActiveSignature(account, message, signatureHex) {
+	if (!account || !account.active || !Array.isArray(account.active.key_auths)) return null;
+	if (typeof signatureHex !== 'string' || !/^[0-9a-f]{130}$/i.test(signatureHex)) return null;
+	let pub;
+	try {
+		const digest = dhive.cryptoUtils.sha256(Buffer.from(message, 'utf8'));
+		pub = dhive.Signature.fromString(signatureHex).recover(digest).toString();
+	} catch (err) {
+		return null;
+	}
+	const threshold = Number(account.active.weight_threshold) || 1;
+	const match = account.active.key_auths.find(([key, weight]) => key === pub && Number(weight) >= threshold);
+	return match ? pub : null;
+}
+
 let ttlIndexReady = null;
 
 async function createChallenge(db, moderator, action, params, now = Date.now) {
@@ -114,19 +137,21 @@ async function perform(db, moderator, action, params) {
 		case 'ban': {
 			const existing = await db.collection('banned_accounts').findOne({ user: params.user, ban_status: 'active' });
 			if (existing) return { status: '@' + params.user + ' is already banned' };
+			// who banned whom stays in team_transactions: /banned_users publishes these rows
 			await db.collection('banned_accounts').insertOne({
 				user: params.user, ban_date: new Date(), ban_length: params.ban_length,
-				ban_status: 'active', ban_reason: params.ban_reason, banned_by: moderator,
+				ban_status: 'active', ban_reason: params.ban_reason,
 			});
 			return { status: 'success' };
 		}
 		case 'unban': {
 			const r = await db.collection('banned_accounts').updateMany(
-				{ user: params.user, ban_status: 'active' }, { $set: { ban_status: 'inactive', unbanned_by: moderator, unban_date: new Date() } });
+				{ user: params.user, ban_status: 'active' }, { $set: { ban_status: 'inactive', unban_date: new Date() } });
 			const n = r && typeof r.modifiedCount === 'number' ? r.modifiedCount : null;
 			return { status: n === 0 ? '@' + params.user + ' was not banned' : 'success' };
 		}
 		case 'verifynewbie': {
+			if (await db.collection('verified_newbie').findOne({ user: params.user })) return { status: '@' + params.user + ' is already verified' };
 			await db.collection('verified_newbie').insertOne({
 				user: params.user, verify_date: new Date(), sm_verif_lnk: params.verif_link, verif_mod: moderator,
 			});
@@ -181,15 +206,20 @@ function createHandlers({ getDb, getAccount, isModerator, log = console.log }) {
 			if (!c) return res.status(403).send({ error: 'This approval expired. Please try again.' });
 			if (!ENABLED_ACTIONS.has(c.action)) return res.status(503).send({ error: 'This moderator action is not available yet.' });
 			const acct = await getAccount(moderator);
-			if (!acct || !acct.posting) return res.status(503).send({ error: 'Please try again shortly.' });
-			const signer = verifyPostingSignature(acct, actionMessage(moderator, c._id, c.action, c.params), body.signature);
+			if (!acct || !acct.active) return res.status(503).send({ error: 'Please try again shortly.' });
+			const audit = getDb().collection('team_transactions');
+			const entry = Object.assign({}, c.params, { moderator, action: c.action, date: new Date() });
+			const signer = verifyActiveSignature(acct, actionMessage(moderator, c._id, c.action, c.params), body.signature);
 			if (!signer) {
-				log('modAction refused for ' + moderator + ': signature does not match a current posting key');
-				return res.status(403).send({ error: 'The Keychain approval did not match. Please try again.' });
+				// kept for review: a forged moderator session would show up here
+				await audit.insertOne(Object.assign(entry, { result: 'refused: signature does not match a current active key' }));
+				log('modAction refused for ' + moderator + ': signature does not match a current active key');
+				return res.status(403).send({ error: 'The Keychain approval did not match. Approve it with your active key.' });
 			}
+			// logged before acting, so an action never runs unrecorded
+			const { insertedId } = await audit.insertOne(Object.assign(entry, { signed_by: signer, result: 'pending' }));
 			const result = await perform(getDb(), moderator, c.action, c.params);
-			await getDb().collection('team_transactions').insertOne(Object.assign(
-				{ moderator, action: c.action, date: new Date(), signed_by: signer, result: result.status }, c.params));
+			await audit.updateOne({ _id: insertedId }, { $set: { result: result.status } });
 			log('modAction ' + c.action + ' by ' + moderator + ' on @' + c.params.user + ': ' + result.status);
 			return res.send(result);
 		} catch (err) {
@@ -202,6 +232,6 @@ function createHandlers({ getDb, getAccount, isModerator, log = console.log }) {
 }
 
 module.exports = {
-	createHandlers, normalizeAction, actionMessage, createChallenge, consumeChallenge, perform,
+	createHandlers, normalizeAction, actionMessage, createChallenge, consumeChallenge, perform, verifyActiveSignature,
 	ENABLED_ACTIONS, CHALLENGE_TTL_MS,
 };
