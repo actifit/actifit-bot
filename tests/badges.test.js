@@ -169,6 +169,17 @@ describe('reportStats', () => {
 		expect(s.videoReports).toBe(1);
 	});
 
+	test('iOS videos count: iOS wraps the video one level deeper as video.video.info', () => {
+		const s = b.reportStats([
+			post('20261101', { video: { video: { info: { author: 'alice', permlink: 'p1' }, content: {} } } }),
+			post('20261102', { video: { video: { info: { author: 'bob', permlink: 'p2' } } } }),
+			post('20261103', { video: { video: { info: { author: 'alice', permlink: { $regex: 'x' } } } } }),
+			post('20261104', { video: { video: 'x' } }),
+			post('20261105', { video: { info: { author: 'alice', permlink: 'p5' } } }),
+		], NOW, 'alice');
+		expect(s.videoReports).toBe(2);
+	});
+
 	test('the limited window counts the days reports were received', () => {
 		const s = b.reportStats([
 			post('20261125'),
