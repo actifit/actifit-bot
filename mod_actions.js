@@ -151,20 +151,33 @@ function serverKeyChecker(getConfig) {
 	};
 }
 
+// Team, test and service accounts. They never moderate: moderators act from personal accounts.
+const SERVICE_ACCOUNTS = new Set(['arabpromovault', 'vevita']);
+
 /**
- * Builds isServiceAccount(name): @actifit, @actifit.<anything>, and every account name this
- * server's config acts as (fields named account / *_account). Read on first use.
+ * Builds isServiceAccount(name): @actifit, @actifit.<anything>, SERVICE_ACCOUNTS, and every
+ * account name found in this server's config under a key that mentions an account
+ * (account, *_account, *_accounts, *acct*), at any depth. Read on first use.
  */
 function serviceAccountChecker(getConfig) {
 	let names = null;
-	return (name) => {
-		if (/^actifit($|\.)/.test(name)) return true;
+	const NAME = /^[a-z][a-z0-9.-]{2,15}$/;
+	const collect = (key, v, out, seen) => {
+		if (typeof v === 'string') {
+			if (/acc(oun)?t/i.test(key) && NAME.test(v.toLowerCase())) out.add(v.toLowerCase());
+			return;
+		}
+		if (v && typeof v === 'object' && !seen.has(v)) {
+			seen.add(v);
+			for (const k of Object.keys(v)) collect(Array.isArray(v) ? key : k, v[k], out, seen);
+		}
+	};
+	return (raw) => {
+		const name = String(raw).toLowerCase();
+		if (/^actifit($|\.)/.test(name) || SERVICE_ACCOUNTS.has(name)) return true;
 		if (!names) {
-			const cfg = getConfig() || {};
 			const found = new Set();
-			for (const k of Object.keys(cfg)) {
-				if ((k === 'account' || /_account$/.test(k)) && typeof cfg[k] === 'string') found.add(cfg[k].toLowerCase());
-			}
+			collect('', getConfig() || {}, found, new Set());
 			names = found;
 		}
 		return names.has(name);

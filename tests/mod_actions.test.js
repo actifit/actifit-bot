@@ -104,6 +104,11 @@ describe('verifyActiveSignature', () => {
 	test('serviceAccountChecker: @actifit, @actifit.*, and every account the config acts as', () => {
 		const isService = m.serviceAccountChecker(() => ({ account: 'actifit', pay_account: 'Actifit.Pay', signup_account: 'acti.signer', flag_signal_accounts: ['spaminator'], other: 'bob' }));
 		for (const n of ['actifit', 'actifit.funds', 'actifit.exchange', 'acti.signer']) expect(isService(n)).toBe(true);
-		for (const n of ['mcfarhat', 'actifitfan', 'spaminator', 'bob']) expect(isService(n)).toBe(false);
+		for (const n of ['mcfarhat', 'actifitfan', 'bob']) expect(isService(n)).toBe(false);
+	});
+	test('serviceAccountChecker: listed team accounts, any case, nested and listed config accounts', () => {
+		const isService = m.serviceAccountChecker(() => ({ arena_test_accounts: ['tester.one'], deep: { escrow_acct: 'escrow1' }, beneficiaries: [{ account: 'benef1', weight: 100 }] }));
+		for (const n of ['arabpromovault', 'ArabPromoVault', 'ACTIFIT.PAY', 'tester.one', 'escrow1', 'benef1']) expect(isService(n)).toBe(true);
+		expect(isService('mcfarhat')).toBe(false);
 	});
 });
