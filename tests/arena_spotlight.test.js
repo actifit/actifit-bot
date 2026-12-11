@@ -1120,6 +1120,11 @@ describe('prefill detail = a routine title', () => {
 		expect(sp.qualityCheck(pre('Hold Strong routine (finally nailed the plank, so proud of myself today)')).ok).toBe(true);
 		expect(sp.qualityCheck(pre('Hold Strong routine (Hard)') + ' My plank went way longer today and I feel stronger').ok).toBe(true);
 	});
+	test('stripPrefill uses the rule (looser thresholds, so only the strip decides)', () => {
+		const q = { ...sp.DEFAULTS.quality, minWords: 2, minLetters: 10 };
+		expect(sp.qualityCheck(pre('Hold Strong routine!'), q).ok).toBe(false);
+		expect(sp.qualityCheck(pre('Hold Strong routine · Difícil!!'), q).ok).toBe(false);
+	});
 	test('the routine title set (KEEP IN STEP: update the site ROUTINE_TITLES when this changes)', () => {
 		expect([...sp.routineTitles()].sort()).toEqual([
 			'14-Day Mobility routine', 'Hold Strong Routine', 'Hold Strong routine', 'Hold Strong rutini', 'Hold Strong रूटीन',
