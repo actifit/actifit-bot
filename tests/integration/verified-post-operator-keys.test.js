@@ -84,10 +84,43 @@ test.each([
 	expect(posts.insertOne).not.toHaveBeenCalled();
 });
 
-test('metadata that is not an object is refused', async () => {
+test('a full real-shaped Android report with a 3Speak video is stored', async () => {
 	const posts = mockDb.collection('verified_posts');
 	posts.insertOne.mockClear();
-	const r = await request(app).get('/appendVerifiedPost?author=a&permlink=p&verifyParam=' + encodeURIComponent(token) + '&json_metadata=7');
+	const md = { community: ['hive-193552'], step_count: ['8123'], activity_type: ['Walking, Running'], users: ['actifit'],
+		tags: ['hive-193552', 'actifit', 'movetoearn', 'move2earn'], height: ['176'], heightUnit: ['cm'], weight: ['74'],
+		weightUnit: ['kg'], chest: [''], chestUnit: ['cm'], waist: ['84'], waistUnit: ['cm'], thighs: ['54'], thighsUnit: ['cm'],
+		bodyfat: ['17'], timezone: ['2'], actifitUserID: ['u-1v0.18.0'], dataTrackingSource: ['Health Connect'],
+		detailedActivity: ['0000|0100|'], activityDate: ['20261211'],
+		gps_verified: { distance_m: 1200, steps: 1500, route_min: 20 },
+		video: { platform: '3speak', url: 'https://play.3speak.tv/embed?v=alice/abcd1234', reusable: false, thumbnail: 'https://x/t.png',
+			info: { platform: '3speak', author: 'guest123', permlink: 'abcd1234', title: 't', duration: 12.5,
+				sourceMap: [{ type: 'thumbnail', url: 'https://x/t.png' }] } },
+		image: ['https://usermedia.actifit.io/x.jpg'], appType: 'Android', actiCrVal: 'ab12', app: 'actifit/0.18.0' };
+	const r = await request(app).get(url(md));
+	expect(r.text).toBe('{success}');
+	expect(posts.insertOne).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+	['a number', '7'],
+	['a list', '[1]'],
+	['nested deeper than 10 levels', JSON.stringify([...Array(12)].reduce((o) => ({ a: o }), {}))],
+])('metadata that is %s is refused', async (_, raw) => {
+	const posts = mockDb.collection('verified_posts');
+	posts.insertOne.mockClear();
+	const r = await request(app).get('/appendVerifiedPost?author=a&permlink=p&verifyParam=' + encodeURIComponent(token) + '&json_metadata=' + encodeURIComponent(raw));
+	expect(r.text).toBe('{}');
+	expect(posts.insertOne).not.toHaveBeenCalled();
+});
+
+test.each([
+	['author[x]=y&permlink=p'],
+	['author=a&permlink[x]=y'],
+])('an author or permlink that is not text is refused (%s)', async (q) => {
+	const posts = mockDb.collection('verified_posts');
+	posts.insertOne.mockClear();
+	const r = await request(app).get('/appendVerifiedPost?' + q + '&verifyParam=' + encodeURIComponent(token) + '&json_metadata=%7B%7D');
 	expect(r.text).toBe('{}');
 	expect(posts.insertOne).not.toHaveBeenCalled();
 });
