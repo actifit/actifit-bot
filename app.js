@@ -8904,6 +8904,14 @@ app.get('/appendVerifiedPost', async function(req,res){
 			res.send('{}');
 			return;
 		}
+		// json_metadata arrives as a JSON string, so the global operator check never saw inside it
+		if (typeof req.query.author !== 'string' || typeof req.query.permlink !== 'string'
+			|| !json_metadata || typeof json_metadata !== 'object' || Array.isArray(json_metadata)
+			|| hasOperatorKey(json_metadata, 0)) {
+			console.log('appendVerifiedPost: refused a malformed post record for @' + String(req.query.author).slice(0, 20));
+			res.send('{}');
+			return;
+		}
 		let verified_post = {
 			author: req.query.author,
 			permlink: req.query.permlink,

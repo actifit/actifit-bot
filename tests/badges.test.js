@@ -160,6 +160,15 @@ describe('reportStats', () => {
 		expect(s.charityReports).toBe(1);
 	});
 
+	test('a video whose permlink is not text does not count (12-11 probe used a $regex object)', () => {
+		const s = b.reportStats([
+			post('20261101', { video: { info: { author: 'alice', permlink: { $regex: '^actifit-alice' } } } }),
+			post('20261102', { video: { info: { author: 'alice', permlink: ['p1'] } } }),
+			post('20261103', { video: { info: { author: 'alice', permlink: 'p3' } } }),
+		], NOW, 'alice');
+		expect(s.videoReports).toBe(1);
+	});
+
 	test('the limited window counts the days reports were received', () => {
 		const s = b.reportStats([
 			post('20261125'),
