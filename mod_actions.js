@@ -58,7 +58,7 @@ function normalizeAction(body) {
 			const length = text(b.ban_length);
 			if (length === null || !/^\d{1,6}$/.test(length)) return { error: 'Ban length must be a whole number' };
 			const reason = cleanLine(b.ban_reason, 300);
-			if (!reason) return { error: 'Enter a ban reason (one line, up to 300 characters)' };
+			if (!reason) return { error: 'Enter a ban reason: one line of plain text, up to 300 characters' };
 			return { action, params: { user, ban_length: length, ban_reason: reason } };
 		}
 		case 'unban': {
@@ -218,7 +218,13 @@ function createHandlers({ getDb, getAccount, isModerator, log = console.log }) {
 			}
 			// logged before acting, so an action never runs unrecorded
 			const { insertedId } = await audit.insertOne(Object.assign(entry, { signed_by: signer, result: 'pending' }));
-			const result = await perform(getDb(), moderator, c.action, c.params);
+			let result;
+			try {
+				result = await perform(getDb(), moderator, c.action, c.params);
+			} catch (err) {
+				await audit.updateOne({ _id: insertedId }, { $set: { result: 'error' } }).catch(() => {});
+				throw err;
+			}
 			await audit.updateOne({ _id: insertedId }, { $set: { result: result.status } });
 			log('modAction ' + c.action + ' by ' + moderator + ' on @' + c.params.user + ': ' + result.status);
 			return res.send(result);
