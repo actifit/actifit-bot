@@ -18,6 +18,8 @@ for (const m of ['node:fs', 'fs']) {
 				if (path.basename(p) !== 'config.json') return actual.readFileSync(p, o);
 				const cfg = JSON.parse(actual.readFileSync(path.join(__dirname, '../test-config.json'), 'utf8'));
 				Object.assign(cfg, { mongo_uri: MONGO_URI, mongo_local: MONGO_URI, db_name: DB_NAME });
+				// a key this server holds, also on alice's active authority (see the modAction test)
+				cfg.test_server_active_key = jest.requireActual('@hiveio/dhive').PrivateKey.fromSeed('funds-pass-retired-server').toString();
 				return JSON.stringify(cfg);
 			}),
 		};
@@ -42,8 +44,11 @@ jest.doMock('sscjs', () => jest.fn(() => ({ find: jest.fn(() => Promise.resolve(
 
 const dhive = jest.requireActual('@hiveio/dhive');
 const KEY = dhive.PrivateKey.fromSeed('funds-pass-retired-alice');
+const ACTIVE = dhive.PrivateKey.fromSeed('funds-pass-retired-alice-active');
+const SERVER = dhive.PrivateKey.fromSeed('funds-pass-retired-server');
 const pub = (k) => k.createPublic().toString();
 const sign = (k, msg) => k.sign(dhive.cryptoUtils.sha256(Buffer.from(msg, 'utf8'))).toString();
+const modActions = require('../../mod_actions');
 const RETIRED = { error: 'Funds passwords have been retired. Your login session is used instead.', code: 'FUNDS_PASS_RETIRED' };
 
 (MONGO_URI ? describe : describe.skip)('funds passwords retired (real app, real MongoDB)', () => {
@@ -63,7 +68,7 @@ const RETIRED = { error: 'Funds passwords have been retired. Your login session 
 		app = require('../../app');
 		express.application.listen = listen;
 		const utils = require('../../utils');
-		utils.getAccountData = jest.fn(async (u) => ({ HIVE: u === 'alice' ? { name: 'alice', posting: { weight_threshold: 1, account_auths: [], key_auths: [[pub(KEY), 1]] } } : null }));
+		utils.getAccountData = jest.fn(async (u) => ({ HIVE: u === 'alice' ? { name: 'alice', posting: { weight_threshold: 1, account_auths: [], key_auths: [[pub(KEY), 1]] }, active: { weight_threshold: 1, account_auths: [], key_auths: [[pub(ACTIVE), 1], [pub(SERVER), 1]] } } : null }));
 		mc = await MongoClient.connect(MONGO_URI);
 		db = mc.db(DB_NAME);
 		// wait until app.js has connected to MongoDB and answers a DB-backed route
@@ -200,10 +205,112 @@ const RETIRED = { error: 'Funds passwords have been retired. Your login session 
 		});
 	});
 
-	test('/modAction stays disabled for a logged-in account', async () => {
+	test('/modAction: a logged-in account that is not a moderator cannot ban (old request shape)', async () => {
 		const r = await request(app).post('/modAction').set('X-Forwarded-For', nextIp()).set('x-acti-token', token)
 			.send({ targetAction: 'ban', banuser: 'bob', moderator: 'alice', fundsPass: 'x' });
-		expect(r.status).toBe(503);
+		expect(r.status).toBe(403);
+		const c = await request(app).post('/modActionChallenge').set('X-Forwarded-For', nextIp()).set('x-acti-token', token)
+			.send({ targetAction: 'ban', banuser: 'bob', ban_length: '10', ban_reason: 'spam' });
+		expect(c.status).toBe(403);
 		expect(await db.collection('banned_accounts').countDocuments({})).toBe(0);
 	});
+
+	test('/modAction: a moderator session alone cannot ban - the Keychain approval is required', async () => {
+		await db.collection('team').insertOne({ name: 'alice', title: 'moderator', status: 'active' });
+		try {
+			const r = await request(app).post('/modAction').set('X-Forwarded-For', nextIp()).set('x-acti-token', token)
+				.send({ targetAction: 'ban', banuser: 'bob', ban_length: '10', ban_reason: 'spam' });
+			expect(r.status).toBe(400);
+			const forged = await request(app).post('/modAction').set('X-Forwarded-For', nextIp()).set('x-acti-token', token)
+				.send({ nonce: 'ab'.repeat(32), signature: '1f' + '00'.repeat(64), targetAction: 'ban', banuser: 'bob' });
+			expect(forged.status).toBe(403);
+			expect(await db.collection('banned_accounts').countDocuments({})).toBe(0);
+		} finally {
+			await db.collection('team').deleteMany({ name: 'alice' });
+		}
+	});
+
+	test('/modAction: a moderator bans and unbans with a Keychain-signed (active key) approval, once', async () => {
+		await db.collection('team').insertOne({ name: 'alice', title: 'moderator', status: 'active' });
+		const post = (route, body) => request(app).post(route).set('X-Forwarded-For', nextIp()).set('x-acti-token', token).send(body);
+		try {
+			const ch = await post('/modActionChallenge', { targetAction: 'ban', banuser: '@Bob', ban_length: '30', ban_reason: 'spam' });
+			expect(ch.status).toBe(200);
+			expect(ch.body.message).toContain('action: ban');
+			expect(ch.body.message).toContain('user: bob');
+			// a signature over a different message (another user) does not approve this one
+			const wrong = await post('/modAction', { nonce: ch.body.nonce, signature: sign(ACTIVE, ch.body.message.replace('user: bob', 'user: carol')) });
+			expect(wrong.status).toBe(403);
+			// the nonce was used up by the failed try
+			const late = await post('/modAction', { nonce: ch.body.nonce, signature: sign(ACTIVE, ch.body.message) });
+			expect(late.status).toBe(403);
+			// a key this server holds never approves, even when it is on the moderator's authority
+			const chs = await post('/modActionChallenge', { targetAction: 'ban', banuser: 'bob', ban_length: '30', ban_reason: 'spam' });
+			const serverKey = await post('/modAction', { nonce: chs.body.nonce, signature: sign(SERVER, chs.body.message) });
+			expect(serverKey.status).toBe(403);
+			expect(await db.collection('team_transactions').countDocuments({ result: 'refused: signed with a server-held key', signed_by: pub(SERVER) })).toBe(1);
+			// the posting key is not enough
+			const chp = await post('/modActionChallenge', { targetAction: 'ban', banuser: 'bob', ban_length: '30', ban_reason: 'spam' });
+			const posting = await post('/modAction', { nonce: chp.body.nonce, signature: sign(KEY, chp.body.message) });
+			expect(posting.status).toBe(403);
+			expect(await db.collection('banned_accounts').countDocuments({})).toBe(0);
+			// refusals are kept for review
+			expect(await db.collection('team_transactions').countDocuments({ result: /^refused/ })).toBe(3);
+			await db.collection('team_transactions').deleteMany({});
+
+			const ch2 = await post('/modActionChallenge', { targetAction: 'ban', banuser: 'bob', ban_length: '30', ban_reason: 'spam' });
+			// fields sent with the approval are ignored: the signed, stored action runs
+			const ok = await post('/modAction', { nonce: ch2.body.nonce, signature: sign(ACTIVE, ch2.body.message), banuser: 'carol' });
+			expect(ok.body).toEqual({ status: 'success' });
+			const bans = await db.collection('banned_accounts').find({}).toArray();
+			expect(bans.map((b) => [b.user, b.ban_status, b.banned_by])).toEqual([['bob', 'active', undefined]]);
+			const replay = await post('/modAction', { nonce: ch2.body.nonce, signature: sign(ACTIVE, ch2.body.message) });
+			expect(replay.status).toBe(403);
+			const log = await db.collection('team_transactions').find({ action: 'ban', result: { $not: /^refused/ } }).toArray();
+			expect(log).toHaveLength(1);
+			expect(log[0]).toMatchObject({ moderator: 'alice', user: 'bob', result: 'success', signed_by: pub(ACTIVE) });
+
+			const ch3 = await post('/modActionChallenge', { targetAction: 'unban', unbanuser: 'bob' });
+			const un = await post('/modAction', { nonce: ch3.body.nonce, signature: sign(ACTIVE, ch3.body.message) });
+			expect(un.body).toEqual({ status: 'success' });
+			expect(await db.collection('banned_accounts').countDocuments({ ban_status: 'active' })).toBe(0);
+
+			const signed = async (fields) => {
+				const c = await post('/modActionChallenge', fields);
+				return post('/modAction', { nonce: c.body.nonce, signature: sign(ACTIVE, c.body.message) });
+			};
+			const v1 = await signed({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'https://x.com/p/1' });
+			expect(v1.body).toEqual({ status: 'success' });
+			const v2 = await signed({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'https://x.com/p/1' });
+			expect(v2.body).toEqual({ status: '@newbie1 is already verified' });
+			expect(await db.collection('verified_newbie').countDocuments({ user: 'newbie1', verif_mod: 'alice' })).toBe(1);
+
+			// an expired approval is refused
+			const old = await post('/modActionChallenge', { targetAction: 'unban', unbanuser: 'bob' });
+			await db.collection('mod_action_challenges').updateOne({ _id: old.body.nonce }, { $set: { expires_at: new Date(Date.now() - 1000) } });
+			const expired = await post('/modAction', { nonce: old.body.nonce, signature: sign(ACTIVE, old.body.message) });
+			expect(expired.status).toBe(403);
+
+			// a nonce issued to another moderator cannot be used
+			await db.collection('mod_action_challenges').insertOne({ _id: 'cd'.repeat(32), moderator: 'carol', action: 'ban',
+				params: { user: 'bob', ban_length: '1', ban_reason: 'x' }, expires_at: new Date(Date.now() + 60000) });
+			// signed correctly for alice, so only the nonce's owner check can refuse it
+			const refusedBefore = await db.collection('team_transactions').countDocuments({ result: /^refused/ });
+			const params = { user: 'bob', ban_length: '1', ban_reason: 'x' };
+			const theirs = await post('/modAction', { nonce: 'cd'.repeat(32), signature: sign(ACTIVE, modActions.actionMessage('alice', 'cd'.repeat(32), 'ban', params)) });
+			expect(theirs.status).toBe(403);
+			expect(await db.collection('team_transactions').countDocuments({ result: /^refused/ })).toBe(refusedBefore);
+			expect(await db.collection('banned_accounts').countDocuments({ ban_status: 'active' })).toBe(0);
+
+			// actions without their own limits yet stay off
+			const vote = await post('/modActionChallenge', { targetAction: 'reward', fullurl: 'https://x/@a/b', power: '100' });
+			expect(vote.status).toBe(403);
+		} finally {
+			await db.collection('team').deleteMany({ name: 'alice' });
+			await db.collection('banned_accounts').deleteMany({});
+			await db.collection('team_transactions').deleteMany({});
+			await db.collection('verified_newbie').deleteMany({});
+			await db.collection('mod_action_challenges').deleteMany({});
+		}
+	}, 60000); // about 20 requests through the real app
 });

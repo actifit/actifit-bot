@@ -4,6 +4,7 @@ const MongoClient = require('mongodb').MongoClient;
 var utils = require('./utils');
 const keyRotation = require('./key_rotation');
 const loginChallenge = require('./login_challenge');
+const modActions = require('./mod_actions');
 const { createFetchUserDataHandler } = require('./fetch_user_data');
 const sessionToken = require('./session_token');
 // Atomic off-chain AFIT balance writes + the shared per-user AFIT lock (load-time safe).
@@ -2833,6 +2834,8 @@ app.get('/notificationTypes/', async function (req, res) {
 
 const loginRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
 const modActionRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
+// moderator actions: one action uses two requests (challenge + signed approval)
+const modSignedRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 40, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
 
 /* Issue a session for a user whose control of the account was just proven (posting key
    checked against the chain, or a signed login challenge). Applies the key-rotation notice
@@ -3372,143 +3375,19 @@ app.get('/claimableFreeAccounts/:user', async function (req, res){
 /************************************************/
 
 
-/* end point for user total token count display */
-app.post('/modAction', modActionRateLimit, checkHdrs, keyRotationGate, async function (req, res) {
-	return securityDisabled(res, '/modAction');
-	if (!req.body.targetAction){
-		res.send({'error':'Missing Data'});
-	}else{
-		// the moderator is the logged-in account
-		let moderator = req.user._id;
-
-		if (!(await isModerator(moderator))){
-			res.send({'error': 'Account does not have proper privileges'});
-			return;
-		}
-
-		let result = '';
-
-		//store every moderator transaction as log
-		let modTrans = {
-			"moderator": moderator,
-			"action": req.body.targetAction,
-			"date": new Date(),
-		};
-
-		switch(req.body.targetAction){
-
-			case 'ban':
-						modTrans.user = req.body.banuser.trim().toLowerCase();
-						collection = db.collection('banned_accounts')
-						//var dt = new Date().toJSON()
-						//dt.substring(0,dt.indexOf("."));
-
-						if (modTrans.user == ''){
-							res.send({'error': 'Cannot ban empty user'});
-							return;
-						}
-						result = await collection.insertOne({
-							"user": modTrans.user,
-							"ban_date": new Date(),
-							"ban_length": req.body.ban_length,
-							"ban_status": 'active',
-							"ban_reason": req.body.ban_reason
-						});
-						console.log(req.body.banuser+" banned ");
-						result.status='success';
-						break;
-			case 'unban':
-
-						modTrans.user = req.body.unbanuser.trim().toLowerCase();
-						collection = db.collection('banned_accounts')
-
-						if (modTrans.user == ''){
-							res.send({'error': 'Cannot unban empty user'});
-							return;
-						}
-
-						result = await collection.updateMany(
-							{   "user": modTrans.user },
-							{
-								$set: {
-									"ban_status": "inactive",
-									}
-							}
-						);
-						console.log(req.body.unbanuser+" ban removed! ");
-						result.status='success';
-						break;
-
-			case 'reward':
-						modTrans.fullurl = req.body.fullurl.trim().toLowerCase();
-						modTrans.vp = req.body.power;
-						if (modTrans.fullurl == ''){
-							res.send({'error': 'Need to send URL to vote'});
-							return;
-						}
-
-						if (isNaN(modTrans.vp)){
-							res.send({'error': 'VP needs to be numeric'});
-							return;
-						}
-						let bchain = (req.body&&req.body.bchain?req.body.bchain:'');
-						result = await utils.rewardPost(modTrans.fullurl, modTrans.vp, bchain)
-						console.log(result);
-						result.status='success';
-						break;
-
-			case 'verifynewbie':
-						modTrans.user = req.body.account.trim().toLowerCase();
-						collection = db.collection('verified_newbie')
-						//var dt = new Date().toJSON()
-						//dt.substring(0,dt.indexOf("."));
-
-						if (modTrans.user == ''){
-							res.send({'error': 'Cannot verify empty user'});
-							return;
-						}
-						result = await collection.insertOne({
-							"user": modTrans.user,
-							"verify_date": new Date(),
-							"sm_verif_lnk": req.body.verif_link,
-							"verif_mod": moderator
-						});
-						console.log(modTrans.user+" verified ");
-						result.status='success';
-						break;
-
-			case 'freesignup':
-						collection = db.collection('signup_promo_codes')
-						//var dt = new Date().toJSON()
-						//dt.substring(0,dt.indexOf("."));
-
-						if (modTrans.user == ''){
-							res.send({'error': 'Cannot verify empty user'});
-							return;
-						}
-						modTrans.signusername = req.body.signusername;
-						modTrans.txlink = req.body.txlink;
-						let randomCode = generatePassword(1);
-						result = await collection.insertOne({   
-							"code": randomCode,
-							"entries": 1,
-							"delegation": true,
-							"signup_reward": true,
-							"referrer_reward": true,
-							"date": new Date()
-						});
-						console.log(modTrans.user+" verified ");
-						result.status='https://actifit.io/signup?promo='+randomCode;
-						break;
-		}
-		
-		collection = db.collection('team_transactions');
-		let modTransRes = await collection.insertOne(modTrans);
-		console.log(modTransRes)
-		
-		res.send(result);
-	}
+/* Moderator actions (see mod_actions.js): each one is approved with a Keychain signature
+   over a server-issued message that spells out the action, then performed once. */
+const modHandlers = modActions.createHandlers({
+	getDb: () => db,
+	getAccount: async (username) => { let data = await utils.getAccountData(username, 'HIVE'); return data && data.HIVE; },
+	isModerator: (u) => isModerator(u),
+	// keys in this server's config (it signs as @actifit and other service accounts) never approve
+	isServerKey: modActions.serverKeyChecker(() => config),
+	// @actifit, @actifit.* and every account this config acts as: their keys live on servers
+	isServiceAccount: modActions.serviceAccountChecker(() => config),
 });
+app.post('/modActionChallenge', modSignedRateLimit, checkHdrs, keyRotationGate, modHandlers.challenge);
+app.post('/modAction', modSignedRateLimit, checkHdrs, keyRotationGate, modHandlers.execute);
 
 async function isUserBridgeEligible (user, customDate){
 	let query = {user: user}
