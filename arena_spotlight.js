@@ -311,10 +311,32 @@ const PREFILL = new RegExp(
 const PREFILL_TAIL = /—\s*[^—\n]{0,40}?:\s*(?:https?:\/\/)?(?:www\.)?actifit\.io\/arena\/?/gi;
 const PREFILL_MAX_DETAIL = 60; // routine title + level; a longer text there is the user's
 
+// Routine titles in every language (arena_routines/*.json title + i18n.*.title), compared
+// letters-and-digits only: a prefill detail that IS a routine title (optionally with a
+// "(level)") is always prefill, whatever its punctuation or length. KEEP IN STEP with the
+// site's ROUTINE_TITLES (actifit-landingpage utils/arenaSpotlight.js).
+const titleKey = (t) => String(t || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+let routineTitleKeys = null;
+function knownRoutineTitle(detail) {
+	if (!routineTitleKeys) {
+		routineTitleKeys = new Set();
+		try {
+			const dir = require('./arena_routines').ROUTINES_DIR;
+			for (const f of require('fs').readdirSync(dir).filter((x) => x.endsWith('.json'))) {
+				const r = JSON.parse(require('fs').readFileSync(require('path').join(dir, f), 'utf8'));
+				for (const t of [r.title, ...Object.values(r.i18n || {}).map((x) => x && x.title)]) if (titleKey(t)) routineTitleKeys.add(titleKey(t));
+			}
+		} catch (e) { /* no titles: the length/punctuation rule below still applies */ }
+	}
+	const d = detail.trim().replace(/[\s.!?。！？؟…]+$/u, '');
+	return routineTitleKeys.has(titleKey(d)) || routineTitleKeys.has(titleKey(d.replace(/\s*[(（][^()（）]*[)）]$/u, '')));
+}
+
 function stripPrefill(text) {
 	return text
 		.replace(PREFILL, (m, detail) => {
 			const d = detail.trim();
+			if (knownRoutineTitle(d)) return ' ';
 			return d.length <= PREFILL_MAX_DETAIL && !/[.!?。！？؟]/.test(d) ? ' ' : ' ' + detail + ' ';
 		})
 		.replace(PREFILL_TAIL, ' '); // a tail left without its head
