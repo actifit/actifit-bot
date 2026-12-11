@@ -176,8 +176,10 @@ describe('reportStats', () => {
 			post('20261103', { video: { video: { info: { author: 'alice', permlink: { $regex: 'x' } } } } }),
 			post('20261104', { video: { video: 'x' } }),
 			post('20261105', { video: { info: { author: 'alice', permlink: 'p5' } } }),
+			// an empty Android block does not hide a valid iOS one
+			post('20261106', { video: { info: {}, video: { info: { author: 'alice', permlink: 'p6' } } } }),
 		], NOW, 'alice');
-		expect(s.videoReports).toBe(2);
+		expect(s.videoReports).toBe(3);
 	});
 
 	test('the limited window counts the days reports were received', () => {

@@ -168,12 +168,12 @@ function reportStats(posts, now = Date.now(), user = null) {
 				typeSeen.set(name, { first: at, last: at });
 			}
 		}
-		// Android sends video.info; iOS wraps it one level deeper as video.video.info
-		const v = md.video && typeof md.video === 'object'
-			? (md.video.info ? md.video : md.video.video) : null;
-		// only the user's own video counts
-		if (v && typeof v === 'object' && v.info && typeof v.info.permlink === 'string' && v.info.permlink
-			&& (!user || v.info.author === user)) videoReports++;
+		// Android sends video.info; iOS wraps it one level deeper as video.video.info.
+		// Only the user's own video counts, once per report.
+		const vid = md.video && typeof md.video === 'object' ? md.video : null;
+		if (vid && [vid, vid.video].some((v) => v && typeof v === 'object' && v.info
+			&& typeof v.info.permlink === 'string' && v.info.permlink
+			&& (!user || v.info.author === user))) videoReports++;
 		if (one(md.charity)) charityReports++;
 		// the limited window counts the UTC days reports were received: no backdating into it
 		if (at >= rushFrom && at <= rushUntil) rushDays.add(receivedDay);
