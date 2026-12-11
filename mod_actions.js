@@ -50,9 +50,11 @@ const cleanLine = (v, max) => {
 	if (s === null || s.length > max || /[\p{C}\p{Zl}\p{Zp}]/u.test(s)) return null;
 	return s;
 };
-// one line of text that is an https URL with no user name or password in it
+// one line of text that is an https URL with no user name or password in it; no spaces
+// either, so a long run of them cannot wrap in Keychain and pass for another field
 const httpsLink = (v) => {
 	const link = cleanLine(v, 300);
+	if (!link || /\s/u.test(link)) return null;
 	try {
 		const u = link && new URL(link);
 		return u && u.protocol === 'https:' && !u.username && !u.password ? link : null;
@@ -234,7 +236,7 @@ async function consumeChallenge(db, moderator, nonce, now = Date.now) {
 	return doc || null;
 }
 
-async function perform(db, moderator, action, params) {
+async function perform(db, moderator, action, params, { auditId = null } = {}) {
 	switch (action) {
 		case 'ban': {
 			const existing = await db.collection('banned_accounts').findOne({ user: params.user, ban_status: 'active' });
@@ -264,7 +266,9 @@ async function perform(db, moderator, action, params) {
 			const now = Date.now();
 			const doc = {
 				code: crypto.randomBytes(12).toString('base64url'),
-				entries: 1,
+				// stored unusable, and enabled only once the limit check passes: a failure in
+				// between leaves a dead row, never a working code the audit says failed
+				entries: 0,
 				delegation: true,
 				signup_reward: true,
 				// no assigned_user and no referrer reward: a moderator's code earns nobody a referral
@@ -275,13 +279,18 @@ async function perform(db, moderator, action, params) {
 				for_user: params.user,
 				txlink: params.txlink,
 				source: 'moderator',
+				audit_id: auditId,
 			};
 			const { insertedId } = await promos.insertOne(doc);
-			// counted after inserting, so two requests at once cannot both slip under the limit
-			const over = await freeSignupLimit(db, moderator, now, true);
-			if (over) {
-				await promos.deleteOne({ _id: insertedId });
-				return { status: 'refused: limit reached', error: over };
+			let enabled = false;
+			try {
+				// counted after inserting, so two requests at once cannot both slip under the limit
+				const over = await freeSignupLimit(db, moderator, now, true);
+				if (over) return { status: 'refused: limit reached', error: over };
+				await promos.updateOne({ _id: insertedId }, { $set: { entries: 1 } });
+				enabled = true;
+			} finally {
+				if (!enabled) await promos.deleteOne({ _id: insertedId }).catch(() => {});
 			}
 			return {
 				status: 'success', link: SIGNUP_URL + doc.code, expires_at: doc.expires_at.toISOString(),
@@ -307,13 +316,17 @@ async function freeSignupLimit(db, moderator, now = Date.now(), includesNew = fa
 	return null;
 }
 
-/** This moderator's free signup links from the last week, newest first. */
+/**
+ * This moderator's free signup links from the last week, newest first. Only the first
+ * characters of each code: a login session alone must not hand out usable codes (the full
+ * link is shown once, right after the Keychain-approved action).
+ */
 async function recentFreeSignups(db, moderator, now = Date.now()) {
 	const rows = await db.collection(PROMO_COLLECTION).find(
 		{ created_by: moderator, source: 'moderator', date: { $gte: new Date(now - FREE_SIGNUP_TTL_MS) } },
 		{ sort: { date: -1 }, limit: 20 }).toArray();
 	return rows.map((r) => ({
-		for_user: r.for_user, link: SIGNUP_URL + r.code, date: r.date, expires_at: r.expires_at,
+		for_user: r.for_user, code_start: String(r.code).slice(0, 4), date: r.date, expires_at: r.expires_at,
 		state: !(r.entries > 0) ? 'used' : (r.expires_at && r.expires_at.getTime() <= now ? 'expired' : 'unused'),
 	}));
 }
@@ -397,7 +410,7 @@ function createHandlers({ getDb, getAccount, isModerator, isServerKey = () => fa
 			const { insertedId } = await audit.insertOne(Object.assign(entry, { signed_by: signer, result: 'pending' }));
 			let result;
 			try {
-				result = await perform(getDb(), moderator, c.action, c.params);
+				result = await perform(getDb(), moderator, c.action, c.params, { auditId: insertedId });
 			} catch (err) {
 				await audit.updateOne({ _id: insertedId }, { $set: { result: 'error' } }).catch(() => {});
 				throw err;

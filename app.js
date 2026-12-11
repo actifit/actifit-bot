@@ -8360,7 +8360,10 @@ const handleConfirmPayment = async function(req,res){
 		}, 6000);
 		try{
 			//check if promo code was sent, and confirm against available promo codes
-			if (req.query.promo_code){
+			if (req.query.promo_code && typeof req.query.promo_code !== 'string'){
+			  res.write(JSON.stringify({'paymentReceivedTx':'', 'accountCreated': false, 'reason': 'invalid_promo_code'}));
+			  res.end();
+			}else if (req.query.promo_code){
 			  //Atomically claim one entry up front so two concurrent requests with the
 			  //same single-use code cannot both proceed (a read-then-decrement left a
 			  //double-spend window). The claim+restore below keeps the entry only on a

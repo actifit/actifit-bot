@@ -336,6 +336,7 @@ const RETIRED = { error: 'Funds passwords have been retired. Your login session 
 			const audit = await db.collection('team_transactions').findOne({ action: 'freesignup' });
 			expect(audit).toMatchObject({ moderator: 'alice', user: 'newguy1', result: 'success', signed_by: pub(ACTIVE) });
 			expect(String(audit.promo_id)).toBe(String(code._id));
+			expect(String(code.audit_id)).toBe(String(audit._id));
 
 			expect((await signed(fields(2))).body.status).toBe('success');
 			expect((await signed(fields(3))).body.status).toBe('success');
@@ -368,6 +369,12 @@ const RETIRED = { error: 'Funds passwords have been retired. Your login session 
 			expect(mine.body.links).toHaveLength(10);
 			expect(mine.body.links.filter((l) => l.state === 'used')).toHaveLength(7);
 			expect(mine.body.links.filter((l) => l.state === 'unused')).toHaveLength(3);
+			// a session alone never gets usable codes back: only their first characters
+			for (const l of mine.body.links) {
+				expect(l.link).toBeUndefined();
+				expect(l.code_start).toHaveLength(4);
+			}
+			expect(JSON.stringify(mine.body)).not.toContain(first.body.link.split('=')[1]);
 		} finally {
 			await db.collection('team').deleteMany({ name: 'alice' });
 			await db.collection('signup_promo_codes').deleteMany({});
