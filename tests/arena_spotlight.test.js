@@ -538,6 +538,106 @@ describe('runSpotlight', () => {
 		expect(chain.vote).not.toHaveBeenCalled();
 	});
 
+	test('a drawn winner with no reply yet is told once, with the 48h deadline and a link', async () => {
+		const sent = [];
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		const notify = async (n) => { sent.push(n); return true; };
+		await run(db, chain, { notify });
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toMatchObject({ user: 'alice', type: 'arena_spotlight', category: 'arena',
+			url: 'https://actifit.io/arena/' + encodeURIComponent(ch.id) + '?spotlight=1' });
+		const deadline = new Date(NOW + 48 * HOUR).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+		expect(sent[0].details).toContain(deadline);
+		expect(sent[0].details).toContain('"Hold Strong"');
+		expect(sent[0].details).not.toMatch(/steem/i);
+		await run(db, chain, { notify, now: NOW + HOUR });
+		expect(sent).toHaveLength(1); // never twice
+		expect(doc(db, ch.id).candidates[0].notified_at).toBeDefined();
+	});
+
+	test('a winner with a votable reply is voted, not notified; no notify hook is fine', async () => {
+		const sent = [];
+		const chain = fakeChain({ posts: { alice: [post('alice', 'ready')] } });
+		const { db } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain, { notify: async (n) => { sent.push(n); return true; } });
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['ready']);
+		expect(sent).toHaveLength(0);
+		const chain2 = fakeChain({ posts: {} });
+		const s2 = setup({ standings: [row('bob', 5)], chain: chain2 });
+		await run(s2.db, chain2); // no notify: just waits
+		expect(doc(s2.db, s2.ch.id).candidates[0].status).toBe('waiting');
+	});
+
+	test('a failed send is retried on the next sweep; a failed lookup sends nothing', async () => {
+		const sent = [];
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain, { notify: async () => { throw new Error('push down'); } });
+		expect(doc(db, ch.id).candidates[0].notified_at).toBeUndefined();
+		await run(db, chain, { notify: async (n) => { sent.push(n); return true; }, now: NOW + HOUR });
+		expect(sent).toHaveLength(1);
+		const chain2 = fakeChain({ posts: {} });
+		chain2.getAccountComments = async () => { throw new Error('hivemind down'); };
+		const s2 = setup({ standings: [row('bob', 5)], chain: chain2 });
+		const sent2 = [];
+		await run(s2.db, chain2, { notify: async (n) => { sent2.push(n); return true; } });
+		expect(sent2).toHaveLength(0);
+	});
+
+	test('notify returning false (as sendNotification does) releases the claim for a retry', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		let calls = 0;
+		await run(db, chain, { notify: async () => { calls++; return false; } });
+		expect(doc(db, ch.id).candidates[0].notified_at).toBeUndefined();
+		await run(db, chain, { notify: async () => { calls++; return true; }, now: NOW + HOUR });
+		expect(calls).toBe(2);
+		expect(doc(db, ch.id).candidates[0].notified_at).toBeDefined();
+	});
+
+	test('no notice with under 2h left before the skip', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain); // starts waiting, no notifier yet
+		const sent = [];
+		await run(db, chain, { notify: async (n) => { sent.push(n); return true; }, now: NOW + 47 * HOUR });
+		expect(sent).toHaveLength(0);
+		expect(doc(db, ch.id).candidates[0].status).toBe('waiting');
+	});
+
+	test('waiting -> voting -> waiting again never sends a second notice', async () => {
+		const chain = fakeChain({ posts: {} });
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		const sent = [];
+		const notify = async (n) => { sent.push(n); return true; };
+		await run(db, chain, { notify });
+		const p = post('alice', 'later', { created: hiveTs(NOW + HOUR) });
+		chain.content.set('alice/later', p);
+		chain.getAccountComments = async (u, start) => (start ? [] : [p]);
+		chain.failVote = 'missing required posting authority:Missing Posting Authority actifit'; // hived's text: permanent, the post is dropped
+		await run(db, chain, { notify, now: NOW + 2 * HOUR });
+		expect(doc(db, ch.id).candidates[0].bad_posts).toEqual(['alice/later']);
+		chain.failVote = null;
+		await run(db, chain, { notify, now: NOW + 3 * HOUR });
+		expect(doc(db, ch.id).candidates[0].status).toBe('waiting');
+		expect(chain.votes).toHaveLength(0);
+		expect(sent).toHaveLength(1);
+	});
+
+	test('the next finisher is told when a skipped winner hands them the slot', async () => {
+		const users = ['alice', 'bob']; // 2 finishers -> 1 winner
+		const order = sp.drawOrder(sp.seedFor(BLOCK_ID, routineChallenge().id), users).map((o) => o.username);
+		const chain = fakeChain({ posts: {} });
+		const { db } = setup({ standings: users.map((u) => row(u, 5)), chain });
+		const sent = [];
+		const notify = async (n) => { sent.push(n); return true; };
+		await run(db, chain, { notify });
+		expect(sent.map((n) => n.user)).toEqual([order[0]]);
+		await run(db, chain, { notify, now: NOW + 48 * HOUR + 1 });
+		expect(sent.map((n) => n.user)).toEqual([order[0], order[1]]);
+	});
+
 	test('pickPost returns LOOKUP_FAILED (not null) when comments cannot be read', async () => {
 		const chain = fakeChain();
 		chain.getAccountComments = async () => { throw new Error('boom'); };
@@ -990,6 +1090,48 @@ describe('runSpotlight', () => {
 		const old = setup({ standings: [row('alice', 5)], chain, res: resolution(routineChallenge().id, [row('alice', 5)], { at: new Date(NOW - 10 * DAY).toISOString() }) });
 		await run(old.db, chain);
 		expect(chain.vote).not.toHaveBeenCalled();
+	});
+});
+
+describe('prefill detail = a routine title', () => {
+	const pre = (d) => 'Day 3/14 ✅ ' + d + ' — Join me: actifit.io/arena #actifit #actifitarena';
+	const LONG = ['Rutina de fuerza y estiramiento para todo el cuerpo']; // a future long title (> 60 chars with a level)
+	test.each([
+		'Hold Strong routine', 'Hold Strong routine!', 'Hold Strong routine (Hard).', 'Hold Strong routine · Difícil',
+		'Hold Strong routine - Schwer 💪', 'Hard: Hold Strong routine', 'Rutina Hold Strong (Difícil)!!', 'Hold Strong 루틴 · 어려움',
+		'Комплекс Hold Strong（Сложный）', 'HOLD  STRONG\u00a0ROUTINE?!', '14-Day Mobility routine.',
+	])('"%s" is a routine title (+ level)', (d) => {
+		expect(sp.knownRoutineTitle(d)).toBe(true);
+	});
+	test.each([
+		'Hold Strong routine (finally nailed the plank, so proud)', 'Hold Strong routine was tough today', 'My own words', '',
+		'Hold Strong', 'Hard',
+	])('"%s" is NOT (the user\'s text stays)', (d) => {
+		expect(sp.knownRoutineTitle(d)).toBe(false);
+	});
+	test('an unedited share of a long routine title fails in every form; user text after it still counts', () => {
+		for (const d of [LONG[0] + ' (Difícil)', LONG[0] + ' · Difícil', LONG[0] + ' · Difícil!! 💪', 'Difícil: ' + LONG[0] + '.']) {
+			expect(sp.knownRoutineTitle(d, LONG)).toBe(true);
+		}
+		expect(sp.knownRoutineTitle(LONG[0] + ' (hoy terminé todas las series sin parar, estoy orgulloso)', LONG)).toBe(false);
+	});
+	test('bare shares of today\'s routines fail the quality check; text after the prefill passes', () => {
+		expect(sp.qualityCheck(pre('Hold Strong routine · Difícil!!')).ok).toBe(false);
+		expect(sp.qualityCheck(pre('Hold Strong routine (finally nailed the plank, so proud of myself today)')).ok).toBe(true);
+		expect(sp.qualityCheck(pre('Hold Strong routine (Hard)') + ' My plank went way longer today and I feel stronger').ok).toBe(true);
+	});
+	test('stripPrefill uses the rule (looser thresholds, so only the strip decides)', () => {
+		const q = { ...sp.DEFAULTS.quality, minWords: 2, minLetters: 10 };
+		expect(sp.qualityCheck(pre('Hold Strong routine!'), q).ok).toBe(false);
+		expect(sp.qualityCheck(pre('Hold Strong routine · Difícil!!'), q).ok).toBe(false);
+	});
+	test('the routine title set (KEEP IN STEP: update the site ROUTINE_TITLES when this changes)', () => {
+		expect([...sp.routineTitles()].sort()).toEqual([
+			'14-Day Mobility routine', 'Hold Strong Routine', 'Hold Strong routine', 'Hold Strong rutini', 'Hold Strong रूटीन',
+			'Hold Strong ルーティン', 'Hold Strong 练习', 'Hold Strong 루틴', 'Hold Strong-routine', 'Rotina Hold Strong',
+			'Routine Hold Strong', 'Rutina Hold Strong', 'Trening Hold Strong', 'Ìlànà Hold Strong', 'Комплекс Hold Strong',
+			'روتين Hold Strong',
+		].sort());
 	});
 });
 
