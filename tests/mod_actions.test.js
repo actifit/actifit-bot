@@ -1,0 +1,114 @@
+/**
+ * Moderator actions approved with a Keychain signature (mod_actions.js): field checks and
+ * the signed message. The routes run end to end in tests/integration/funds-pass-retired.test.js.
+ */
+
+const m = require('../mod_actions');
+
+describe('normalizeAction', () => {
+	test('ban: account cleaned, length and reason checked', () => {
+		expect(m.normalizeAction({ targetAction: 'ban', banuser: ' @Bob ', ban_length: '10000', ban_reason: 'spam bot' }))
+			.toEqual({ action: 'ban', params: { user: 'bob', ban_length: '10000', ban_reason: 'spam bot' } });
+		for (const bad of [
+			{ banuser: 'b', ban_length: '1', ban_reason: 'x' },
+			{ banuser: { $ne: 'x' }, ban_length: '1', ban_reason: 'x' },
+			{ banuser: 'bob', ban_length: '1d', ban_reason: 'x' },
+			{ banuser: 'bob', ban_length: 5, ban_reason: 'x' },
+			{ banuser: 'bob', ban_length: '1', ban_reason: '' },
+			{ banuser: 'bob', ban_length: '1', ban_reason: 'two\\nlines'.replace('\\n', '\n') },
+			{ banuser: 'bob', ban_length: '1', ban_reason: 'x'.repeat(301) },
+		]) expect(m.normalizeAction(Object.assign({ targetAction: 'ban' }, bad)).error).toBeTruthy();
+	});
+
+	test('ban reasons that would read differently in Keychain are refused', () => {
+		for (const r of ['spam\u2028user: carol', 'spam\u202Elol', 'a\u0085b', 'zero\u200bwidth'])
+			expect(m.normalizeAction({ targetAction: 'ban', banuser: 'bob', ban_length: '1', ban_reason: r }).error).toBeTruthy();
+		expect(m.normalizeAction({ targetAction: 'ban', banuser: 'bob', ban_length: '1', ban_reason: 'Spam, café – 2 posts' }).error).toBeUndefined();
+	});
+
+	test('ban reasons collapse runs of spaces; links with a user or password part are refused', () => {
+		expect(m.normalizeAction({ targetAction: 'ban', banuser: 'bob', ban_length: '1', ban_reason: 'spam' + ' '.repeat(280) + 'user: carol' }).params.ban_reason).toBe('spam user: carol');
+		expect(m.normalizeAction({ targetAction: 'ban', banuser: 'bob', ban_length: '1', ban_reason: 'spam' + '\u3000'.repeat(60) + 'action:\u00a0unban' }).params.ban_reason).toBe('spam action: unban');
+		expect(m.normalizeAction({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'https://a@evil.com/x' }).error).toBeTruthy();
+	});
+
+	test('account names follow Hive rules', () => {
+		expect(m.normalizeAction({ targetAction: 'unban', unbanuser: 'ab.cde' }).error).toBeTruthy();
+		expect(m.normalizeAction({ targetAction: 'unban', unbanuser: 'abc.def' }).error).toBeUndefined();
+	});
+
+	test('unban and verifynewbie', () => {
+		expect(m.normalizeAction({ targetAction: 'unban', unbanuser: 'alice.fit' })).toEqual({ action: 'unban', params: { user: 'alice.fit' } });
+		expect(m.normalizeAction({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'https://x.com/p/1' }))
+			.toEqual({ action: 'verifynewbie', params: { user: 'newbie1', verif_link: 'https://x.com/p/1' } });
+		expect(m.normalizeAction({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'javascript:alert(1)' }).error).toBeTruthy();
+		expect(m.normalizeAction({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'https://' }).error).toBeTruthy();
+	});
+
+	test('reward and free signup stay off; unknown actions are refused', () => {
+		expect(m.normalizeAction({ targetAction: 'reward', fullurl: 'https://x/@a/b', power: '100' })).toMatchObject({ disabled: true });
+		expect(m.normalizeAction({ targetAction: 'freesignup' })).toMatchObject({ disabled: true });
+		for (const a of [undefined, 'delete', ['ban'], { $ne: 1 }]) expect(m.normalizeAction({ targetAction: a }).error).toBe('Unknown action');
+		expect(m.normalizeAction(null).error).toBe('Unknown action');
+	});
+});
+
+describe('actionMessage', () => {
+	test('names the site, the moderator, the action, every field and the nonce', () => {
+		const msg = m.actionMessage('alice', 'ab'.repeat(32), 'ban', { user: 'bob', ban_reason: 'spam', ban_length: '10' });
+		expect(msg).toBe('Moderator action on actifit.io\nmoderator: alice\naction: ban\nban_length: 10\nban_reason: spam\nuser: bob\nnonce: ' + 'ab'.repeat(32));
+	});
+});
+
+describe('verifyActiveSignature', () => {
+	const dhive = require('@hiveio/dhive');
+	const active = dhive.PrivateKey.fromSeed('mod-test-active');
+	const posting = dhive.PrivateKey.fromSeed('mod-test-posting');
+	const pub = (k) => k.createPublic().toString();
+	const sign = (k, msg) => k.sign(dhive.cryptoUtils.sha256(Buffer.from(msg, 'utf8'))).toString();
+	const acct = { posting: { weight_threshold: 1, key_auths: [[pub(posting), 1]] }, active: { weight_threshold: 1, key_auths: [[pub(active), 1]] } };
+	test('only a current active key approves', () => {
+		expect(m.verifyActiveSignature(acct, 'msg', sign(active, 'msg'))).toBe(pub(active));
+		expect(m.verifyActiveSignature(acct, 'msg', sign(posting, 'msg'))).toBeNull();
+		expect(m.verifyActiveSignature(acct, 'other', sign(active, 'msg'))).toBeNull();
+		expect(m.verifyActiveSignature({ active: { weight_threshold: 2, key_auths: [[pub(active), 1]] } }, 'msg', sign(active, 'msg'))).toBeNull();
+		for (const bad of [undefined, '', 'zz', { a: 1 }]) expect(m.verifyActiveSignature(acct, 'msg', bad)).toBeNull();
+	});
+	test('a key that is also a posting key does not approve; a negative threshold is treated as 1', () => {
+		const shared = { posting: { weight_threshold: 1, key_auths: [[pub(active), 1]] }, active: { weight_threshold: 1, key_auths: [[pub(active), 1]] } };
+		expect(m.verifyActiveSignature(shared, 'msg', sign(active, 'msg'))).toBeNull();
+		expect(m.verifyActiveSignature({ active: { weight_threshold: -5, key_auths: [[pub(active), 0]] } }, 'msg', sign(active, 'msg'))).toBeNull();
+	});
+	test('serverKeyChecker knows every key in the config, nested too, and reads config only when used', () => {
+		const getConfig = jest.fn(() => ({ active_key: active.toString(), nested: { k: posting.toString() }, other: 'x', n: 5 }));
+		const isServerKey = m.serverKeyChecker(getConfig);
+		expect(getConfig).not.toHaveBeenCalled();
+		expect(isServerKey(pub(active))).toBe(true);
+		expect(isServerKey(pub(posting))).toBe(true);
+		expect(isServerKey(pub(dhive.PrivateKey.fromSeed('someone-else')))).toBe(false);
+		expect(getConfig).toHaveBeenCalledTimes(1);
+	});
+	test('serverKeyChecker finds keys padded, embedded, or nested deep; a config read error is not cached', () => {
+		let deep = { k: ' ' + active.toString() + '\n' };
+		for (let i = 0; i < 10; i++) deep = { d: deep };
+		const cfg = { deep, list: ['user:' + posting.toString()] };
+		cfg.self = cfg; // cycles are fine
+		const isServerKey = m.serverKeyChecker(() => cfg);
+		expect(isServerKey(pub(active))).toBe(true);
+		expect(isServerKey(pub(posting))).toBe(true);
+		let calls = 0;
+		const flaky = m.serverKeyChecker(() => { if (calls++ === 0) throw new Error('not loaded'); return { k: active.toString() }; });
+		expect(() => flaky(pub(active))).toThrow();
+		expect(flaky(pub(active))).toBe(true);
+	});
+	test('serviceAccountChecker: @actifit, @actifit.*, and every account the config acts as', () => {
+		const isService = m.serviceAccountChecker(() => ({ account: 'actifit', pay_account: 'Actifit.Pay', signup_account: 'acti.signer', flag_signal_accounts: ['spaminator'], other: 'bob' }));
+		for (const n of ['actifit', 'actifit.funds', 'actifit.exchange', 'acti.signer']) expect(isService(n)).toBe(true);
+		for (const n of ['mcfarhat', 'actifitfan', 'bob']) expect(isService(n)).toBe(false);
+	});
+	test('serviceAccountChecker: listed team accounts, any case, nested and listed config accounts', () => {
+		const isService = m.serviceAccountChecker(() => ({ arena_test_accounts: ['tester.one'], deep: { escrow_acct: 'escrow1' }, beneficiaries: [{ account: 'benef1', weight: 100 }] }));
+		for (const n of ['arabpromovault', 'ArabPromoVault', 'ACTIFIT.PAY', 'tester.one', 'escrow1', 'benef1']) expect(isService(n)).toBe(true);
+		expect(isService('mcfarhat')).toBe(false);
+	});
+});
