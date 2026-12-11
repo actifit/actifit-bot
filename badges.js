@@ -168,10 +168,12 @@ function reportStats(posts, now = Date.now(), user = null) {
 				typeSeen.set(name, { first: at, last: at });
 			}
 		}
-		const v = md.video;
-		// only the user's own video counts
-		if (v && typeof v === 'object' && v.info && typeof v.info.permlink === 'string' && v.info.permlink
-			&& (!user || v.info.author === user)) videoReports++;
+		// Android sends video.info; iOS wraps it one level deeper as video.video.info.
+		// Only the user's own video counts, once per report.
+		const vid = md.video && typeof md.video === 'object' ? md.video : null;
+		if (vid && [vid, vid.video].some((v) => v && typeof v === 'object' && v.info
+			&& typeof v.info.permlink === 'string' && v.info.permlink
+			&& (!user || v.info.author === user))) videoReports++;
 		if (one(md.charity)) charityReports++;
 		// the limited window counts the UTC days reports were received: no backdating into it
 		if (at >= rushFrom && at <= rushUntil) rushDays.add(receivedDay);
@@ -231,7 +233,8 @@ async function computeStats(db, user, now) {
 		projection: {
 			_id: 0, date: 1, 'json_metadata.step_count': 1, 'json_metadata.activity_type': 1,
 			'json_metadata.activityDate': 1, 'json_metadata.video.info.author': 1,
-			'json_metadata.video.info.permlink': 1, 'json_metadata.charity': 1,
+			'json_metadata.video.info.permlink': 1, 'json_metadata.video.video.info.author': 1,
+			'json_metadata.video.video.info.permlink': 1, 'json_metadata.charity': 1,
 		},
 	}).toArray();
 	const participations = await db.collection('challenge_participants').find({ entity: user }, {
