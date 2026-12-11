@@ -313,4 +313,73 @@ const RETIRED = { error: 'Funds passwords have been retired. Your login session 
 			await db.collection('mod_action_challenges').deleteMany({});
 		}
 	}, 60000); // about 20 requests through the real app
+	test('/modAction: free signup links - signed, limited to 3 a day, expiring, no referral', async () => {
+		await db.collection('team').insertOne({ name: 'alice', title: 'moderator', status: 'active' });
+		const post = (route, body) => request(app).post(route).set('X-Forwarded-For', nextIp()).set('x-acti-token', token).send(body);
+		const signed = async (fields) => {
+			const c = await post('/modActionChallenge', fields);
+			if (c.status !== 200) return c;
+			return post('/modAction', { nonce: c.body.nonce, signature: sign(ACTIVE, c.body.message) });
+		};
+		const fields = (n) => ({ targetAction: 'freesignup', signusername: 'newguy' + n, txlink: 'https://x.com/req/' + n });
+		try {
+			const first = await signed(fields(1));
+			expect(first.status).toBe(200);
+			expect(first.body.status).toBe('success');
+			expect(first.body.link).toMatch(/^https:\/\/actifit\.io\/signup\?promo=[A-Za-z0-9_-]{16}$/);
+			expect(first.body.audit).toBeUndefined();
+			const code = await db.collection('signup_promo_codes').findOne({ created_by: 'alice' });
+			expect(code).toMatchObject({ entries: 1, delegation: true, signup_reward: true, referrer_reward: false,
+				for_user: 'newguy1', txlink: 'https://x.com/req/1', source: 'moderator' });
+			expect(code.assigned_user).toBeUndefined();
+			expect(code.expires_at.getTime() - code.date.getTime()).toBe(modActions.FREE_SIGNUP_TTL_MS);
+			const audit = await db.collection('team_transactions').findOne({ action: 'freesignup' });
+			expect(audit).toMatchObject({ moderator: 'alice', user: 'newguy1', result: 'success', signed_by: pub(ACTIVE) });
+			expect(String(audit.promo_id)).toBe(String(code._id));
+			expect(String(code.audit_id)).toBe(String(audit._id));
+
+			expect((await signed(fields(2))).body.status).toBe('success');
+			expect((await signed(fields(3))).body.status).toBe('success');
+			// the fourth is refused before Keychain is asked
+			const fourth = await post('/modActionChallenge', fields(4));
+			expect(fourth.status).toBe(429);
+			expect(fourth.body.error).toMatch(/3 free signup links a day/);
+
+			// approvals asked for while under the limit are re-checked when the link is made
+			await db.collection('signup_promo_codes').deleteMany({ for_user: 'newguy3' });
+			const a = await post('/modActionChallenge', fields(5));
+			const b = await post('/modActionChallenge', fields(6));
+			expect([a.status, b.status]).toEqual([200, 200]);
+			expect((await post('/modAction', { nonce: a.body.nonce, signature: sign(ACTIVE, a.body.message) })).body.status).toBe('success');
+			const late = await post('/modAction', { nonce: b.body.nonce, signature: sign(ACTIVE, b.body.message) });
+			expect(late.status).toBe(429);
+			expect(await db.collection('signup_promo_codes').countDocuments({ created_by: 'alice' })).toBe(3);
+			expect(await db.collection('team_transactions').countDocuments({ action: 'freesignup', result: 'refused: limit reached' })).toBe(1);
+
+			// a week's limit counts older links too
+			await db.collection('signup_promo_codes').updateMany({ created_by: 'alice' }, { $set: { date: new Date(Date.now() - 2 * 86400000) } });
+			await db.collection('signup_promo_codes').insertMany([...Array(7)].map((_, i) => ({ code: 'old' + i, created_by: 'alice', source: 'moderator', entries: 0, date: new Date(Date.now() - 3 * 86400000) })));
+			const week = await post('/modActionChallenge', fields(7));
+			expect(week.status).toBe(429);
+			expect(week.body.error).toMatch(/10 free signup links a week/);
+
+			// the moderator sees their own links and whether each was used
+			const mine = await request(app).get('/modFreeSignups').set('X-Forwarded-For', nextIp()).set('x-acti-token', token);
+			expect(mine.status).toBe(200);
+			expect(mine.body.links).toHaveLength(10);
+			expect(mine.body.links.filter((l) => l.state === 'used')).toHaveLength(7);
+			expect(mine.body.links.filter((l) => l.state === 'unused')).toHaveLength(3);
+			// a session alone never gets usable codes back: only their first characters
+			for (const l of mine.body.links) {
+				expect(l.link).toBeUndefined();
+				expect(l.code_start).toHaveLength(4);
+			}
+			expect(JSON.stringify(mine.body)).not.toContain(first.body.link.split('=')[1]);
+		} finally {
+			await db.collection('team').deleteMany({ name: 'alice' });
+			await db.collection('signup_promo_codes').deleteMany({});
+			await db.collection('team_transactions').deleteMany({});
+			await db.collection('mod_action_challenges').deleteMany({});
+		}
+	}, 60000);
 });

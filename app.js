@@ -3388,6 +3388,7 @@ const modHandlers = modActions.createHandlers({
 });
 app.post('/modActionChallenge', modSignedRateLimit, checkHdrs, keyRotationGate, modHandlers.challenge);
 app.post('/modAction', modSignedRateLimit, checkHdrs, keyRotationGate, modHandlers.execute);
+app.get('/modFreeSignups', modSignedRateLimit, checkHdrs, keyRotationGate, modHandlers.freeSignups);
 
 async function isUserBridgeEligible (user, customDate){
 	let query = {user: user}
@@ -8359,14 +8360,17 @@ const handleConfirmPayment = async function(req,res){
 		}, 6000);
 		try{
 			//check if promo code was sent, and confirm against available promo codes
-			if (req.query.promo_code){
+			if (req.query.promo_code && typeof req.query.promo_code !== 'string'){
+			  res.write(JSON.stringify({'paymentReceivedTx':'', 'accountCreated': false, 'reason': 'invalid_promo_code'}));
+			  res.end();
+			}else if (req.query.promo_code){
 			  //Atomically claim one entry up front so two concurrent requests with the
 			  //same single-use code cannot both proceed (a read-then-decrement left a
 			  //double-spend window). The claim+restore below keeps the entry only on a
 			  //successful creation: a failed attempt gives it back, so a failed try
 			  //still never burns the link (incident 2026-10-12).
 			  let promo_match = await db.collection('signup_promo_codes').findOneAndUpdate(
-				  { code: req.query.promo_code, entries: { $gt: 0 } },
+				  { code: req.query.promo_code, entries: { $gt: 0 }, ...signupWithKeys.promoNotExpired(Date.now()) },
 				  { $inc: { entries: -1 } },
 				  { includeResultMetadata: false }
 			  );

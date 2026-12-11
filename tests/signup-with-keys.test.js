@@ -851,6 +851,16 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		expect((await submit(base())).body.reason).toBe('created');
 	});
 
+	it('refuses an expired code without using it, and accepts one that has not expired', async () => {
+		build({ promo: true }); addPromo({ expires_at: new Date(svcNow - 1000) });
+		expect((await submit(promoBody())).body.reason).toBe('promo_invalid');
+		expect(promo().entries).toBe(2);
+		expect(created).toHaveLength(0);
+		promo().expires_at = new Date(svcNow + 60 * 60 * 1000);
+		expect((await submit(promoBody())).body.reason).toBe('created');
+		expect(promo().entries).toBe(1);
+	});
+
 	it('reports promo_invalid for an unknown or used-up code', async () => {
 		build({ promo: true }); addPromo({ entries: 0 });
 		expect((await submit(promoBody())).body.reason).toBe('promo_invalid');

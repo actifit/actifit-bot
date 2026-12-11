@@ -80,6 +80,8 @@ const FORBIDDEN_FIELDS = ['new_pass', 'password', 'master_password', 'owner_key'
 	'posting_key', 'memo_key', 'private_key', 'wif'];
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,63}$/;
 const PROMO_RE = /^[A-Za-z0-9_-]{1,64}$/;
+// codes made by moderators expire; older codes have no expires_at and never do
+const promoNotExpired = (nowMs) => ({ $or: [{ expires_at: { $exists: false } }, { expires_at: { $gt: new Date(nowMs) } }] });
 
 // Chain timestamps are UTC without a zone suffix.
 function chainTime(ts) {
@@ -649,7 +651,7 @@ function createSignupWithKeys(deps) {
 				return reply('signup_disabled', { retryable: true, retry_after: 3600 });
 			}
 			promo = await promos.findOneAndUpdate(
-				{ code: f.promo_code, entries: { $gt: 0 } },
+				{ code: f.promo_code, entries: { $gt: 0 }, ...promoNotExpired(now()) },
 				{ $inc: { entries: -1 } },
 				{ includeResultMetadata: false });
 			if (!promo) {
@@ -752,5 +754,6 @@ module.exports = {
 	ensureSignupIndexes,
 	signupMemo,
 	parseSignupRequest,
+	promoNotExpired,
 	matchPayment,
 };

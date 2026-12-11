@@ -37,6 +37,19 @@ describe('normalizeAction', () => {
 		expect(m.normalizeAction({ targetAction: 'unban', unbanuser: 'abc.def' }).error).toBeUndefined();
 	});
 
+	test('freesignup: a wanted account name and an https link', () => {
+		expect(m.normalizeAction({ targetAction: 'freesignup', signusername: '@NewGuy', txlink: 'https://x.com/r/1' }))
+			.toEqual({ action: 'freesignup', params: { user: 'newguy', txlink: 'https://x.com/r/1' } });
+		expect(m.normalizeAction({ targetAction: 'freesignup', signusername: 'newguy', txlink: 'http://x.com' }).error).toBeTruthy();
+		expect(m.normalizeAction({ targetAction: 'freesignup', signusername: 'newguy', txlink: 'https://x.com/a\nnonce: 1' }).error).toBeTruthy();
+		expect(m.normalizeAction({ targetAction: 'freesignup', signusername: 'a', txlink: 'https://x.com' }).error).toBeTruthy();
+		// spaces could wrap in Keychain and pass for another line
+		expect(m.normalizeAction({ targetAction: 'freesignup', signusername: 'newguy', txlink: 'https://x.io/a' + ' '.repeat(200) + 'user: bob' }).error).toBeTruthy();
+		expect(m.normalizeAction({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'https://x.io/a  b' }).error).toBeTruthy();
+		expect(m.FREE_SIGNUP_LIMITS.map((l) => l.max)).toEqual([3, 10]);
+		expect(m.FREE_SIGNUP_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
+	});
+
 	test('unban and verifynewbie', () => {
 		expect(m.normalizeAction({ targetAction: 'unban', unbanuser: 'alice.fit' })).toEqual({ action: 'unban', params: { user: 'alice.fit' } });
 		expect(m.normalizeAction({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'https://x.com/p/1' }))
@@ -45,9 +58,9 @@ describe('normalizeAction', () => {
 		expect(m.normalizeAction({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'https://' }).error).toBeTruthy();
 	});
 
-	test('reward and free signup stay off; unknown actions are refused', () => {
+	test('reward stays off; unknown actions are refused', () => {
 		expect(m.normalizeAction({ targetAction: 'reward', fullurl: 'https://x/@a/b', power: '100' })).toMatchObject({ disabled: true });
-		expect(m.normalizeAction({ targetAction: 'freesignup' })).toMatchObject({ disabled: true });
+		expect(m.normalizeAction({ targetAction: 'freesignup' }).disabled).toBeUndefined();
 		for (const a of [undefined, 'delete', ['ban'], { $ne: 1 }]) expect(m.normalizeAction({ targetAction: a }).error).toBe('Unknown action');
 		expect(m.normalizeAction(null).error).toBe('Unknown action');
 	});
@@ -110,5 +123,29 @@ describe('verifyActiveSignature', () => {
 		const isService = m.serviceAccountChecker(() => ({ arena_test_accounts: ['tester.one'], deep: { escrow_acct: 'escrow1' }, beneficiaries: [{ account: 'benef1', weight: 100 }] }));
 		for (const n of ['arabpromovault', 'ArabPromoVault', 'ACTIFIT.PAY', 'tester.one', 'escrow1', 'benef1']) expect(isService(n)).toBe(true);
 		expect(isService('mcfarhat')).toBe(false);
+	});
+});
+
+describe('freesignup perform', () => {
+	const makeDb = ({ failCount = false } = {}) => {
+		const docs = [];
+		const col = {
+			insertOne: async (d) => { const _id = 'id' + docs.length; docs.push(Object.assign({ _id }, d)); return { insertedId: _id }; },
+			countDocuments: async () => { if (failCount) throw new Error('db down'); return docs.length; },
+			updateOne: async (q, u) => { Object.assign(docs.find((d) => d._id === q._id), u.$set); },
+			deleteOne: async (q) => { docs.splice(docs.findIndex((d) => d._id === q._id), 1); },
+		};
+		return { docs, db: { collection: () => col } };
+	};
+	test('a code is enabled only after the limit check passes', async () => {
+		const { docs, db } = makeDb();
+		const r = await m.perform(db, 'alice', 'freesignup', { user: 'newguy', txlink: 'https://x.com' }, { auditId: 'a1' });
+		expect(r.status).toBe('success');
+		expect(docs[0]).toMatchObject({ entries: 1, audit_id: 'a1', referrer_reward: false });
+	});
+	test('a failure during the limit check leaves no code behind', async () => {
+		const { docs, db } = makeDb({ failCount: true });
+		await expect(m.perform(db, 'alice', 'freesignup', { user: 'newguy', txlink: 'https://x.com' })).rejects.toThrow('db down');
+		expect(docs).toHaveLength(0);
 	});
 });
