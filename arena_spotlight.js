@@ -311,25 +311,48 @@ const PREFILL = new RegExp(
 const PREFILL_TAIL = /—\s*[^—\n]{0,40}?:\s*(?:https?:\/\/)?(?:www\.)?actifit\.io\/arena\/?/gi;
 const PREFILL_MAX_DETAIL = 60; // routine title + level; a longer text there is the user's
 
-// Routine titles in every language (arena_routines/*.json title + i18n.*.title), compared
-// letters-and-digits only: a prefill detail that IS a routine title (optionally with a
-// "(level)") is always prefill, whatever its punctuation or length. KEEP IN STEP with the
-// site's ROUTINE_TITLES (actifit-landingpage utils/arenaSpotlight.js).
+// Routine titles in every language (arena_routines/*.json title + i18n.*.title) and the
+// level names the site and apps write next to them (web lang Arena_Level_*, Android
+// arena_level_*). A prefill detail whose letters and digits are exactly a title, or a
+// title plus a level name (either order), is prefill whatever its brackets, separator
+// (" (Hard)", " · Hard", " - Hard"), punctuation, emoji or length. Anything else there
+// is the user's text. KEEP IN STEP with the site (actifit-landingpage
+// utils/arenaSpotlight.js ROUTINE_TITLES / LEVEL_NAMES) and Android.
+const LEVEL_NAMES = Object.freeze([
+	'Easy', 'Standard', 'Hard', 'سهل', 'عادي', 'صعب', 'Leicht', 'Schwer', 'Fácil', 'Estándar', 'Difícil', 'Facile', 'Difficile', 'आसान', 'सामान्य', 'कठिन', 'やさしい', '標準', 'きつい', 'Łatwy', 'Standardowy', 'Trudny', 'Padrão', 'Лёгкий', 'Стандартный', 'Сложный', 'Kolay', 'Standart', 'Zor', 'Легкий', 'Стандартний', 'Складний', '简单', '标准', '困难', '쉬움', '보통', '어려움', 'Makkelijk', 'Standaard', 'Zwaar', 'Normal', 'Rọrùn', 'Àárín', 'Le',
+]);
 const titleKey = (t) => String(t || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-let routineTitleKeys = null;
-function knownRoutineTitle(detail) {
-	if (!routineTitleKeys) {
-		routineTitleKeys = new Set();
+let prefillDetailKeys = null;
+/** Every routine title (all languages), read once per process (a deploy restarts it). */
+function routineTitles() {
+	const out = new Set();
+	const fs = require('fs');
+	const path = require('path');
+	const dir = require('./arena_routines').ROUTINES_DIR;
+	let files = [];
+	try { files = fs.readdirSync(dir).filter((x) => x.endsWith('.json')); } catch (e) { console.error('arena spotlight: cannot read routines for prefill titles: ' + e.message); }
+	for (const f of files) {
 		try {
-			const dir = require('./arena_routines').ROUTINES_DIR;
-			for (const f of require('fs').readdirSync(dir).filter((x) => x.endsWith('.json'))) {
-				const r = JSON.parse(require('fs').readFileSync(require('path').join(dir, f), 'utf8'));
-				for (const t of [r.title, ...Object.values(r.i18n || {}).map((x) => x && x.title)]) if (titleKey(t)) routineTitleKeys.add(titleKey(t));
-			}
-		} catch (e) { /* no titles: the length/punctuation rule below still applies */ }
+			const r = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+			for (const t of [r.title, ...Object.values(r.i18n || {}).map((x) => x && x.title)]) if (t && titleKey(t)) out.add(String(t));
+		} catch (e) { console.error('arena spotlight: routine ' + f + ' skipped for prefill titles: ' + e.message); }
 	}
-	const d = detail.trim().replace(/[\s.!?。！？؟…]+$/u, '');
-	return routineTitleKeys.has(titleKey(d)) || routineTitleKeys.has(titleKey(d.replace(/\s*[(（][^()（）]*[)）]$/u, '')));
+	return out;
+}
+function knownRoutineTitle(detail, titles) {
+	let keys = prefillDetailKeys;
+	if (titles || !keys) {
+		keys = new Set();
+		const levels = LEVEL_NAMES.map(titleKey).filter(Boolean);
+		for (const t of (titles || routineTitles())) {
+			const k = titleKey(t);
+			keys.add(k);
+			for (const l of levels) { keys.add(k + l); keys.add(l + k); }
+		}
+		if (!titles) prefillDetailKeys = keys;
+	}
+	const d = titleKey(detail);
+	return d !== '' && keys.has(d);
 }
 
 function stripPrefill(text) {
@@ -1224,6 +1247,9 @@ module.exports = {
 	findBlockAtOrAfter,
 	pickPost,
 	LOOKUP_FAILED,
+	knownRoutineTitle,
+	routineTitles,
+	LEVEL_NAMES,
 	TYPE_DRAWN,
 	drawnMessage,
 	runSpotlight,
