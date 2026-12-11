@@ -37,6 +37,16 @@ describe('normalizeAction', () => {
 		expect(m.normalizeAction({ targetAction: 'unban', unbanuser: 'abc.def' }).error).toBeUndefined();
 	});
 
+	test('freesignup: a wanted account name and an https link', () => {
+		expect(m.normalizeAction({ targetAction: 'freesignup', signusername: '@NewGuy', txlink: 'https://x.com/r/1' }))
+			.toEqual({ action: 'freesignup', params: { user: 'newguy', txlink: 'https://x.com/r/1' } });
+		expect(m.normalizeAction({ targetAction: 'freesignup', signusername: 'newguy', txlink: 'http://x.com' }).error).toBeTruthy();
+		expect(m.normalizeAction({ targetAction: 'freesignup', signusername: 'newguy', txlink: 'https://x.com/a\nnonce: 1' }).error).toBeTruthy();
+		expect(m.normalizeAction({ targetAction: 'freesignup', signusername: 'a', txlink: 'https://x.com' }).error).toBeTruthy();
+		expect(m.FREE_SIGNUP_LIMITS.map((l) => l.max)).toEqual([3, 10]);
+		expect(m.FREE_SIGNUP_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
+	});
+
 	test('unban and verifynewbie', () => {
 		expect(m.normalizeAction({ targetAction: 'unban', unbanuser: 'alice.fit' })).toEqual({ action: 'unban', params: { user: 'alice.fit' } });
 		expect(m.normalizeAction({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'https://x.com/p/1' }))
@@ -45,9 +55,9 @@ describe('normalizeAction', () => {
 		expect(m.normalizeAction({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'https://' }).error).toBeTruthy();
 	});
 
-	test('reward and free signup stay off; unknown actions are refused', () => {
+	test('reward stays off; unknown actions are refused', () => {
 		expect(m.normalizeAction({ targetAction: 'reward', fullurl: 'https://x/@a/b', power: '100' })).toMatchObject({ disabled: true });
-		expect(m.normalizeAction({ targetAction: 'freesignup' })).toMatchObject({ disabled: true });
+		expect(m.normalizeAction({ targetAction: 'freesignup' }).disabled).toBeUndefined();
 		for (const a of [undefined, 'delete', ['ban'], { $ne: 1 }]) expect(m.normalizeAction({ targetAction: a }).error).toBe('Unknown action');
 		expect(m.normalizeAction(null).error).toBe('Unknown action');
 	});

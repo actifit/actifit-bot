@@ -26,9 +26,20 @@ const COLLECTION = 'mod_action_challenges';
 // Hive account names: 3-16 characters, dot-separated segments of at least 3
 const HIVE_NAME = /^(?=.{3,16}$)[a-z][a-z0-9-]+[a-z0-9](\.[a-z][a-z0-9-]+[a-z0-9])*$/;
 
-// Actions that can run today. 'reward' (votes from the rewards account) and 'freesignup'
-// (free account codes) stay off until they get their own limits.
-const ENABLED_ACTIONS = new Set(['ban', 'unban', 'verifynewbie']);
+// Actions that can run today. 'reward' (votes from the rewards account) stays off until it
+// gets its own limits.
+const ENABLED_ACTIONS = new Set(['ban', 'unban', 'verifynewbie', 'freesignup']);
+
+// Free signup codes each pay for a Hive account, a delegation and a signup reward, so each
+// moderator may make only a few, and an unused code stops working after a week.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const PROMO_COLLECTION = 'signup_promo_codes';
+const FREE_SIGNUP_LIMITS = [
+	{ windowMs: DAY_MS, max: 3, text: '3 free signup links a day' },
+	{ windowMs: 7 * DAY_MS, max: 10, text: '10 free signup links a week' },
+];
+const FREE_SIGNUP_TTL_MS = 7 * DAY_MS;
+const SIGNUP_URL = 'https://actifit.io/signup?promo=';
 const KNOWN_ACTIONS = new Set(['ban', 'unban', 'verifynewbie', 'reward', 'freesignup']);
 
 const text = (v) => (typeof v === 'string' ? v.trim() : null);
@@ -39,6 +50,17 @@ const cleanLine = (v, max) => {
 	if (s === null || s.length > max || /[\p{C}\p{Zl}\p{Zp}]/u.test(s)) return null;
 	return s;
 };
+// one line of text that is an https URL with no user name or password in it
+const httpsLink = (v) => {
+	const link = cleanLine(v, 300);
+	try {
+		const u = link && new URL(link);
+		return u && u.protocol === 'https:' && !u.username && !u.password ? link : null;
+	} catch (e) {
+		return null;
+	}
+};
+
 const account = (v) => {
 	const s = text(v);
 	if (s === null) return null;
@@ -76,14 +98,17 @@ function normalizeAction(body) {
 		case 'verifynewbie': {
 			const user = account(b.account);
 			if (!user) return { error: 'Enter a valid Hive account to verify' };
-			const link = cleanLine(b.verif_link, 300);
-			let ok = false;
-			try {
-				const u = link && new URL(link);
-				ok = !!u && u.protocol === 'https:' && !u.username && !u.password;
-			} catch (e) { ok = false; }
-			if (!ok) return { error: 'Enter the https link that verifies this user' };
+			const link = httpsLink(b.verif_link);
+			if (!link) return { error: 'Enter the https link that verifies this user' };
 			return { action, params: { user, verif_link: link } };
+		}
+		case 'freesignup': {
+			// the name the person asked for; it need not exist yet, and the code is not tied to it
+			const user = account(b.signusername);
+			if (!user) return { error: 'Enter the Hive account name the person wants' };
+			const link = httpsLink(b.txlink);
+			if (!link) return { error: 'Enter the https link to the request or payment this link is for' };
+			return { action, params: { user, txlink: link } };
 		}
 		default:
 			return { error: 'Unknown action' };
@@ -234,9 +259,63 @@ async function perform(db, moderator, action, params) {
 			});
 			return { status: 'success' };
 		}
+		case 'freesignup': {
+			const promos = db.collection(PROMO_COLLECTION);
+			const now = Date.now();
+			const doc = {
+				code: crypto.randomBytes(12).toString('base64url'),
+				entries: 1,
+				delegation: true,
+				signup_reward: true,
+				// no assigned_user and no referrer reward: a moderator's code earns nobody a referral
+				referrer_reward: false,
+				date: new Date(now),
+				expires_at: new Date(now + FREE_SIGNUP_TTL_MS),
+				created_by: moderator,
+				for_user: params.user,
+				txlink: params.txlink,
+				source: 'moderator',
+			};
+			const { insertedId } = await promos.insertOne(doc);
+			// counted after inserting, so two requests at once cannot both slip under the limit
+			const over = await freeSignupLimit(db, moderator, now, true);
+			if (over) {
+				await promos.deleteOne({ _id: insertedId });
+				return { status: 'refused: limit reached', error: over };
+			}
+			return {
+				status: 'success', link: SIGNUP_URL + doc.code, expires_at: doc.expires_at.toISOString(),
+				audit: { promo_id: insertedId },
+			};
+		}
 		default:
 			throw new Error('unsupported action ' + action);
 	}
+}
+
+/**
+ * The limit this moderator has reached, as a message, or null. With `includesNew`, the
+ * count already holds the code just made, so the limit is reached only when it is passed.
+ */
+async function freeSignupLimit(db, moderator, now = Date.now(), includesNew = false) {
+	for (const l of FREE_SIGNUP_LIMITS) {
+		const n = await db.collection(PROMO_COLLECTION).countDocuments({
+			created_by: moderator, source: 'moderator', date: { $gte: new Date(now - l.windowMs) },
+		});
+		if (includesNew ? n > l.max : n >= l.max) return 'You can make up to ' + l.text + '. Please try again later.';
+	}
+	return null;
+}
+
+/** This moderator's free signup links from the last week, newest first. */
+async function recentFreeSignups(db, moderator, now = Date.now()) {
+	const rows = await db.collection(PROMO_COLLECTION).find(
+		{ created_by: moderator, source: 'moderator', date: { $gte: new Date(now - FREE_SIGNUP_TTL_MS) } },
+		{ sort: { date: -1 }, limit: 20 }).toArray();
+	return rows.map((r) => ({
+		for_user: r.for_user, link: SIGNUP_URL + r.code, date: r.date, expires_at: r.expires_at,
+		state: !(r.entries > 0) ? 'used' : (r.expires_at && r.expires_at.getTime() <= now ? 'expired' : 'unused'),
+	}));
 }
 
 /**
@@ -267,6 +346,11 @@ function createHandlers({ getDb, getAccount, isModerator, isServerKey = () => fa
 			if (!moderator) return;
 			const n = normalizeAction(req.body);
 			if (n.error) return res.status(n.disabled ? 403 : 400).send({ error: n.error });
+			if (n.action === 'freesignup') {
+				// checked before Keychain is asked, and again when the link is made
+				const over = await freeSignupLimit(getDb(), moderator);
+				if (over) return res.status(429).send({ error: over });
+			}
 			const c = await createChallenge(getDb(), moderator, n.action, n.params);
 			return res.send(Object.assign({ success: true }, c));
 		} catch (err) {
@@ -318,20 +402,34 @@ function createHandlers({ getDb, getAccount, isModerator, isServerKey = () => fa
 				await audit.updateOne({ _id: insertedId }, { $set: { result: 'error' } }).catch(() => {});
 				throw err;
 			}
-			await audit.updateOne({ _id: insertedId }, { $set: { result: result.status } })
+			const { audit: auditExtra, error, ...reply } = result;
+			await audit.updateOne({ _id: insertedId }, { $set: Object.assign({ result: result.status }, auditExtra) })
 				.catch((err) => log('modAction audit update failed - ' + (err && err.message ? err.message : err)));
 			log('modAction ' + c.action + ' by ' + moderator + ' on @' + c.params.user + ': ' + result.status);
-			return res.send(result);
+			if (error) return res.status(429).send({ error });
+			return res.send(reply);
 		} catch (err) {
 			log('modAction error - ' + (err && err.message ? err.message : err));
 			return res.status(503).send({ error: 'Please try again shortly.' });
 		}
 	}
 
-	return { challenge, execute };
+	// the moderator's own free signup links, so a link can be found again and its use seen
+	async function freeSignups(req, res) {
+		try {
+			const moderator = await moderatorOf(req, res);
+			if (!moderator) return;
+			return res.send({ links: await recentFreeSignups(getDb(), moderator) });
+		} catch (err) {
+			log('modFreeSignups error - ' + (err && err.message ? err.message : err));
+			return res.status(503).send({ error: 'Please try again shortly.' });
+		}
+	}
+
+	return { challenge, execute, freeSignups };
 }
 
 module.exports = {
 	createHandlers, serverKeyChecker, serviceAccountChecker, normalizeAction, actionMessage, createChallenge, consumeChallenge, perform, verifyActiveSignature,
-	ENABLED_ACTIONS, CHALLENGE_TTL_MS,
+	ENABLED_ACTIONS, CHALLENGE_TTL_MS, FREE_SIGNUP_LIMITS, FREE_SIGNUP_TTL_MS,
 };

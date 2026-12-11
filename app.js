@@ -3388,6 +3388,7 @@ const modHandlers = modActions.createHandlers({
 });
 app.post('/modActionChallenge', modSignedRateLimit, checkHdrs, keyRotationGate, modHandlers.challenge);
 app.post('/modAction', modSignedRateLimit, checkHdrs, keyRotationGate, modHandlers.execute);
+app.get('/modFreeSignups', modSignedRateLimit, checkHdrs, keyRotationGate, modHandlers.freeSignups);
 
 async function isUserBridgeEligible (user, customDate){
 	let query = {user: user}
@@ -8366,7 +8367,7 @@ const handleConfirmPayment = async function(req,res){
 			  //successful creation: a failed attempt gives it back, so a failed try
 			  //still never burns the link (incident 2026-10-12).
 			  let promo_match = await db.collection('signup_promo_codes').findOneAndUpdate(
-				  { code: req.query.promo_code, entries: { $gt: 0 } },
+				  { code: req.query.promo_code, entries: { $gt: 0 }, ...signupWithKeys.promoNotExpired(Date.now()) },
 				  { $inc: { entries: -1 } },
 				  { includeResultMetadata: false }
 			  );
