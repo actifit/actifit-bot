@@ -290,7 +290,10 @@ async function perform(db, moderator, action, params, { auditId = null } = {}) {
 				await promos.updateOne({ _id: insertedId }, { $set: { entries: 1 } });
 				enabled = true;
 			} finally {
-				if (!enabled) await promos.deleteOne({ _id: insertedId }).catch(() => {});
+				if (!enabled) {
+					await promos.deleteOne({ _id: insertedId }).catch((err) => console.log('freesignup: removing unused code '
+						+ insertedId + ' failed - ' + (err && err.message ? err.message : err)));
+				}
 			}
 			return {
 				status: 'success', link: SIGNUP_URL + doc.code, expires_at: doc.expires_at.toISOString(),
