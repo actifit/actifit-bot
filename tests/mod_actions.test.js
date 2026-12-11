@@ -26,6 +26,11 @@ describe('normalizeAction', () => {
 		expect(m.normalizeAction({ targetAction: 'ban', banuser: 'bob', ban_length: '1', ban_reason: 'Spam, café – 2 posts' }).error).toBeUndefined();
 	});
 
+	test('ban reasons collapse runs of spaces; links with a user or password part are refused', () => {
+		expect(m.normalizeAction({ targetAction: 'ban', banuser: 'bob', ban_length: '1', ban_reason: 'spam' + ' '.repeat(280) + 'user: carol' }).params.ban_reason).toBe('spam user: carol');
+		expect(m.normalizeAction({ targetAction: 'verifynewbie', account: 'newbie1', verif_link: 'https://a@evil.com/x' }).error).toBeTruthy();
+	});
+
 	test('account names follow Hive rules', () => {
 		expect(m.normalizeAction({ targetAction: 'unban', unbanuser: 'ab.cde' }).error).toBeTruthy();
 		expect(m.normalizeAction({ targetAction: 'unban', unbanuser: 'abc.def' }).error).toBeUndefined();
@@ -67,5 +72,19 @@ describe('verifyActiveSignature', () => {
 		expect(m.verifyActiveSignature(acct, 'other', sign(active, 'msg'))).toBeNull();
 		expect(m.verifyActiveSignature({ active: { weight_threshold: 2, key_auths: [[pub(active), 1]] } }, 'msg', sign(active, 'msg'))).toBeNull();
 		for (const bad of [undefined, '', 'zz', { a: 1 }]) expect(m.verifyActiveSignature(acct, 'msg', bad)).toBeNull();
+	});
+	test('a key that is also a posting key does not approve; a negative threshold is treated as 1', () => {
+		const shared = { posting: { weight_threshold: 1, key_auths: [[pub(active), 1]] }, active: { weight_threshold: 1, key_auths: [[pub(active), 1]] } };
+		expect(m.verifyActiveSignature(shared, 'msg', sign(active, 'msg'))).toBeNull();
+		expect(m.verifyActiveSignature({ active: { weight_threshold: -5, key_auths: [[pub(active), 0]] } }, 'msg', sign(active, 'msg'))).toBeNull();
+	});
+	test('serverKeyChecker knows every key in the config, nested too, and reads config only when used', () => {
+		const getConfig = jest.fn(() => ({ active_key: active.toString(), nested: { k: posting.toString() }, other: 'x', n: 5 }));
+		const isServerKey = m.serverKeyChecker(getConfig);
+		expect(getConfig).not.toHaveBeenCalled();
+		expect(isServerKey(pub(active))).toBe(true);
+		expect(isServerKey(pub(posting))).toBe(true);
+		expect(isServerKey(pub(dhive.PrivateKey.fromSeed('someone-else')))).toBe(false);
+		expect(getConfig).toHaveBeenCalledTimes(1);
 	});
 });

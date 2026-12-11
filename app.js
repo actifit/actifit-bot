@@ -3381,6 +3381,8 @@ const modHandlers = modActions.createHandlers({
 	getDb: () => db,
 	getAccount: async (username) => { let data = await utils.getAccountData(username, 'HIVE'); return data && data.HIVE; },
 	isModerator: (u) => isModerator(u),
+	// keys in this server's config (it signs as @actifit and other service accounts) never approve
+	isServerKey: modActions.serverKeyChecker(() => config),
 });
 app.post('/modActionChallenge', modSignedRateLimit, checkHdrs, keyRotationGate, modHandlers.challenge);
 app.post('/modAction', modSignedRateLimit, checkHdrs, keyRotationGate, modHandlers.execute);

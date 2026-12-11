@@ -9,7 +9,9 @@
  *  2. POST /modAction (logged in) with { nonce, signature }: the signature must be by one
  *     of the moderator's CURRENT ACTIVE keys, read from the chain, over that exact message.
  *     Active, not posting: posting keys are shared with many Hive apps and could be typed
- *     into this server's posting-key login, while active keys never reach it.
+ *     into this server's posting-key login. A key that is ALSO in the posting authority, or
+ *     that this server itself holds (its config signs as @actifit and other service
+ *     accounts), never approves: whoever takes the server must not be able to moderate.
  *     The server then performs the stored action - never fields from the second request.
  * A signature therefore approves one action, once, for a short time.
  */
@@ -57,7 +59,10 @@ function normalizeAction(body) {
 			if (!user) return { error: 'Enter a valid Hive account to ban' };
 			const length = text(b.ban_length);
 			if (length === null || !/^\d{1,6}$/.test(length)) return { error: 'Ban length must be a whole number' };
-			const reason = cleanLine(b.ban_reason, 300);
+			// checked as typed, then runs of spaces collapsed (a long pad could wrap in Keychain
+			// so the rest reads like a separate field)
+			const raw = cleanLine(b.ban_reason, 300);
+			const reason = raw && raw.replace(/ {2,}/g, ' ');
 			if (!reason) return { error: 'Enter a ban reason: one line of plain text, up to 300 characters' };
 			return { action, params: { user, ban_length: length, ban_reason: reason } };
 		}
@@ -71,7 +76,10 @@ function normalizeAction(body) {
 			if (!user) return { error: 'Enter a valid Hive account to verify' };
 			const link = cleanLine(b.verif_link, 300);
 			let ok = false;
-			try { ok = !!link && new URL(link).protocol === 'https:'; } catch (e) { ok = false; }
+			try {
+				const u = link && new URL(link);
+				ok = !!u && u.protocol === 'https:' && !u.username && !u.password;
+			} catch (e) { ok = false; }
 			if (!ok) return { error: 'Enter the https link that verifies this user' };
 			return { action, params: { user, verif_link: link } };
 		}
@@ -102,9 +110,36 @@ function verifyActiveSignature(account, message, signatureHex) {
 	} catch (err) {
 		return null;
 	}
-	const threshold = Number(account.active.weight_threshold) || 1;
+	const threshold = Math.max(1, Number(account.active.weight_threshold) || 1);
 	const match = account.active.key_auths.find(([key, weight]) => key === pub && Number(weight) >= threshold);
-	return match ? pub : null;
+	if (!match) return null;
+	// a key that also posts may be known to apps the moderator used
+	const posting = account.posting && Array.isArray(account.posting.key_auths) ? account.posting.key_auths : [];
+	if (posting.some(([key]) => key === pub)) return null;
+	return pub;
+}
+
+/**
+ * Builds isServerKey(pub): true when `pub` belongs to a private key found anywhere in this
+ * server's config (any WIF-looking string value, nested included). Computed on first use,
+ * so requiring this module never reads config.
+ */
+function serverKeyChecker(getConfig) {
+	let keys = null;
+	const collect = (v, out, depth) => {
+		if (depth > 5 || v === null || v === undefined) return;
+		if (typeof v === 'string') {
+			if (/^5[HJK][1-9A-HJ-NP-Za-km-z]{49}$/.test(v)) {
+				try { out.add(dhive.PrivateKey.fromString(v).createPublic().toString()); } catch (e) { /* not a key */ }
+			}
+			return;
+		}
+		if (typeof v === 'object') for (const k of Object.keys(v)) collect(v[k], out, depth + 1);
+	};
+	return (pub) => {
+		if (!keys) { keys = new Set(); collect(getConfig(), keys, 0); }
+		return keys.has(pub);
+	};
 }
 
 let ttlIndexReady = null;
@@ -169,7 +204,7 @@ async function perform(db, moderator, action, params) {
  * @param {(username) => Promise<object|null>} deps.getAccount   the Hive account from chain
  * @param {(username) => Promise<boolean>} deps.isModerator
  */
-function createHandlers({ getDb, getAccount, isModerator, log = console.log }) {
+function createHandlers({ getDb, getAccount, isModerator, isServerKey = () => false, log = console.log }) {
 	async function moderatorOf(req, res) {
 		const moderator = req.user && req.user._id;
 		if (typeof moderator !== 'string' || !(await isModerator(moderator))) {
@@ -184,7 +219,7 @@ function createHandlers({ getDb, getAccount, isModerator, log = console.log }) {
 			const moderator = await moderatorOf(req, res);
 			if (!moderator) return;
 			const n = normalizeAction(req.body);
-			if (n.error) return res.status(n.disabled ? 503 : 400).send({ error: n.error });
+			if (n.error) return res.status(n.disabled ? 403 : 400).send({ error: n.error });
 			const c = await createChallenge(getDb(), moderator, n.action, n.params);
 			return res.send(Object.assign({ success: true }, c));
 		} catch (err) {
@@ -204,15 +239,20 @@ function createHandlers({ getDb, getAccount, isModerator, log = console.log }) {
 			// consumed first: a nonce is never tried twice, whatever the outcome
 			const c = await consumeChallenge(getDb(), moderator, body.nonce);
 			if (!c) return res.status(403).send({ error: 'This approval expired. Please try again.' });
-			if (!ENABLED_ACTIONS.has(c.action)) return res.status(503).send({ error: 'This moderator action is not available yet.' });
+			if (!ENABLED_ACTIONS.has(c.action)) return res.status(403).send({ error: 'This moderator action is not available yet.' });
 			const acct = await getAccount(moderator);
 			if (!acct || !acct.active) return res.status(503).send({ error: 'Please try again shortly.' });
 			const audit = getDb().collection('team_transactions');
 			const entry = Object.assign({}, c.params, { moderator, action: c.action, date: new Date() });
-			const signer = verifyActiveSignature(acct, actionMessage(moderator, c._id, c.action, c.params), body.signature);
+			let signer = verifyActiveSignature(acct, actionMessage(moderator, c._id, c.action, c.params), body.signature);
+			if (signer && isServerKey(signer)) {
+				log('modAction refused for ' + moderator + ': signed with a key this server holds');
+				signer = null;
+			}
 			if (!signer) {
 				// kept for review: a forged moderator session would show up here
-				await audit.insertOne(Object.assign(entry, { result: 'refused: signature does not match a current active key' }));
+				await audit.insertOne(Object.assign(entry, { result: 'refused: signature does not match a current active key' }))
+					.catch((err) => log('modAction audit insert failed - ' + (err && err.message ? err.message : err)));
 				log('modAction refused for ' + moderator + ': signature does not match a current active key');
 				return res.status(403).send({ error: 'The Keychain approval did not match. Approve it with your active key.' });
 			}
@@ -225,7 +265,8 @@ function createHandlers({ getDb, getAccount, isModerator, log = console.log }) {
 				await audit.updateOne({ _id: insertedId }, { $set: { result: 'error' } }).catch(() => {});
 				throw err;
 			}
-			await audit.updateOne({ _id: insertedId }, { $set: { result: result.status } });
+			await audit.updateOne({ _id: insertedId }, { $set: { result: result.status } })
+				.catch((err) => log('modAction audit update failed - ' + (err && err.message ? err.message : err)));
 			log('modAction ' + c.action + ' by ' + moderator + ' on @' + c.params.user + ': ' + result.status);
 			return res.send(result);
 		} catch (err) {
@@ -238,6 +279,6 @@ function createHandlers({ getDb, getAccount, isModerator, log = console.log }) {
 }
 
 module.exports = {
-	createHandlers, normalizeAction, actionMessage, createChallenge, consumeChallenge, perform, verifyActiveSignature,
+	createHandlers, serverKeyChecker, normalizeAction, actionMessage, createChallenge, consumeChallenge, perform, verifyActiveSignature,
 	ENABLED_ACTIONS, CHALLENGE_TTL_MS,
 };

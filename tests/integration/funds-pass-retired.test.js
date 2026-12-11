@@ -45,6 +45,7 @@ const KEY = dhive.PrivateKey.fromSeed('funds-pass-retired-alice');
 const ACTIVE = dhive.PrivateKey.fromSeed('funds-pass-retired-alice-active');
 const pub = (k) => k.createPublic().toString();
 const sign = (k, msg) => k.sign(dhive.cryptoUtils.sha256(Buffer.from(msg, 'utf8'))).toString();
+const modActions = require('../../mod_actions');
 const RETIRED = { error: 'Funds passwords have been retired. Your login session is used instead.', code: 'FUNDS_PASS_RETIRED' };
 
 (MONGO_URI ? describe : describe.skip)('funds passwords retired (real app, real MongoDB)', () => {
@@ -285,13 +286,17 @@ const RETIRED = { error: 'Funds passwords have been retired. Your login session 
 			// a nonce issued to another moderator cannot be used
 			await db.collection('mod_action_challenges').insertOne({ _id: 'cd'.repeat(32), moderator: 'carol', action: 'ban',
 				params: { user: 'bob', ban_length: '1', ban_reason: 'x' }, expires_at: new Date(Date.now() + 60000) });
-			const theirs = await post('/modAction', { nonce: 'cd'.repeat(32), signature: sign(ACTIVE, 'anything') });
+			// signed correctly for alice, so only the nonce's owner check can refuse it
+			const refusedBefore = await db.collection('team_transactions').countDocuments({ result: /^refused/ });
+			const params = { user: 'bob', ban_length: '1', ban_reason: 'x' };
+			const theirs = await post('/modAction', { nonce: 'cd'.repeat(32), signature: sign(ACTIVE, modActions.actionMessage('alice', 'cd'.repeat(32), 'ban', params)) });
 			expect(theirs.status).toBe(403);
+			expect(await db.collection('team_transactions').countDocuments({ result: /^refused/ })).toBe(refusedBefore);
 			expect(await db.collection('banned_accounts').countDocuments({ ban_status: 'active' })).toBe(0);
 
 			// actions without their own limits yet stay off
 			const vote = await post('/modActionChallenge', { targetAction: 'reward', fullurl: 'https://x/@a/b', power: '100' });
-			expect(vote.status).toBe(503);
+			expect(vote.status).toBe(403);
 		} finally {
 			await db.collection('team').deleteMany({ name: 'alice' });
 			await db.collection('banned_accounts').deleteMany({});
