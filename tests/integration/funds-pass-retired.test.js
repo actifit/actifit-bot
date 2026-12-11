@@ -200,10 +200,71 @@ const RETIRED = { error: 'Funds passwords have been retired. Your login session 
 		});
 	});
 
-	test('/modAction stays disabled for a logged-in account', async () => {
+	test('/modAction: a logged-in account that is not a moderator cannot ban (old request shape)', async () => {
 		const r = await request(app).post('/modAction').set('X-Forwarded-For', nextIp()).set('x-acti-token', token)
 			.send({ targetAction: 'ban', banuser: 'bob', moderator: 'alice', fundsPass: 'x' });
-		expect(r.status).toBe(503);
+		expect(r.status).toBe(403);
+		const c = await request(app).post('/modActionChallenge').set('X-Forwarded-For', nextIp()).set('x-acti-token', token)
+			.send({ targetAction: 'ban', banuser: 'bob', ban_length: '10', ban_reason: 'spam' });
+		expect(c.status).toBe(403);
 		expect(await db.collection('banned_accounts').countDocuments({})).toBe(0);
+	});
+
+	test('/modAction: a moderator session alone cannot ban - the Keychain approval is required', async () => {
+		await db.collection('team').insertOne({ name: 'alice', title: 'moderator', status: 'active' });
+		try {
+			const r = await request(app).post('/modAction').set('X-Forwarded-For', nextIp()).set('x-acti-token', token)
+				.send({ targetAction: 'ban', banuser: 'bob', ban_length: '10', ban_reason: 'spam' });
+			expect(r.status).toBe(400);
+			const forged = await request(app).post('/modAction').set('X-Forwarded-For', nextIp()).set('x-acti-token', token)
+				.send({ nonce: 'ab'.repeat(32), signature: '1f' + '00'.repeat(64), targetAction: 'ban', banuser: 'bob' });
+			expect(forged.status).toBe(403);
+			expect(await db.collection('banned_accounts').countDocuments({})).toBe(0);
+		} finally {
+			await db.collection('team').deleteMany({ name: 'alice' });
+		}
+	});
+
+	test('/modAction: a moderator bans and unbans with a Keychain-signed approval, once', async () => {
+		await db.collection('team').insertOne({ name: 'alice', title: 'moderator', status: 'active' });
+		const post = (route, body) => request(app).post(route).set('X-Forwarded-For', nextIp()).set('x-acti-token', token).send(body);
+		try {
+			const ch = await post('/modActionChallenge', { targetAction: 'ban', banuser: '@Bob', ban_length: '30', ban_reason: 'spam' });
+			expect(ch.status).toBe(200);
+			expect(ch.body.message).toContain('action: ban');
+			expect(ch.body.message).toContain('user: bob');
+			// a signature over a different message (another user) does not approve this one
+			const wrong = await post('/modAction', { nonce: ch.body.nonce, signature: sign(KEY, ch.body.message.replace('user: bob', 'user: carol')) });
+			expect(wrong.status).toBe(403);
+			// the nonce was used up by the failed try
+			const late = await post('/modAction', { nonce: ch.body.nonce, signature: sign(KEY, ch.body.message) });
+			expect(late.status).toBe(403);
+			expect(await db.collection('banned_accounts').countDocuments({})).toBe(0);
+
+			const ch2 = await post('/modActionChallenge', { targetAction: 'ban', banuser: 'bob', ban_length: '30', ban_reason: 'spam' });
+			// fields sent with the approval are ignored: the signed, stored action runs
+			const ok = await post('/modAction', { nonce: ch2.body.nonce, signature: sign(KEY, ch2.body.message), banuser: 'carol' });
+			expect(ok.body).toEqual({ status: 'success' });
+			const bans = await db.collection('banned_accounts').find({}).toArray();
+			expect(bans.map((b) => [b.user, b.ban_status, b.banned_by])).toEqual([['bob', 'active', 'alice']]);
+			const replay = await post('/modAction', { nonce: ch2.body.nonce, signature: sign(KEY, ch2.body.message) });
+			expect(replay.status).toBe(403);
+			const log = await db.collection('team_transactions').find({ action: 'ban' }).toArray();
+			expect(log).toHaveLength(1);
+			expect(log[0]).toMatchObject({ moderator: 'alice', user: 'bob', result: 'success', signed_by: pub(KEY) });
+
+			const ch3 = await post('/modActionChallenge', { targetAction: 'unban', unbanuser: 'bob' });
+			const un = await post('/modAction', { nonce: ch3.body.nonce, signature: sign(KEY, ch3.body.message) });
+			expect(un.body).toEqual({ status: 'success' });
+			expect(await db.collection('banned_accounts').countDocuments({ ban_status: 'active' })).toBe(0);
+
+			// actions without their own limits yet stay off
+			const vote = await post('/modActionChallenge', { targetAction: 'reward', fullurl: 'https://x/@a/b', power: '100' });
+			expect(vote.status).toBe(503);
+		} finally {
+			await db.collection('team').deleteMany({ name: 'alice' });
+			await db.collection('banned_accounts').deleteMany({});
+			await db.collection('team_transactions').deleteMany({});
+		}
 	});
 });
