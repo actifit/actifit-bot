@@ -299,5 +299,5 @@ const RETIRED = { error: 'Funds passwords have been retired. Your login session 
 			await db.collection('verified_newbie').deleteMany({});
 			await db.collection('mod_action_challenges').deleteMany({});
 		}
-	});
+	}, 60000); // about 20 requests through the real app
 });
