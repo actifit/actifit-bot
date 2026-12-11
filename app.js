@@ -8904,6 +8904,12 @@ app.get('/appendVerifiedPost', async function(req,res){
 			res.send('{}');
 			return;
 		}
+		// json_metadata arrives as a JSON string, so the global operator check never saw inside it
+		if (!json_metadata || typeof json_metadata !== 'object' || hasOperatorKey(json_metadata, 0)) {
+			console.log('appendVerifiedPost: refused metadata with operator keys for @' + String(req.query.author).slice(0, 20));
+			res.send('{}');
+			return;
+		}
 		let verified_post = {
 			author: req.query.author,
 			permlink: req.query.permlink,

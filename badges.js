@@ -170,7 +170,8 @@ function reportStats(posts, now = Date.now(), user = null) {
 		}
 		const v = md.video;
 		// only the user's own video counts
-		if (v && typeof v === 'object' && v.info && v.info.permlink && (!user || v.info.author === user)) videoReports++;
+		if (v && typeof v === 'object' && v.info && typeof v.info.permlink === 'string' && v.info.permlink
+			&& (!user || v.info.author === user)) videoReports++;
 		if (one(md.charity)) charityReports++;
 		// the limited window counts the UTC days reports were received: no backdating into it
 		if (at >= rushFrom && at <= rushUntil) rushDays.add(receivedDay);
