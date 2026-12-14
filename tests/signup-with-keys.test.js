@@ -26,6 +26,7 @@ function getPath(doc, key) { return key.split('.').reduce((o, k) => (o == null ?
 function matches(doc, q) {
 	for (const [k, v] of Object.entries(q || {})) {
 		if (k === '$or') { if (!v.some((sub) => matches(doc, sub))) return false; continue; }
+		if (k === '$and') { if (!v.every((sub) => matches(doc, sub))) return false; continue; }
 		const val = getPath(doc, k);
 		if (v && typeof v === 'object' && !(v instanceof Date) && !Array.isArray(v)) {
 			for (const [op, arg] of Object.entries(v)) {
@@ -34,6 +35,7 @@ function matches(doc, q) {
 				if (op === '$lt' && !(val < arg)) return false;
 				if (op === '$type' && typeof val !== arg) return false;
 				if (op === '$exists' && (val !== undefined) !== arg) return false;
+				if (op === '$ne' && val === arg) return false;
 			}
 		} else if (val !== v) return false;
 	}
@@ -817,7 +819,7 @@ describe('POST /app/signupWithKeys (paid)', () => {
 describe('POST /app/signupWithKeys (promo)', () => {
 	const promoBody = (over = {}) => base({ promo_code: 'CODE1', referrer: 'referrer1', ...over });
 	const addPromo = (over = {}) => db.cols.signup_promo_codes.docs.push({ _id: 'p1', code: 'CODE1', entries: 2,
-		assigned_user: 'promoowner', signup_reward: true, referrer_reward: true, delegation: false, reward: 25, ...over });
+		assigned_user: 'promoowner', source: 'partner', signup_reward: true, referrer_reward: true, delegation: false, reward: 25, ...over });
 	const promo = () => db.cols.signup_promo_codes.docs[0];
 
 	it('is refused while promo signups are off, without touching the code', async () => {
@@ -899,6 +901,83 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		createOutcomes.push('username_taken');
 		expect((await submit(promoBody())).body.reason).toBe('username_taken');
 		expect(promo().entries).toBe(2);
+	});
+
+	it('never redeems a code from the retired earned-links route (assigned, no source), and does not count it as a guess', async () => {
+		build({ promo: true }); addPromo({ source: undefined });
+		delete promo().source;
+		expect((await submit(promoBody())).body.reason).toBe('promo_invalid');
+		expect(promo().entries).toBe(2);
+		expect(created).toHaveLength(0);
+		expect(db.cols.signup_rate_limits.docs.find((d) => d._id.startsWith('promo_fail'))).toBeUndefined();
+	});
+
+	it('still redeems moderator codes (no assigned_user)', async () => {
+		build({ promo: true }); addPromo({ assigned_user: undefined, source: 'moderator', referrer_reward: false });
+		delete promo().assigned_user;
+		expect((await submit(promoBody())).body.reason).toBe('created');
+		expect(recorded[0].referrer).toBe('');
+	});
+
+	describe('earned codes', () => {
+		let guard;
+		const addEarned = (over = {}) => addPromo({ source: 'earned', referrer_reward: false, ...over });
+		const withGuard = (g = {}) => {
+			guard = { checks: [], reserved: [], released: [],
+				check: async (promoDoc) => { guard.checks.push(promoDoc.assigned_user); return g.why || null; },
+				reserve: async (owner) => { guard.reserved.push(owner); return g.full ? { ok: false } : { ok: true, keys: ['day:x', 'owner:' + owner + ':x'] }; },
+				release: async (keys) => { guard.released.push(...keys); } };
+			deps.earned = guard;
+		};
+
+		it('are refused when the redemption guard is missing (fails closed)', async () => {
+			build({ promo: true }); addEarned();
+			expect((await submit(promoBody())).body.reason).toBe('promo_invalid');
+			expect(promo().entries).toBe(2);
+		});
+
+		it.each(['earned_disabled', 'owner_banned', 'owner_blocked'])('are refused when the guard says %s, without using an entry', async (why) => {
+			build({ promo: true }); addEarned(); withGuard({ why });
+			expect((await submit(promoBody())).body.reason).toBe('promo_invalid');
+			expect(promo().entries).toBe(2);
+			expect(guard.reserved).toHaveLength(0);
+		});
+
+		it('wait for tomorrow when the earned caps are used', async () => {
+			build({ promo: true }); addEarned(); withGuard({ full: true });
+			expect((await submit(promoBody())).body).toMatchObject({ reason: 'signup_disabled', retryable: true });
+			expect(promo().entries).toBe(2);
+		});
+
+		it('have their own caps: a full moderator promo cap does not stop them, and they do not count against it', async () => {
+			build({ promo: true, promoCap: 1 }); addEarned(); withGuard();
+			db.cols.signup_claims.docs.push({ _id: 'm', path: 'promo', status: 'created', finalized_at: new Date(NOW - 1000) });
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			expect(claimOf(promoBody())).toMatchObject({ promo_source: 'earned', earned_slots: ['day:x', 'owner:promoowner:x'] });
+			// the moderator cap (1) is reached by the moderator claim alone, not by the earned one
+			db.cols.signup_claims.docs.splice(db.cols.signup_claims.docs.findIndex((d) => d._id === 'm'), 1);
+			db.cols.signup_promo_codes.docs.push({ _id: 'p2', code: 'MOD1', entries: 1, source: 'moderator', signup_reward: true, reward: 5 });
+			expect((await submit(promoBody({ promo_code: 'MOD1', new_account: 'newgal' }))).body.reason).toBe('created');
+		});
+
+		it('do not make their owner the referrer unless the code carries the referrer reward', async () => {
+			build({ promo: true }); addEarned(); withGuard();
+			await submit(promoBody());
+			expect(recorded[0]).toMatchObject({ referrer: '', earned_code_owner: 'promoowner', referrer_reward: false });
+			build({ promo: true }); addEarned({ referrer_reward: true }); withGuard();
+			await submit(promoBody());
+			expect(recorded[0]).toMatchObject({ referrer: 'promoowner', earned_code_owner: 'promoowner', referrer_reward: true });
+		});
+
+		it('give the cap slots back when nothing was broadcast, or the code was not there', async () => {
+			build({ promo: true }); addEarned(); withGuard();
+			createOutcomes.push('username_taken');
+			expect((await submit(promoBody())).body.reason).toBe('username_taken');
+			expect(guard.released).toEqual(['day:x', 'owner:promoowner:x']);
+			build({ promo: true }); addEarned({ entries: 0 }); withGuard();
+			expect((await submit(promoBody())).body.reason).toBe('promo_invalid');
+			expect(guard.released).toEqual(['day:x', 'owner:promoowner:x']);
+		});
 	});
 
 	it('keeps the entry held when the broadcast result is unknown, and finishes on retry without a second entry', async () => {

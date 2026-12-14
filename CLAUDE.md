@@ -94,15 +94,22 @@ account, active `banned_accounts` and the phishing blacklist (frozen into the ro
 doc, so the published list is reproducible). Seed = sha256(<id of the first irreversible
 block with timestamp >= window.end> + ':' + challenge_id); order = finishers sorted by
 sha256(seed + ':' + username). W is stored per draw (`winner_rule`). Never change the
-algorithm without bumping `ALGORITHM_VERSION` (now v2; v1 draws keep their fixed 3 and
-v1 post selection, but are voted at the CURRENT `arena_spotlight_vote_weight`).
+draw (block, seed, finishers, order, W) without bumping `ALGORITHM_VERSION` (now v2; v1
+draws keep their fixed 3 and v1 post selection, but are voted at the CURRENT
+`arena_spotlight_vote_weight`). The version guards draw reproducibility; widening which
+reply a winner may be voted on (as the any-app fallback did) keeps v2.
 @actifit votes `arena_spotlight_vote_weight` (default 3000 = 30%) ONLY on a short thread
-reply made from the Actifit app/site: a reply directly under an ecency.waves /
-peak.snaps / leothreads container with json_metadata.app 'actifit' or 'actifit/*'. Never a
-top-level post. Newest reply tagged arena.round_id = this round first, else the newest
-UNTAGGED such reply since the round started (and < 7 days old), then one tagged with
-another round unless that round's spotlight is unfinished and this user is still an open
-candidate there; one reply never serves two rounds. It must pass `qualityCheck`: the
+reply: a reply directly under an ecency.waves / peak.snaps / leothreads container. Never a
+top-level post (Actifit reports are already voted by @actifit). Replies made from the
+Actifit app/site (json_metadata.app 'actifit' or 'actifit/*') come first: newest tagged
+arena.round_id = this round, else the newest UNTAGGED one since the round started (and
+< 7 days old), then one tagged with another round unless that round's spotlight is
+unfinished and this user is still an open candidate there. Only once the winner has
+waited `arena_spotlight_any_app_after_hours` (24) does a reply from another app count, and
+only from `arena_spotlight_fallback_apps` (ecency, peakd, inleo, leothreads, hiveblog,
+hive.blog), at most 1000 chars, not matching `arena_spotlight_fallback_deny` (auto-post
+wordings: Advent doors, daily rewards, game reports), and never while part of the
+history is unreadable. One reply never serves two rounds. It must pass `qualityCheck`: the
 app/site prefill ("<head n/total> ✅ <routine> — <join me>: actifit.io/arena #actifit
 #actifitarena", any locale) is removed STRUCTURALLY, only where that tail follows, so an
 unedited prefill always fails while user text around it (and a ✅ of their own) counts;
@@ -133,6 +140,49 @@ rounds) and set `arena_spotlight_vote_weight` to 3000 (v1 had 5000).
 OFF by default: `arena_spotlight_enabled: true` on **api2** (needs `posting_key`,
 `arena_jobs_enabled`) and `pm2 restart app`. This intentionally overrides the old
 "curation never votes challenge participants" rule, for spotlight winners only.
+
+## Earned free-signup links (`earned_signups.js`)
+
+A user claims 5 single-use signup codes (delegation + signup reward) for friends:
+`POST /claimFreeSignupAccounts/:user`, `GET /claimableFreeAccounts/:user`,
+`GET /myFreeSignupLinks/` and `GET /lastSignupClaimed/:user`, all session-only (checkHdrs +
+keyRotationGate, and the session must be the account). Never count from request parameters.
+
+Claim rules: signups and promo codes on in the `signup_with_keys` settings doc; not banned
+or phishing-listed; Hive account at least `earned_signups_min_account_age_days` (90) old
+(fails closed when the chain lookup fails); not itself created with a promo code
+(`signup_transactions` promo_used/promo_code); one batch per rolling 30 days; MORE than 5
+reports rewarded strictly after the later of the last claim and
+`earned_signups_recent_days` (60) ago; no unused, unexpired earned code still held. The
+claim takes a per-user lock in `earned_signup_claims` (_id = user) atomically, so
+concurrent claims make one batch; `last_signups_claimed` is history only. A lock that is
+over 10 minutes old with no code written (a crash between lock and insert) is recovered
+on the next claim, counting reports from the claim before it (`previous_claim`); support
+can also delete that user's lock doc by hand. A claim re-checks its lock after writing its
+codes and withdraws them if a recovery took the lock over meanwhile (a stalled insert), and
+keeps the lock when a failed claim's codes could not be removed. An account counts as
+promo-created from `signup_transactions` OR a created promo `signup_claims` row.
+
+Codes (`source: 'earned'`) expire after 30 days and carry `signup_reward_amount` =
+`earned_signups_signup_afit` (20), never the promo maximum. At redemption
+(`createRedemptionGuard`, injected into signup_with_keys.js as `deps.earned`) an earned
+code is refused while `earned_signups_enabled` is off or its owner is banned /
+phishing-listed, and is capped per UTC day overall (`earned_signups_daily_cap`, 5) and per
+owner (`earned_signups_owner_daily_cap`, 2) by atomic counters in `earned_signup_caps`,
+separately from the moderators' `promo_daily_cap`. Unless the code carries the referrer
+reward (`earned_signups_referrer_reward`, default false), the owner is NOT recorded as the
+new account's `referrer` (no referral share), only as `earned_code_owner`.
+
+Codes from the retired route (`assigned_user` set, no `source`) are never redeemed and
+never block a claim; `scripts/earned_signups_legacy_codes.js` reports them (`--neutralise`
+sets their entries to 0). A hand-made partner code assigned to a user must carry a
+`source` (e.g. 'partner') or it is treated as one of those. Moderator codes carry
+`source: 'moderator'` and no `assigned_user`.
+
+OFF by default: `earned_signups_enabled: true` on api AND api2 (plus `promo_enabled` in the
+settings doc) and `pm2 restart app`. For the per-user report count, an index
+`token_transactions {user: 1, reward_activity: 1, date: 1}` should exist (not created
+automatically: large collection).
 
 ## Gemini (AI) — the key lives only here
 
