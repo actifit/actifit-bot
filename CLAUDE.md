@@ -151,7 +151,10 @@ claim takes a per-user lock in `earned_signup_claims` (_id = user) atomically, s
 concurrent claims make one batch; `last_signups_claimed` is history only. A lock that is
 over 10 minutes old with no code written (a crash between lock and insert) is recovered
 on the next claim, counting reports from the claim before it (`previous_claim`); support
-can also delete that user's lock doc by hand.
+can also delete that user's lock doc by hand. A claim re-checks its lock after writing its
+codes and withdraws them if a recovery took the lock over meanwhile (a stalled insert), and
+keeps the lock when a failed claim's codes could not be removed. An account counts as
+promo-created from `signup_transactions` OR a created promo `signup_claims` row.
 
 Codes (`source: 'earned'`) expire after 30 days and carry `signup_reward_amount` =
 `earned_signups_signup_afit` (20), never the promo maximum. At redemption

@@ -8289,7 +8289,9 @@ const handleConfirmPayment = async function(req,res){
 			  //successful creation: a failed attempt gives it back, so a failed try
 			  //still never burns the link (incident 2026-10-12).
 			  let promo_match = await db.collection('signup_promo_codes').findOneAndUpdate(
-				  { code: req.query.promo_code, entries: { $gt: 0 }, ...signupWithKeys.promoNotExpired(Date.now()) },
+				  // earned codes are only redeemed through signupWithKeys (their caps and owner checks
+				  // live there); retired-route codes (assigned, no source) are never redeemed
+				  { code: req.query.promo_code, entries: { $gt: 0 }, source: { $ne: 'earned' }, $and: [signupWithKeys.promoNotExpired(Date.now()), signupWithKeys.notLegacyAssigned] },
 				  { $inc: { entries: -1 } },
 				  { includeResultMetadata: false }
 			  );

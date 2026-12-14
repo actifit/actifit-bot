@@ -93,11 +93,15 @@ async function signupsOpen(db) {
 	return !!(s && s.enabled === true && s.promo_enabled === true);
 }
 
-/** Whether the account was itself created with a promo code (any path that recorded it). */
+/**
+ * Whether the account was itself created with a promo code: its signup record, or the
+ * signup claim itself (a created promo signup whose record failed to write has only that).
+ */
 async function promoCreated(db, user) {
-	return !!(await db.collection('signup_transactions').findOne({
+	if (await db.collection('signup_transactions').findOne({
 		account_name: user, $or: [{ promo_used: { $in: [true, 'true'] } }, { promo_code: { $type: 'string', $nin: ['', 'undefined'] } }],
-	}, { projection: { _id: 1 } }));
+	}, { projection: { _id: 1 } })) return true;
+	return !!(await db.collection('signup_claims').findOne({ new_account: user, path: 'promo', status: 'created' }, { projection: { _id: 1 } }));
 }
 
 /**
@@ -188,17 +192,28 @@ async function claim(db, user, { nowMs = Date.now(), isBlocked, getAccountCreate
 			expires_at: new Date(nowMs + CODE_TTL_MS),
 		});
 	}
+	const dropCodes = () => db.collection(PROMOS).deleteMany({ claim_id: claimId }).then(() => true,
+		(x) => { log('earned signups: removing codes of failed claim ' + claimId + ' failed - ' + (x && x.message)); return false; });
 	try {
 		await db.collection(PROMOS).insertMany(codes);
 	} catch (err) {
-		// give the claim back: drop any codes that did land, restore the lock as it was
-		await db.collection(PROMOS).deleteMany({ claim_id: claimId })
-			.catch((x) => log('earned signups: removing codes of failed claim ' + claimId + ' failed - ' + (x && x.message)));
-		const restore = before && before.last_claim
-			? locks.updateOne({ _id: user, claim_id: claimId }, { $set: { last_claim: before.last_claim, claim_id: before.claim_id || null, previous_claim: before.previous_claim || null } })
-			: locks.deleteOne({ _id: user, claim_id: claimId });
-		await restore.catch((x) => log('earned signups: releasing claim lock for ' + user + ' failed - ' + (x && x.message)));
+		// give the claim back: drop any codes that did land, then restore the lock as it was.
+		// If the codes could not be removed, keep the lock: the cooldown holds and, with
+		// codes present, no recovery hands out a second batch.
+		if (await dropCodes()) {
+			const restore = before && before.last_claim
+				? locks.updateOne({ _id: user, claim_id: claimId }, { $set: { last_claim: before.last_claim, claim_id: before.claim_id || null, previous_claim: before.previous_claim || null } })
+				: locks.deleteOne({ _id: user, claim_id: claimId });
+			await restore.catch((x) => log('earned signups: releasing claim lock for ' + user + ' failed - ' + (x && x.message)));
+		}
 		throw err;
+	}
+	// The insert may have stalled past RECOVER_MS while a recovery took the lock over: then
+	// this batch is not the user's and is withdrawn.
+	if (!(await locks.findOne({ _id: user, claim_id: claimId }, { projection: { _id: 1 } }))) {
+		await dropCodes();
+		log('earned signups: claim ' + claimId + ' for ' + user + ' lost its lock while writing; codes withdrawn');
+		return { error: 'not eligible', reason: 'cooldown' };
 	}
 	// history only (the lock above is authoritative); a failure here must not undo the claim
 	await db.collection(LEGACY_CLAIMS).updateOne({ user }, { $set: { user, claimDate: now } }, { upsert: true })

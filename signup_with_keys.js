@@ -674,7 +674,8 @@ function createSignupWithKeys(deps) {
 			}
 			const giveBackSlots = () => (reservation ? deps.earned.release(reservation.keys) : null);
 			promo = await promos.findOneAndUpdate(
-				{ code: f.promo_code, entries: { $gt: 0 }, $and: [promoNotExpired(now()), notLegacyAssigned] },
+				// the kind checked above is the kind claimed (two codes could share a string)
+				{ code: f.promo_code, source: kind && kind.source !== undefined ? kind.source : { $exists: false }, entries: { $gt: 0 }, $and: [promoNotExpired(now()), notLegacyAssigned] },
 				{ $inc: { entries: -1 } },
 				{ includeResultMetadata: false });
 			if (!promo) {
@@ -790,5 +791,6 @@ module.exports = {
 	signupMemo,
 	parseSignupRequest,
 	promoNotExpired,
+	notLegacyAssigned,
 	matchPayment,
 };

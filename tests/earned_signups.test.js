@@ -29,7 +29,7 @@ const eligibility = (db, user, o = {}) => es.eligibility(db, user, Object.assign
 		if (mc) await mc.close();
 	});
 	beforeEach(async () => {
-		for (const c of ['token_transactions', 'signup_promo_codes', 'last_signups_claimed', es.LOCKS, es.CAPS, 'banned_accounts', 'signup_transactions', 'settings']) await db.collection(c).deleteMany({});
+		for (const c of ['token_transactions', 'signup_promo_codes', 'last_signups_claimed', es.LOCKS, es.CAPS, 'banned_accounts', 'signup_transactions', 'signup_claims', 'settings']) await db.collection(c).deleteMany({});
 		await db.collection('settings').insertOne({ _id: 'signup_with_keys', enabled: true, promo_enabled: true });
 	});
 
@@ -133,6 +133,51 @@ const eligibility = (db, user, o = {}) => es.eligibility(db, user, Object.assign
 		await expect(claim(failing, 'alice', { nowMs: NOW + 31 * DAY, log: () => {} })).rejects.toThrow('write failed');
 		expect((await db.collection(es.LOCKS).findOne({ _id: 'alice' })).last_claim.getTime()).toBe(NOW);
 		expect(await codesOf('alice')).toHaveLength(5);
+	});
+
+	const wrapPromos = (over) => {
+		const real = db.collection.bind(db);
+		const w = Object.create(db);
+		w.collection = (name) => {
+			const c = real(name);
+			if (name !== 'signup_promo_codes') return c;
+			return Object.assign(Object.create(c), { countDocuments: c.countDocuments.bind(c), deleteMany: c.deleteMany.bind(c) }, over(c));
+		};
+		return w;
+	};
+
+	test('a stalled insert that lands after a recovery took the lock is withdrawn (one batch per cycle)', async () => {
+		await posts('alice', 6, NOW - 10 * DAY);
+		const stalled = wrapPromos((c) => ({
+			insertMany: async (docs, opts) => {
+				// meanwhile another claim recovered the lock under a new claim id
+				await db.collection(es.LOCKS).updateOne({ _id: 'alice' }, { $set: { claim_id: 'recovered' } });
+				return c.insertMany(docs, opts);
+			},
+		}));
+		expect(await claim(stalled, 'alice', { nowMs: NOW, log: () => {} })).toMatchObject({ error: 'not eligible', reason: 'cooldown' });
+		expect(await codesOf('alice')).toHaveLength(0);
+	});
+
+	test('a failed insert whose codes cannot be removed keeps the lock (no second batch)', async () => {
+		await posts('alice', 6, NOW - 10 * DAY);
+		const broken = wrapPromos((c) => ({
+			insertMany: async (docs) => { await c.insertOne(docs[0]); throw new Error('write failed'); },
+			deleteMany: async () => { throw new Error('delete failed'); },
+		}));
+		await expect(claim(broken, 'alice', { nowMs: NOW, log: () => {} })).rejects.toThrow('write failed');
+		expect(await db.collection(es.LOCKS).findOne({ _id: 'alice' })).not.toBeNull();
+		expect(await codesOf('alice')).toHaveLength(1);
+		// the code that landed means this is not a crashed claim: no recovery hands out more
+		expect(await claim(db, 'alice', { nowMs: NOW + 20 * 60 * 1000 })).toMatchObject({ reason: 'cooldown' });
+	});
+
+	test('an account created by a promo signup whose record failed to write still cannot claim', async () => {
+		await posts('alice', 6, NOW - 10 * DAY);
+		await db.collection('signup_claims').insertOne({ _id: 'memo1', new_account: 'alice', path: 'promo', status: 'created' });
+		expect(await claim(db, 'alice', { nowMs: NOW })).toMatchObject({ reason: 'promo_account' });
+		await db.collection('signup_claims').updateOne({ _id: 'memo1' }, { $set: { path: 'paid' } });
+		expect((await claim(db, 'alice', { nowMs: NOW })).status).toBe('success');
 	});
 
 	test('codes carry an explicit, configurable signup reward (never the promo maximum)', async () => {
