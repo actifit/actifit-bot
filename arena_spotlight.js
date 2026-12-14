@@ -128,7 +128,8 @@ const DEFAULTS = {
 	// never an app's auto-post (game reports, calendar doors, reward claims), and short.
 	anyAppAfterMs: 24 * HOUR,
 	fallbackApps: ['ecency', 'peakd', 'inleo', 'leothreads', 'hiveblog', 'hive.blog'],
-	fallbackDeny: ['advent calendar', 'opened door \\d+', 'daily rewards?', 'daily .{0,24}report', 'claim(ed)? (yours|your|my)\\b'],
+	fallbackDeny: ['advent calendar', 'ecency ?advent', 'opened door \\d+', 'daily rewards?', 'daily (empire|game|farm|battle) ?report', 'mydempire',
+		'claim (yours|your rewards?)\\b', '\\b(won|got|earned) \\d+ (ecency )?points\\b', 'check out this post by'],
 	fallbackMaxChars: 1000,
 	settleGiveUpMs: 7 * DAY,
 	quality: {
@@ -206,7 +207,7 @@ function optionsFromConfig(config = {}) {
 		lookbackDays: num(config.arena_spotlight_lookback_days, DEFAULTS.lookbackDays),
 		minRcPct: num(config.arena_spotlight_min_rc_pct, DEFAULTS.minRcPct),
 		minVpPct: num(config.arena_spotlight_min_vp_pct, DEFAULTS.minVpPct),
-		anyAppAfterMs: Math.min(DEFAULTS.waitMs, num(config.arena_spotlight_any_app_after_hours, DEFAULTS.anyAppAfterMs / HOUR) * HOUR),
+		anyAppAfterMs: Math.min(DEFAULTS.waitMs, Math.max(0, num(config.arena_spotlight_any_app_after_hours, DEFAULTS.anyAppAfterMs / HOUR)) * HOUR),
 		fallbackApps: Array.isArray(config.arena_spotlight_fallback_apps) ? config.arena_spotlight_fallback_apps.map((a) => String(a).toLowerCase()) : DEFAULTS.fallbackApps,
 		fallbackDeny: Array.isArray(config.arena_spotlight_fallback_deny) ? config.arena_spotlight_fallback_deny.map(String) : DEFAULTS.fallbackDeny,
 		exclude: excludedAccounts(config, [config.account, config.arena_official_account]),
@@ -313,7 +314,10 @@ function fallbackOk(c, opts) {
 	const body = String(c.body || '');
 	if (!apps.includes(app) || body.length > (opts.fallbackMaxChars || DEFAULTS.fallbackMaxChars)) return false;
 	return !(opts.fallbackDeny || DEFAULTS.fallbackDeny).some((src) => {
-		try { return new RegExp(src, 'i').test(body); } catch (_) { return true; } // a broken pattern fails closed
+		try { return new RegExp(src, 'i').test(body); } catch (e) {
+			if (typeof opts.log === 'function') opts.log(`arena spotlight: bad arena_spotlight_fallback_deny pattern ${JSON.stringify(src)} blocks every fallback vote: ${e.message}`);
+			return true; // fails closed
+		}
 	});
 }
 
@@ -1292,6 +1296,7 @@ module.exports = {
 	findBlockAtOrAfter,
 	pickPost,
 	LOOKUP_FAILED,
+	fallbackOk,
 	knownRoutineTitle,
 	routineTitles,
 	LEVEL_NAMES,

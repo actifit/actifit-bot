@@ -857,6 +857,8 @@ describe('runSpotlight', () => {
 		['a daily rewards claim', { json_metadata: '{"app":"peakd/2026"}', body: 'I claimed my HiveSuite daily rewards today! Streak is fourteen days, claim yours too' }],
 		['a long body', { json_metadata: '{"app":"peakd/2026"}', body: 'Walked to the market and back with my friends today. '.repeat(30) }],
 		['gibberish', { json_metadata: '{"app":"ecency/3.2"}', body: 'asdf qwer zxcv asdfgh jkl qwerty' }],
+		['a reworded Advent post', { json_metadata: '{"app":"ecency/4.4"}', body: 'Day 13 of #ecencyadvent: unwrapped the surprise and got 25 points, go get yours' }],
+		['a reworded game report', { json_metadata: '{"app":"peakd/2026"}', body: 'MydEmpire update day 45: gold wood stone and army power all went up again today' }],
 	])('the other-app fallback never votes %s', async (_, over) => {
 		const chain = fakeChain({ posts: { alice: [post('alice', 'auto', over)] } });
 		const { db } = setup({ standings: [row('alice', 5)], chain });
@@ -888,6 +890,25 @@ describe('runSpotlight', () => {
 		chain.getAccountComments = async (u, start) => { if (start) throw new Error('node timeout'); return firstPage(u, start); };
 		const base = { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: Date.parse(routineChallenge().window.start) };
 		expect(await sp.pickPost(chain, 'bob', id, { ...base, allowAnyApp: true })).toBe(sp.LOOKUP_FAILED);
+	});
+
+	test('real fitness replies in another app are not caught by the auto-post patterns', () => {
+		const ok = (body) => sp.fallbackOk({ body, json_metadata: '{"app":"peakd/2026"}' }, sp.DEFAULTS);
+		expect(ok('My daily step report: walked 12k steps around the lake with my dog')).toBe(true);
+		expect(ok('Finally claimed my spot in the top ten of the step challenge this week')).toBe(true);
+		expect(ok('I opened door 13 of the advent calendar')).toBe(false);
+		const log = jest.fn();
+		expect(sp.fallbackOk({ body: 'a fine walk today', json_metadata: '{"app":"peakd"}' }, { ...sp.DEFAULTS, fallbackDeny: ['('], log })).toBe(false);
+		expect(log).toHaveBeenCalled();
+	});
+
+	test('fallback config: hours, clamps and arrays', () => {
+		expect(sp.optionsFromConfig({ arena_spotlight_any_app_after_hours: '12' }).anyAppAfterMs).toBe(12 * HOUR);
+		expect(sp.optionsFromConfig({ arena_spotlight_any_app_after_hours: 500 }).anyAppAfterMs).toBe(48 * HOUR);
+		expect(sp.optionsFromConfig({ arena_spotlight_any_app_after_hours: -5 }).anyAppAfterMs).toBe(0);
+		expect(sp.optionsFromConfig({}).anyAppAfterMs).toBe(24 * HOUR);
+		expect(sp.optionsFromConfig({ arena_spotlight_fallback_apps: 'peakd' }).fallbackApps).toEqual(sp.DEFAULTS.fallbackApps);
+		expect(sp.optionsFromConfig({ arena_spotlight_fallback_apps: ['PeakD'] }).fallbackApps).toEqual(['peakd']);
 	});
 
 	test('a reply made before the round started is not used', async () => {
