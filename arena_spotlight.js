@@ -29,7 +29,8 @@
  *   a. an Actifit reply whose json_metadata.arena.round_id is this round's challenge id;
  *   b. otherwise any untagged Actifit reply created since the round started (and within 7
  *      days), then one tagged with another round whose spotlight no longer needs it, then
- *      a thread reply made from any other app in that same time;
+ *      (once they have waited anyAppAfterMs, 24h) a reply made in another app people
+ *      write in (fallbackApps), short, and not an app's auto-post (fallbackDeny);
  *   c. otherwise they wait (waiting_since is stored); after 48h they are skipped and the
  *      next finisher in the seeded order takes the slot. A comment history that could not
  *      be read is not "nothing": it never starts or expires that clock; only 7 days of
@@ -79,7 +80,7 @@ const ALGORITHM = [
 	'2. seed = sha256_hex(block_id + ":" + challenge_id).',
 	'3. finishers = the round\'s finishers (settle standings meeting the finish rule), minus excluded accounts (see exclusion_rules), lowercased, de-duplicated, sorted ascending; this list is published.',
 	'4. order = finishers sorted by sha256_hex(seed + ":" + username) ascending (username breaks a tie).',
-	'5. winners = the first W in order, W = min(max_winners, max(1, ceil(finishers * winners_per_5 / 5))) as published in winner_rule; a winner with no votable thread reply (Waves / Snaps / Threads; one made from Actifit first, from any app last) for 48 hours is skipped and the next in order takes the slot.',
+	'5. winners = the first W in order, W = min(max_winners, max(1, ceil(finishers * winners_per_5 / 5))) as published in winner_rule; a winner with no votable thread reply (Waves / Snaps / Threads; one made from Actifit first; after 24h of waiting, one written in Ecency, PeakD, InLeo or hive.blog) for 48 hours is skipped and the next in order takes the slot.',
 ].join(' ');
 // What v1 draws (fixed 3 winners) were published under; kept so their API stays accurate.
 const ALGORITHM_V1 = ALGORITHM.replace(/5\. winners = .*$/, '5. winners = the first 3 in order (all of them if 3 or fewer); a winner with no votable post for 48 hours is skipped and the next in order takes the slot.');
@@ -122,6 +123,13 @@ const DEFAULTS = {
 	deadlineMs: 10 * MINUTE,
 	maxCommentPages: 50,       // x20 per page (Hivemind's cap): heavy commenters post 60+/day
 	lookupGiveUpMs: 7 * DAY,   // a winner whose comments stay unreadable this long is skipped
+	// Fallback to a thread reply from another app: only after the winner has waited this
+	// long (they get the "post from Actifit" notice first), only from apps people write in,
+	// never an app's auto-post (game reports, calendar doors, reward claims), and short.
+	anyAppAfterMs: 24 * HOUR,
+	fallbackApps: ['ecency', 'peakd', 'inleo', 'leothreads', 'hiveblog', 'hive.blog'],
+	fallbackDeny: ['advent calendar', 'opened door \\d+', 'daily rewards?', 'daily .{0,24}report', 'claim(ed)? (yours|your|my)\\b'],
+	fallbackMaxChars: 1000,
 	settleGiveUpMs: 7 * DAY,
 	quality: {
 		minLetters: 20,            // letters left after stripping prefill, links, mentions, tags, emoji
@@ -198,6 +206,9 @@ function optionsFromConfig(config = {}) {
 		lookbackDays: num(config.arena_spotlight_lookback_days, DEFAULTS.lookbackDays),
 		minRcPct: num(config.arena_spotlight_min_rc_pct, DEFAULTS.minRcPct),
 		minVpPct: num(config.arena_spotlight_min_vp_pct, DEFAULTS.minVpPct),
+		anyAppAfterMs: Math.min(DEFAULTS.waitMs, num(config.arena_spotlight_any_app_after_hours, DEFAULTS.anyAppAfterMs / HOUR) * HOUR),
+		fallbackApps: Array.isArray(config.arena_spotlight_fallback_apps) ? config.arena_spotlight_fallback_apps.map((a) => String(a).toLowerCase()) : DEFAULTS.fallbackApps,
+		fallbackDeny: Array.isArray(config.arena_spotlight_fallback_deny) ? config.arena_spotlight_fallback_deny.map(String) : DEFAULTS.fallbackDeny,
 		exclude: excludedAccounts(config, [config.account, config.arena_official_account]),
 	};
 }
@@ -289,6 +300,21 @@ function isThreadReply(c, user, containers) {
 /** A reply by `user` made from Actifit, directly under one of the thread containers. */
 function isActifitThreadReply(c, user, containers) {
 	return isThreadReply(c, user, containers) && isActifitApp(parseMeta(c.json_metadata).app);
+}
+
+/**
+ * Whether a thread reply from another app may be the fallback vote: written in one of
+ * `fallbackApps` (the app name before '/'), at most `fallbackMaxChars`, and not matching
+ * an auto-post wording in `fallbackDeny` (regex sources, case-insensitive).
+ */
+function fallbackOk(c, opts) {
+	const app = String(parseMeta(c.json_metadata).app || '').trim().toLowerCase().split('/')[0];
+	const apps = opts.fallbackApps || DEFAULTS.fallbackApps;
+	const body = String(c.body || '');
+	if (!apps.includes(app) || body.length > (opts.fallbackMaxChars || DEFAULTS.fallbackMaxChars)) return false;
+	return !(opts.fallbackDeny || DEFAULTS.fallbackDeny).some((src) => {
+		try { return new RegExp(src, 'i').test(body); } catch (_) { return true; } // a broken pattern fails closed
+	});
 }
 
 /** The round a reply is tagged with (json_metadata.arena.round_id), or null. */
@@ -666,22 +692,28 @@ async function pickPost(chain, user, roundId, opts) {
 	const replies = comments
 		.filter((c) => isThreadReply(c, user, opts.shareContainers) && !skip.has(postKey(c)) && chainTime(c.created) >= sinceMs)
 		.sort((x, y) => chainTime(y.created) - chainTime(x.created));
-	const actifit = replies.filter((c) => isActifitApp(parseMeta(c.json_metadata).app));
+	const fromActifit = (c) => isActifitApp(parseMeta(c.json_metadata).app);
+	const actifit = replies.filter(fromActifit);
 	// a. this round's Actifit replies, then b. untagged recent Actifit replies, then Actifit
-	// replies tagged with ANOTHER round (if that round no longer needs them), then c. a
-	// thread reply from any other app; newest first in each.
+	// replies tagged with ANOTHER round (if that round no longer needs them), then c. once
+	// opts.allowAnyApp, a thread reply from another app; newest first in each.
 	const ordered = [...actifit.filter((c) => isRoundReply(c, roundId)), ...actifit.filter((c) => replyRound(c) === null),
 		...actifit.filter((c) => replyRound(c) !== null && !isRoundReply(c, roundId)),
-		...replies.filter((c) => !actifit.includes(c))];
+		...(opts.allowAnyApp ? replies.filter((c) => !fromActifit(c)) : [])];
 	for (const r of ordered) {
 		const content = await chain.getContent(r.author, r.permlink);
 		// Re-check on the live content: metadata, text or payout may have changed.
 		if (!content || !isThreadReply(content, user, opts.shareContainers) || !votable(content, opts.voter, nowMs)) continue;
-		const fromActifit = isActifitApp(parseMeta(content.json_metadata).app);
-		const tag = fromActifit ? replyRound(content) : null; // only Actifit replies carry a round tag
+		const isActifit = fromActifit(content);
+		if (!isActifit) {
+			// An unread page may still hold an Actifit reply, which outranks this one.
+			if (failed) return LOOKUP_FAILED;
+			if (!fallbackOk(content, opts)) continue;
+		}
+		const tag = isActifit ? replyRound(content) : null; // only Actifit replies carry a round tag
 		if (tag !== null && tag !== roundId && opts.heldElsewhere && await opts.heldElsewhere(tag, user)) continue;
 		if (!qualityCheck(content.body, opts.quality).ok) continue;
-		const kind = !fromActifit ? 'thread_reply' : tag === roundId ? 'round_reply' : 'actifit_reply';
+		const kind = !isActifit ? 'thread_reply' : tag === roundId ? 'round_reply' : 'actifit_reply';
 		return { author: content.author, permlink: content.permlink, kind };
 	}
 	return failed ? LOOKUP_FAILED : null;
@@ -919,7 +951,10 @@ async function advanceVotes(db, doc, o) {
 			// v1 draws finish with the selection they were published under.
 			const pick = doc.algorithm === 'arena-spotlight-v1' ? pickPostV1 : pickPost;
 			post = await pick(o.chain, c.username, doc.challenge_id,
-				Object.assign({}, o, { skip: c.bad_posts, roundStartMs: Date.parse(doc.window.start), heldElsewhere: (id, user) => heldElsewhere(db, id, user) }));
+				Object.assign({}, o, {
+					skip: c.bad_posts, roundStartMs: Date.parse(doc.window.start), heldElsewhere: (id, user) => heldElsewhere(db, id, user),
+					allowAnyApp: !!c.waiting_since && o.nowMs - Date.parse(c.waiting_since) >= o.anyAppAfterMs,
+				}));
 		}
 		if (post === LOOKUP_FAILED) {
 			// Could not look: the 48h clock neither starts nor expires on a failed read, but

@@ -818,7 +818,7 @@ describe('runSpotlight', () => {
 		expect(chain.votes.map((v) => v.permlink)).toEqual(['good']);
 	});
 
-	test('with no Actifit reply, a thread reply from another app is voted', async () => {
+	test('with no Actifit reply, a reply written in another app is voted only after 24h of waiting', async () => {
 		const chain = fakeChain({
 			posts: {
 				alice: [
@@ -830,31 +830,64 @@ describe('runSpotlight', () => {
 		});
 		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
 		await run(db, chain);
+		expect(chain.vote).not.toHaveBeenCalled(); // first they wait (and get the "post from Actifit" notice)
+		expect(doc(db, ch.id).candidates[0].status).toBe('waiting');
+		await run(db, chain, { now: NOW + 23 * HOUR });
+		expect(chain.vote).not.toHaveBeenCalled();
+		await run(db, chain, { now: NOW + 25 * HOUR });
 		expect(chain.votes.map((v) => v.permlink)).toEqual(['snap']);
 		expect(doc(db, ch.id).candidates[0].post.kind).toBe('thread_reply');
 	});
 
-	test('a low-quality thread reply from another app is not voted', async () => {
-		const chain = fakeChain({
-			posts: { alice: [post('alice', 'mash', { json_metadata: '{"app":"ecency/3.2"}', body: 'asdf qwer zxcv asdfgh jkl qwerty' })] },
-		});
+	test('an Actifit reply posted during the grace period wins over the other-app one', async () => {
+		const list = [post('alice', 'snap', { json_metadata: '{"app":"ecency/4.4"}', created: hiveTs(NOW - 2 * DAY) })];
+		const chain = fakeChain({ posts: { alice: list } });
 		const { db } = setup({ standings: [row('alice', 5)], chain });
 		await run(db, chain);
+		const fresh = post('alice', 'from-actifit', { created: hiveTs(NOW + 2 * HOUR) });
+		list.unshift(fresh);
+		chain.content.set('alice/from-actifit', fresh);
+		await run(db, chain, { now: NOW + 3 * HOUR });
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['from-actifit']);
+	});
+
+	test.each([
+		['an app people do not write in', { json_metadata: '{"app":"mydempire/1.0"}', body: 'Daily report from my empire today, gold and wood went up nicely again' }],
+		['an Ecency Advent auto-post', { json_metadata: '{"app":"ecency/4.4.4-vision"}', body: '#ecencyadvent I opened door 13 of the Ecency Advent Calendar and won some points today' }],
+		['a daily rewards claim', { json_metadata: '{"app":"peakd/2026"}', body: 'I claimed my HiveSuite daily rewards today! Streak is fourteen days, claim yours too' }],
+		['a long body', { json_metadata: '{"app":"peakd/2026"}', body: 'Walked to the market and back with my friends today. '.repeat(30) }],
+		['gibberish', { json_metadata: '{"app":"ecency/3.2"}', body: 'asdf qwer zxcv asdfgh jkl qwerty' }],
+	])('the other-app fallback never votes %s', async (_, over) => {
+		const chain = fakeChain({ posts: { alice: [post('alice', 'auto', over)] } });
+		const { db } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain);
+		await run(db, chain, { now: NOW + 25 * HOUR });
 		expect(chain.vote).not.toHaveBeenCalled();
 	});
 
-	test('an Actifit reply held by another round falls back to a reply from another app', async () => {
+	test('an Actifit reply held by another round falls back to a reply from another app, once allowed', async () => {
 		const id = routineChallenge().id;
 		const other = 'def_weekly_steps@2026-11-30';
 		const chain = fakeChain({
-			posts: { bob: [post('bob', 'wave', { json_metadata: '{"app":"ecency/3.2"}', created: hiveTs(NOW - 2 * DAY) })] },
+			posts: { bob: [post('bob', 'wave', { json_metadata: '{"app":"ecency/3.2","arena":{"round_id":"' + id + '"}}', created: hiveTs(NOW - 2 * DAY) })] },
 			shares: { bob: [checkinShare('bob', 'tagged-other', other)] },
 		});
 		const base = { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: Date.parse(routineChallenge().window.start) };
-		expect(await sp.pickPost(chain, 'bob', id, { ...base, heldElsewhere: async () => true }))
+		expect(await sp.pickPost(chain, 'bob', id, { ...base, heldElsewhere: async () => true })).toBe(null);
+		// a forged round tag on another app's reply is ignored: it stays a plain thread_reply
+		expect(await sp.pickPost(chain, 'bob', id, { ...base, allowAnyApp: true, heldElsewhere: async () => true }))
 			.toEqual({ author: 'bob', permlink: 'wave', kind: 'thread_reply' });
-		expect(await sp.pickPost(chain, 'bob', id, { ...base, heldElsewhere: async () => false }))
+		expect(await sp.pickPost(chain, 'bob', id, { ...base, allowAnyApp: true, heldElsewhere: async () => false }))
 			.toEqual({ author: 'bob', permlink: 'tagged-other', kind: 'actifit_reply' });
+	});
+
+	test('a partly unreadable history never settles on another app\'s reply (an older Actifit one may be unread)', async () => {
+		const id = routineChallenge().id;
+		const chain = fakeChain({ posts: { bob: [post('bob', 'wave', { json_metadata: '{"app":"ecency/3.2"}' })] } });
+		const firstPage = chain.getAccountComments;
+		chain.getAccountComments = async (u, start) => { if (start) throw new Error('node timeout'); return firstPage(u, start); };
+		const base = { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: Date.parse(routineChallenge().window.start) };
+		expect(await sp.pickPost(chain, 'bob', id, { ...base, allowAnyApp: true })).toBe(sp.LOOKUP_FAILED);
 	});
 
 	test('a reply made before the round started is not used', async () => {
