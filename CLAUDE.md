@@ -94,15 +94,22 @@ account, active `banned_accounts` and the phishing blacklist (frozen into the ro
 doc, so the published list is reproducible). Seed = sha256(<id of the first irreversible
 block with timestamp >= window.end> + ':' + challenge_id); order = finishers sorted by
 sha256(seed + ':' + username). W is stored per draw (`winner_rule`). Never change the
-algorithm without bumping `ALGORITHM_VERSION` (now v2; v1 draws keep their fixed 3 and
-v1 post selection, but are voted at the CURRENT `arena_spotlight_vote_weight`).
+draw (block, seed, finishers, order, W) without bumping `ALGORITHM_VERSION` (now v2; v1
+draws keep their fixed 3 and v1 post selection, but are voted at the CURRENT
+`arena_spotlight_vote_weight`). The version guards draw reproducibility; widening which
+reply a winner may be voted on (as the any-app fallback did) keeps v2.
 @actifit votes `arena_spotlight_vote_weight` (default 3000 = 30%) ONLY on a short thread
-reply made from the Actifit app/site: a reply directly under an ecency.waves /
-peak.snaps / leothreads container with json_metadata.app 'actifit' or 'actifit/*'. Never a
-top-level post. Newest reply tagged arena.round_id = this round first, else the newest
-UNTAGGED such reply since the round started (and < 7 days old), then one tagged with
-another round unless that round's spotlight is unfinished and this user is still an open
-candidate there; one reply never serves two rounds. It must pass `qualityCheck`: the
+reply: a reply directly under an ecency.waves / peak.snaps / leothreads container. Never a
+top-level post (Actifit reports are already voted by @actifit). Replies made from the
+Actifit app/site (json_metadata.app 'actifit' or 'actifit/*') come first: newest tagged
+arena.round_id = this round, else the newest UNTAGGED one since the round started (and
+< 7 days old), then one tagged with another round unless that round's spotlight is
+unfinished and this user is still an open candidate there. Only once the winner has
+waited `arena_spotlight_any_app_after_hours` (24) does a reply from another app count, and
+only from `arena_spotlight_fallback_apps` (ecency, peakd, inleo, leothreads, hiveblog,
+hive.blog), at most 1000 chars, not matching `arena_spotlight_fallback_deny` (auto-post
+wordings: Advent doors, daily rewards, game reports), and never while part of the
+history is unreadable. One reply never serves two rounds. It must pass `qualityCheck`: the
 app/site prefill ("<head n/total> ✅ <routine> — <join me>: actifit.io/arena #actifit
 #actifitarena", any locale) is removed STRUCTURALLY, only where that tail follows, so an
 unedited prefill always fails while user text around it (and a ✅ of their own) counts;
