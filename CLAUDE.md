@@ -137,16 +137,42 @@ OFF by default: `arena_spotlight_enabled: true` on **api2** (needs `posting_key`
 ## Earned free-signup links (`earned_signups.js`)
 
 A user claims 5 single-use signup codes (delegation + signup reward) for friends:
-`POST /claimFreeSignupAccounts/:user` and `GET /claimableFreeAccounts/:user`, both
-session-only (checkHdrs + keyRotationGate + sameUserParam). One batch per rolling 30
-days, only with MORE than 5 reports rewarded strictly after the last claim (first claim:
-since 2024-01-10), no unused unexpired code still assigned, not banned or phishing-listed.
-The claim takes a per-user lock in `earned_signup_claims` (_id = user) atomically, so
-concurrent claims make one batch; `last_signups_claimed` is kept as history only. Codes
-expire after 30 days. The referrer of an earned code is always its owner (signupWithKeys
-already did this). OFF by default: `earned_signups_enabled: true` (and the signup settings
-doc's `promo_enabled`) turns it on; `earned_signups_referrer_reward` (default false) adds
-the referrer AFIT reward to new codes. Never count from request parameters.
+`POST /claimFreeSignupAccounts/:user`, `GET /claimableFreeAccounts/:user`,
+`GET /myFreeSignupLinks/` and `GET /lastSignupClaimed/:user`, all session-only (checkHdrs +
+keyRotationGate, and the session must be the account). Never count from request parameters.
+
+Claim rules: signups and promo codes on in the `signup_with_keys` settings doc; not banned
+or phishing-listed; Hive account at least `earned_signups_min_account_age_days` (90) old
+(fails closed when the chain lookup fails); not itself created with a promo code
+(`signup_transactions` promo_used/promo_code); one batch per rolling 30 days; MORE than 5
+reports rewarded strictly after the later of the last claim and
+`earned_signups_recent_days` (60) ago; no unused, unexpired earned code still held. The
+claim takes a per-user lock in `earned_signup_claims` (_id = user) atomically, so
+concurrent claims make one batch; `last_signups_claimed` is history only. A lock that is
+over 10 minutes old with no code written (a crash between lock and insert) is recovered
+on the next claim, counting reports from the claim before it (`previous_claim`); support
+can also delete that user's lock doc by hand.
+
+Codes (`source: 'earned'`) expire after 30 days and carry `signup_reward_amount` =
+`earned_signups_signup_afit` (20), never the promo maximum. At redemption
+(`createRedemptionGuard`, injected into signup_with_keys.js as `deps.earned`) an earned
+code is refused while `earned_signups_enabled` is off or its owner is banned /
+phishing-listed, and is capped per UTC day overall (`earned_signups_daily_cap`, 5) and per
+owner (`earned_signups_owner_daily_cap`, 2) by atomic counters in `earned_signup_caps`,
+separately from the moderators' `promo_daily_cap`. Unless the code carries the referrer
+reward (`earned_signups_referrer_reward`, default false), the owner is NOT recorded as the
+new account's `referrer` (no referral share), only as `earned_code_owner`.
+
+Codes from the retired route (`assigned_user` set, no `source`) are never redeemed and
+never block a claim; `scripts/earned_signups_legacy_codes.js` reports them (`--neutralise`
+sets their entries to 0). A hand-made partner code assigned to a user must carry a
+`source` (e.g. 'partner') or it is treated as one of those. Moderator codes carry
+`source: 'moderator'` and no `assigned_user`.
+
+OFF by default: `earned_signups_enabled: true` on api AND api2 (plus `promo_enabled` in the
+settings doc) and `pm2 restart app`. For the per-user report count, an index
+`token_transactions {user: 1, reward_activity: 1, date: 1}` should exist (not created
+automatically: large collection).
 
 ## Gemini (AI) — the key lives only here
 

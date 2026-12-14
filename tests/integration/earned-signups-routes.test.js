@@ -61,6 +61,8 @@ const sign = (k, msg) => k.sign(dhive.cryptoUtils.sha256(Buffer.from(msg, 'utf8'
 		app = require('../../app');
 		express.application.listen = listen;
 		const utils = require('../../utils');
+		// account age for the earned-links rule: alice is a long-standing account (chain time has no zone)
+		utils.hiveDatabaseCall = jest.fn(async (m, p) => (m === 'get_accounts' ? [{ name: p[0][0], created: '2020-01-01T00:00:00' }] : null));
 		utils.getAccountData = jest.fn(async (u) => ({ HIVE: u === 'alice' ? { name: 'alice', posting: { weight_threshold: 1, account_auths: [], key_auths: [[pub(KEY), 1]] }, active: { weight_threshold: 1, account_auths: [], key_auths: [[pub(KEY), 1]] } } : null }));
 		mc = await MongoClient.connect(MONGO_URI);
 		db = mc.db(DB_NAME);
@@ -107,8 +109,15 @@ const sign = (k, msg) => k.sign(dhive.cryptoUtils.sha256(Buffer.from(msg, 'utf8'
 		expect(await codes('alice')).toBe(0);
 	});
 
+	test('the claim-date read needs the session of that account', async () => {
+		expect((await request(app).get('/lastSignupClaimed/alice')).body).toMatchObject({ success: false });
+		expect((await request(app).get('/lastSignupClaimed/bob').set('x-acti-token', token)).body).toEqual({ error: 'User mismatch' });
+		expect((await request(app).get('/myFreeSignupLinks/?user=bob').set('x-acti-token', token)).body).toEqual({ error: 'User mismatch' });
+	});
+
 	test('the session user claims once; query parameters do not widen the count', async () => {
 		await db.collection('token_transactions').deleteMany({});
+		await db.collection('settings').updateOne({ _id: 'signup_with_keys' }, { $set: { enabled: true, promo_enabled: true } }, { upsert: true });
 		await posts('alice', 5);
 		let r = await request(app).post('/claimFreeSignupAccounts/alice?period=100000&startDate=2000-01-01').set('x-acti-token', token);
 		expect(r.status).toBe(400);

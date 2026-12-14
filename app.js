@@ -261,6 +261,7 @@ client.connect()
 	    // the small request_locks collection. It checks the verified_tx unique index on
 	    // tx_id the same way. Never rejects; the .catch() is belt and braces.
 	    signupWithKeys.ensureSignupIndexes(db, (m) => utils.log(m, 'api')); // signup claims; async, never throws
+	    earnedSignups.ensureEarnedSignupIndexes(db, (m) => utils.log(m, 'api')); // earned signup caps/codes; never throws
 	    afitBalance.ensureLedgerIndexes(db, (m) => { console.log(m); try { utils.log(m, 'api'); } catch (_) { /* logging must not throw */ } })
 	      .catch(() => { /* never rejects; see afit_balance.ensureLedgerIndexes */ });
 	    arenaJobs.ensureArenaJobIndexes(db); // {author,date} on verified_posts (aggregation hot path)
@@ -3255,8 +3256,9 @@ app.get('/tokensBurnt', async function (req, res) {
 
 /************************************************/
 /********** free signup accounts section ********/
-app.get('/lastSignupClaimed/:user', async function (req, res){
-	let entryFound = await db.collection('last_signups_claimed').findOne({user:req.params.user});
+// session-only: a claim date is the user's own business (no site or app reads it today)
+app.get('/lastSignupClaimed/:user', checkHdrs, keyRotationGate, sameUserParam, async function (req, res){
+	let entryFound = await db.collection('last_signups_claimed').findOne({user:req.user._id}, { projection: { _id: 0, user: 1, claimDate: 1 } });
 	if (entryFound != null){
 		res.send(entryFound);
 	}else{
@@ -3264,29 +3266,25 @@ app.get('/lastSignupClaimed/:user', async function (req, res){
 	}
 });
 
-
-app.get('/myFreeSignupLinks/', checkHdrs, keyRotationGate, async function (req, res){
-	let match = await db.collection('signup_promo_codes').find(
-		{
-			assigned_user: req.query.user, 
-			entries: {"$gt":0}
-		}).toArray();
-	if (match != null && match.length > 0){
-		res.send({result:match});
-	}else{
-		res.send({error:'no current free signup links'})
-	}
-});
-
 /* Earned free-signup links (earned_signups.js): OFF unless config.earned_signups_enabled.
    The session must be the account in the URL; eligibility, cooldown and the atomic claim
    are all decided server-side. */
+/** The Hive account's creation time (chain `created` is UTC without a zone), or throws. */
+async function hiveAccountCreated(user) {
+	const rows = await utils.hiveDatabaseCall('get_accounts', [[user]]);
+	const created = Array.isArray(rows) && rows[0] && rows[0].created;
+	if (typeof created !== 'string' || !created) throw new Error('account not found');
+	return /Z$/.test(created) ? created : created + 'Z';
+}
 const earnedSignupHandlers = earnedSignups.createHandlers({
 	getDb: () => db,
 	getConfig: () => config,
 	isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+	getAccountCreated: hiveAccountCreated,
 	log: (m) => console.log(m),
 });
+// the session user's own redeemable earned links (checkHdrs ties ?user= to the session)
+app.get('/myFreeSignupLinks/', checkHdrs, keyRotationGate, earnedSignupHandlers.myLinks);
 app.post('/claimFreeSignupAccounts/:user', checkHdrs, keyRotationGate, sameUserParam, earnedSignupHandlers.claimCodes);
 app.get('/claimableFreeAccounts/:user', checkHdrs, keyRotationGate, sameUserParam, earnedSignupHandlers.claimable);
 /************************************************/
@@ -7054,6 +7052,10 @@ const storeSignupTransaction = async function (req){
 		signup_reward: req.query.signup_reward,
 		date: new Date(),
 	}
+	// who handed out the earned code, kept apart from `referrer` (no referral share)
+	if (typeof req.query.earned_code_owner === 'string' && req.query.earned_code_owner) {
+		new_transaction['earned_code_owner'] = req.query.earned_code_owner;
+	}
 	
 	
 	
@@ -8463,6 +8465,13 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 	// existing promo docs carry no amount: fall back to the server maximum, as the old route allowed
 	promoAfitReward: (promo) => promoSignupAfitReward(promo,
 		parseFloat(config.promoMaxAfitReward) > 0 ? parseFloat(config.promoMaxAfitReward) : PROMO_MAX_AFIT_REWARD_DEFAULT),
+	// earned codes (earned_signups.js): refused while the feature is off or the owner is
+	// banned/phishing-listed, and capped per day overall and per owner
+	earned: earnedSignups.createRedemptionGuard({
+		getDb: () => db, getConfig: () => config,
+		isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+		log: (m) => utils.log(m, 'api'),
+	}),
 	delegate: (name) => utils.delegateToAccount(name, 10, 'HIVE'),
 	recordSignup: async (s) => {
 		const req = { params: {}, query: {
@@ -8476,6 +8485,7 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 			steem_invest: s.verified_amount,
 			promo_code: s.promo ? s.promo.code : undefined,
 			promo_proceed: !!s.promo,
+			earned_code_owner: s.earned_code_owner || undefined,
 			signup_reward: s.signup_reward,
 			referrer_reward: s.referrer_reward,
 		} };
