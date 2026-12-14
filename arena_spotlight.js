@@ -22,13 +22,14 @@
  * ones (recurrence 'Daily' or a window of a day or less). `arena_spotlight_metrics`
  * can restrict the metrics.
  *
- * WHAT GETS VOTED — only a short THREAD REPLY made from the Actifit app or website: a
- * reply by the winner directly under a container post of ecency.waves / peak.snaps /
- * leothreads whose json_metadata.app is 'actifit' or starts with 'actifit/'. Never a
- * top-level post. Per winner, newest first:
- *   a. such a reply whose json_metadata.arena.round_id is this round's challenge id;
- *   b. otherwise any untagged such reply created since the round started (and within 7
- *      days), then one tagged with another round whose spotlight no longer needs it;
+ * WHAT GETS VOTED — only a short THREAD REPLY: a reply by the winner directly under a
+ * container post of ecency.waves / peak.snaps / leothreads. Never a top-level post (Actifit
+ * reports are already voted by the official account). One made from the Actifit app or
+ * website (json_metadata.app 'actifit' or 'actifit/...') comes first. Per winner, newest first:
+ *   a. an Actifit reply whose json_metadata.arena.round_id is this round's challenge id;
+ *   b. otherwise any untagged Actifit reply created since the round started (and within 7
+ *      days), then one tagged with another round whose spotlight no longer needs it, then
+ *      a thread reply made from any other app in that same time;
  *   c. otherwise they wait (waiting_since is stored); after 48h they are skipped and the
  *      next finisher in the seeded order takes the slot. A comment history that could not
  *      be read is not "nothing": it never starts or expires that clock; only 7 days of
@@ -78,7 +79,7 @@ const ALGORITHM = [
 	'2. seed = sha256_hex(block_id + ":" + challenge_id).',
 	'3. finishers = the round\'s finishers (settle standings meeting the finish rule), minus excluded accounts (see exclusion_rules), lowercased, de-duplicated, sorted ascending; this list is published.',
 	'4. order = finishers sorted by sha256_hex(seed + ":" + username) ascending (username breaks a tie).',
-	'5. winners = the first W in order, W = min(max_winners, max(1, ceil(finishers * winners_per_5 / 5))) as published in winner_rule; a winner with no votable Actifit thread reply for 48 hours is skipped and the next in order takes the slot.',
+	'5. winners = the first W in order, W = min(max_winners, max(1, ceil(finishers * winners_per_5 / 5))) as published in winner_rule; a winner with no votable thread reply (Waves / Snaps / Threads; one made from Actifit first, from any app last) for 48 hours is skipped and the next in order takes the slot.',
 ].join(' ');
 // What v1 draws (fixed 3 winners) were published under; kept so their API stays accurate.
 const ALGORITHM_V1 = ALGORITHM.replace(/5\. winners = .*$/, '5. winners = the first 3 in order (all of them if 3 or fewer); a winner with no votable post for 48 hours is skipped and the next in order takes the slot.');
@@ -279,11 +280,15 @@ function isActifitApp(app) {
 	return typeof app === 'string' && /^actifit(\/|$)/i.test(app.trim());
 }
 
+/** A reply by `user` from any app, directly under one of the thread containers. */
+function isThreadReply(c, user, containers) {
+	if (!c || c.author !== user || !c.parent_author || !containers.includes(c.parent_author)) return false;
+	return c.depth === undefined || Number(c.depth) === 1;
+}
+
 /** A reply by `user` made from Actifit, directly under one of the thread containers. */
 function isActifitThreadReply(c, user, containers) {
-	if (!c || c.author !== user || !c.parent_author || !containers.includes(c.parent_author)) return false;
-	if (c.depth !== undefined && Number(c.depth) !== 1) return false;
-	return isActifitApp(parseMeta(c.json_metadata).app);
+	return isThreadReply(c, user, containers) && isActifitApp(parseMeta(c.json_metadata).app);
 }
 
 /** The round a reply is tagged with (json_metadata.arena.round_id), or null. */
@@ -659,20 +664,25 @@ async function pickPost(chain, user, roundId, opts) {
 	const sinceMs = Math.max(Number.isFinite(opts.roundStartMs) ? opts.roundStartMs : 0, nowMs - opts.postMaxAgeMs);
 	const { comments, failed } = await commentsSince(chain, user, sinceMs, opts);
 	const replies = comments
-		.filter((c) => isActifitThreadReply(c, user, opts.shareContainers) && !skip.has(postKey(c)) && chainTime(c.created) >= sinceMs)
+		.filter((c) => isThreadReply(c, user, opts.shareContainers) && !skip.has(postKey(c)) && chainTime(c.created) >= sinceMs)
 		.sort((x, y) => chainTime(y.created) - chainTime(x.created));
-	// a. this round's replies, then b. untagged recent Actifit replies, then replies tagged
-	// with ANOTHER round (if that round no longer needs them); newest first in each.
-	const ordered = [...replies.filter((c) => isRoundReply(c, roundId)), ...replies.filter((c) => replyRound(c) === null),
-		...replies.filter((c) => replyRound(c) !== null && !isRoundReply(c, roundId))];
+	const actifit = replies.filter((c) => isActifitApp(parseMeta(c.json_metadata).app));
+	// a. this round's Actifit replies, then b. untagged recent Actifit replies, then Actifit
+	// replies tagged with ANOTHER round (if that round no longer needs them), then c. a
+	// thread reply from any other app; newest first in each.
+	const ordered = [...actifit.filter((c) => isRoundReply(c, roundId)), ...actifit.filter((c) => replyRound(c) === null),
+		...actifit.filter((c) => replyRound(c) !== null && !isRoundReply(c, roundId)),
+		...replies.filter((c) => !actifit.includes(c))];
 	for (const r of ordered) {
 		const content = await chain.getContent(r.author, r.permlink);
 		// Re-check on the live content: metadata, text or payout may have changed.
-		if (!content || !isActifitThreadReply(content, user, opts.shareContainers) || !votable(content, opts.voter, nowMs)) continue;
-		const tag = replyRound(content);
+		if (!content || !isThreadReply(content, user, opts.shareContainers) || !votable(content, opts.voter, nowMs)) continue;
+		const fromActifit = isActifitApp(parseMeta(content.json_metadata).app);
+		const tag = fromActifit ? replyRound(content) : null; // only Actifit replies carry a round tag
 		if (tag !== null && tag !== roundId && opts.heldElsewhere && await opts.heldElsewhere(tag, user)) continue;
 		if (!qualityCheck(content.body, opts.quality).ok) continue;
-		return { author: content.author, permlink: content.permlink, kind: tag === roundId ? 'round_reply' : 'actifit_reply' };
+		const kind = !fromActifit ? 'thread_reply' : tag === roundId ? 'round_reply' : 'actifit_reply';
+		return { author: content.author, permlink: content.permlink, kind };
 	}
 	return failed ? LOOKUP_FAILED : null;
 }

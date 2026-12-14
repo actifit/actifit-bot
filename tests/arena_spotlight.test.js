@@ -798,7 +798,7 @@ describe('runSpotlight', () => {
 		expect(chain.votes.map((v) => v.permlink)).toEqual(['good-generic']);
 	});
 
-	test('top-level posts and non-Actifit replies are never voted; voted, paid-out and old replies are skipped', async () => {
+	test('top-level posts are never voted; a newer non-Actifit reply waits behind an Actifit one; voted, paid-out and old replies are skipped', async () => {
 		const chain = fakeChain({
 			posts: {
 				alice: [
@@ -816,6 +816,45 @@ describe('runSpotlight', () => {
 		const { db } = setup({ standings: [row('alice', 5)], chain });
 		await run(db, chain);
 		expect(chain.votes.map((v) => v.permlink)).toEqual(['good']);
+	});
+
+	test('with no Actifit reply, a thread reply from another app is voted', async () => {
+		const chain = fakeChain({
+			posts: {
+				alice: [
+					post('alice', 'top-level', { parent_author: '', depth: 0, json_metadata: '{"app":"peakd/2026"}' }),
+					post('alice', 'reply-to-friend', { parent_author: 'friend', json_metadata: '{"app":"peakd/2026"}' }),
+					post('alice', 'snap', { parent_author: 'peak.snaps', json_metadata: '{"app":"peakd/2026"}', created: hiveTs(NOW - 2 * DAY) }),
+				],
+			},
+		});
+		const { db, ch } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain);
+		expect(chain.votes.map((v) => v.permlink)).toEqual(['snap']);
+		expect(doc(db, ch.id).candidates[0].post.kind).toBe('thread_reply');
+	});
+
+	test('a low-quality thread reply from another app is not voted', async () => {
+		const chain = fakeChain({
+			posts: { alice: [post('alice', 'mash', { json_metadata: '{"app":"ecency/3.2"}', body: 'asdf qwer zxcv asdfgh jkl qwerty' })] },
+		});
+		const { db } = setup({ standings: [row('alice', 5)], chain });
+		await run(db, chain);
+		expect(chain.vote).not.toHaveBeenCalled();
+	});
+
+	test('an Actifit reply held by another round falls back to a reply from another app', async () => {
+		const id = routineChallenge().id;
+		const other = 'def_weekly_steps@2026-11-30';
+		const chain = fakeChain({
+			posts: { bob: [post('bob', 'wave', { json_metadata: '{"app":"ecency/3.2"}', created: hiveTs(NOW - 2 * DAY) })] },
+			shares: { bob: [checkinShare('bob', 'tagged-other', other)] },
+		});
+		const base = { ...sp.DEFAULTS, nowMs: NOW, voter: 'actifit', log: () => {}, roundStartMs: Date.parse(routineChallenge().window.start) };
+		expect(await sp.pickPost(chain, 'bob', id, { ...base, heldElsewhere: async () => true }))
+			.toEqual({ author: 'bob', permlink: 'wave', kind: 'thread_reply' });
+		expect(await sp.pickPost(chain, 'bob', id, { ...base, heldElsewhere: async () => false }))
+			.toEqual({ author: 'bob', permlink: 'tagged-other', kind: 'actifit_reply' });
 	});
 
 	test('a reply made before the round started is not used', async () => {
