@@ -50,6 +50,8 @@
   "arena_fund_cut_pct": 5,
   "arena_fund_min_pool": 50,
   "arena_spotlight_enabled": false,
+  "earned_signups_enabled": false,
+  "earned_signups_referrer_reward": false,
   "arena_spotlight_exclude": ["actifit", "actifit.pay", "actifit.funds", "actifit.exchange", "actifit.signup"],
   "arena_spotlight_vote_weight": 3000,
   "arena_spotlight_winners_per_5": 2,

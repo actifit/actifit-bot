@@ -26,6 +26,7 @@ var arenaTier = require('./arena_tier');
 var arenaJobs = require('./arena_jobs');
 var arenaRoutes = require('./arena_routes');
 var arenaSpotlight = require('./arena_spotlight');
+const earnedSignups = require('./earned_signups');
 var signupWithKeys = require('./signup_with_keys');
 var featured = require('./featured');
 const phishingAccounts = require('./phishing_accounts');
@@ -3264,47 +3265,6 @@ app.get('/lastSignupClaimed/:user', async function (req, res){
 });
 
 
-const userFreeSignupAccounts = async function(user){
-	let match = await db.collection('signup_promo_codes').find(
-		{
-			assigned_user: user, 
-			entries: {"$gt":0}
-		}).toArray();
-	if (match !=null && match.length >0){
-		return match.length;
-	}
-	return 0;
-} 
-
-const claimableAccountsCount = async function (req, res){
-	//check when last claim occurred
-	let user = req.params.user;
-	let entryFound = await db.collection('last_signups_claimed').findOne({user: user});
-	let startDate = '20240110';
-	if (entryFound != null && entryFound.claimDate!=''){
-		//found a claim date. Calculate pending claimable accounts for this user
-		startDate = entryFound.claimDate
-		 
-	}
-	//check if he has more at least one pending signup account
-	let pendingAccounts = await userFreeSignupAccounts(user);
-	if (pendingAccounts > 1){
-		return false;
-	}
-		//res.send({err:'not found'})
-	req.params.startDate = startDate;
-	//check posts rewarded since
-	let rewardedCount = await userRewardedPostCountFunc(req, res)
-	
-	if (rewardedCount > 5){
-		//above threshold, grant user more claimable accounts
-		return true;
-	}
-	//threshold not met yet
-	return false;
-}
-
-
 app.get('/myFreeSignupLinks/', checkHdrs, keyRotationGate, async function (req, res){
 	let match = await db.collection('signup_promo_codes').find(
 		{
@@ -3318,60 +3278,17 @@ app.get('/myFreeSignupLinks/', checkHdrs, keyRotationGate, async function (req, 
 	}
 });
 
-app.get('/claimFreeSignupAccounts/:user', async function (req, res) {
-	return securityDisabled(res, '/claimFreeSignupAccounts');
-    try {
-        const outc = await claimableAccountsCount(req, res);
-        
-        if (!outc) {
-            return res.status(400).send({ error: 'no claimable accounts' });
-        }
-
-        const signupCollection = db.collection('signup_promo_codes');
-        const claimHistoryCollection = db.collection('last_signups_claimed');
-        const userName = req.params.user;
-
-        // 1. Generate codes - Using Promise.all for better performance in Mongo 8
-        const promoPromises = [];
-        for (let i = 0; i < 5; i++) {
-            let randomCode = generatePassword(1);
-            promoPromises.push(signupCollection.insertOne({
-                code: randomCode,
-                entries: 1,
-                delegation: true,
-                signup_reward: true,
-                referrer_reward: true,
-                assigned_user: userName,
-                date: new Date()
-            }));
-        }
-        await Promise.all(promoPromises);
-
-        // 2. Update last claim date - Modernized to updateOne with await
-        // In Mongo 8, update() is replaced by updateOne()
-        await claimHistoryCollection.updateOne(
-            { user: userName },
-            { 
-                $set: { 
-                    user: userName, 
-                    claimDate: new Date() 
-                } 
-            },
-            { upsert: true }
-        );
-
-        return res.send({ status: "success" });
-
-    } catch (err) {
-        console.error("Claim Error:", err);
-        return res.status(500).send({ error: "Internal Server Error" });
-    }
+/* Earned free-signup links (earned_signups.js): OFF unless config.earned_signups_enabled.
+   The session must be the account in the URL; eligibility, cooldown and the atomic claim
+   are all decided server-side. */
+const earnedSignupHandlers = earnedSignups.createHandlers({
+	getDb: () => db,
+	getConfig: () => config,
+	isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+	log: (m) => console.log(m),
 });
-
-app.get('/claimableFreeAccounts/:user', async function (req, res){
-	let outc = await claimableAccountsCount(req, res);
-	res.send({status: outc})
-})
+app.post('/claimFreeSignupAccounts/:user', checkHdrs, keyRotationGate, sameUserParam, earnedSignupHandlers.claimCodes);
+app.get('/claimableFreeAccounts/:user', checkHdrs, keyRotationGate, sameUserParam, earnedSignupHandlers.claimable);
 /************************************************/
 
 
@@ -8388,6 +8305,8 @@ const handleConfirmPayment = async function(req,res){
 				req.query.promo_proceed = true;
 				req.query.signup_reward = promo_match.signup_reward;
 				req.query.referrer_reward = promo_match.referrer_reward;
+				//an earned code (earned_signups.js) refers its owner, never a referrer named in the request
+				if (promo_match.assigned_user) req.query.referrer = promo_match.assigned_user;
 				//no payment to anchor to on the promo path, so the amount comes from
 				//the promo record (or a server-side maximum), never from the request
 				req.query.afit_reward = promoSignupAfitReward(promo_match, req.query.afit_reward);

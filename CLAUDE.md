@@ -134,6 +134,20 @@ OFF by default: `arena_spotlight_enabled: true` on **api2** (needs `posting_key`
 `arena_jobs_enabled`) and `pm2 restart app`. This intentionally overrides the old
 "curation never votes challenge participants" rule, for spotlight winners only.
 
+## Earned free-signup links (`earned_signups.js`)
+
+A user claims 5 single-use signup codes (delegation + signup reward) for friends:
+`POST /claimFreeSignupAccounts/:user` and `GET /claimableFreeAccounts/:user`, both
+session-only (checkHdrs + keyRotationGate + sameUserParam). One batch per rolling 30
+days, only with MORE than 5 reports rewarded strictly after the last claim (first claim:
+since 2024-01-10), no unused unexpired code still assigned, not banned or phishing-listed.
+The claim takes a per-user lock in `earned_signup_claims` (_id = user) atomically, so
+concurrent claims make one batch; `last_signups_claimed` is kept as history only. Codes
+expire after 30 days. The referrer of an earned code is always its owner (signupWithKeys
+already did this). OFF by default: `earned_signups_enabled: true` (and the signup settings
+doc's `promo_enabled`) turns it on; `earned_signups_referrer_reward` (default false) adds
+the referrer AFIT reward to new codes. Never count from request parameters.
+
 ## Gemini (AI) — the key lives only here
 
 `ai_proxy.js` serves the apps' AI features (`/ai/chat`, `/ai/workoutPlan`,
