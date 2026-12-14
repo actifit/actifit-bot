@@ -82,6 +82,10 @@ const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,63}$/;
 const PROMO_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // codes made by moderators expire; older codes have no expires_at and never do
 const promoNotExpired = (nowMs) => ({ $or: [{ expires_at: { $exists: false } }, { expires_at: { $gt: new Date(nowMs) } }] });
+// Codes from the retired earned-links route (assigned to a user, no `source`) can no
+// longer be redeemed: no expiry and a referrer reward. Moderator codes carry source
+// 'moderator' and no assigned_user; earned codes carry source 'earned'.
+const notLegacyAssigned = { $or: [{ assigned_user: { $exists: false } }, { assigned_user: null }, { source: { $exists: true } }] };
 
 // Chain timestamps are UTC without a zone suffix.
 function chainTime(ts) {
@@ -343,9 +347,11 @@ function createSignupWithKeys(deps) {
 		return rows.length > 0;
 	}
 
-	async function createdToday(path) {
-		return deps.getDb().collection('signup_claims').countDocuments({
-			status: 'created', path, finalized_at: { $gte: new Date(now() - DAY_MS) } });
+	// `promo_source` lets the moderators' promo_daily_cap leave out earned codes, which have
+	// their own caps (deps.earned.reserve).
+	async function createdToday(path, extra = {}) {
+		return deps.getDb().collection('signup_claims').countDocuments(Object.assign({
+			status: 'created', path, finalized_at: { $gte: new Date(now() - DAY_MS) } }, extra));
 	}
 
 	// ---- quote -------------------------------------------------------------------------------
@@ -643,28 +649,51 @@ function createSignupWithKeys(deps) {
 	async function submitPromo(claim, f, s, ip) {
 		const promos = deps.getDb().collection('signup_promo_codes');
 		let promo = null;
+		const dropClaim = () => claimsCol().deleteOne({ _id: claim._id, status: 'processing', lease_token: claim.lease_token });
 		if (claim.promo_id !== undefined && claim.promo_id !== null) {
 			promo = await promos.findOne({ _id: claim.promo_id });
 		} else {
-			if ((await createdToday('promo')) >= s.promo_daily_cap) {
+			// what kind of code this is decides which caps apply (codes never change kind)
+			const kind = await promos.findOne({ code: f.promo_code }, { projection: { source: 1, assigned_user: 1 } });
+			let reservation = null;
+			if (kind && kind.source === 'earned') {
+				const why = deps.earned ? await deps.earned.check(kind) : 'earned_unavailable';
+				if (why) {
+					log('signup: earned code refused (' + why + ')');
+					await dropClaim();
+					return reply('promo_invalid');
+				}
+				reservation = await deps.earned.reserve(kind.assigned_user);
+				if (!reservation.ok) {
+					await release(claim);
+					return reply('signup_disabled', { retryable: true, retry_after: 3600 });
+				}
+			} else if ((await createdToday('promo', { promo_source: { $ne: 'earned' } })) >= s.promo_daily_cap) {
 				await release(claim);
 				return reply('signup_disabled', { retryable: true, retry_after: 3600 });
 			}
+			const giveBackSlots = () => (reservation ? deps.earned.release(reservation.keys) : null);
 			promo = await promos.findOneAndUpdate(
-				{ code: f.promo_code, entries: { $gt: 0 }, ...promoNotExpired(now()) },
+				// the kind checked above is the kind claimed (two codes could share a string)
+				{ code: f.promo_code, source: kind && kind.source !== undefined ? kind.source : { $exists: false }, entries: { $gt: 0 }, $and: [promoNotExpired(now()), notLegacyAssigned] },
 				{ $inc: { entries: -1 } },
 				{ includeResultMetadata: false });
 			if (!promo) {
+				await giveBackSlots();
 				// a wrong code must not lock these details: drop the claim, count the miss
-				await countPromoMiss(ip);
-				await claimsCol().deleteOne({ _id: claim._id, status: 'processing', lease_token: claim.lease_token });
+				// (a retired earned code is not a guess, so it is not counted)
+				if (!(kind && kind.assigned_user && kind.source === undefined)) await countPromoMiss(ip);
+				await dropClaim();
 				return reply('promo_invalid');
 			}
-			if (!(await guarded(claim, { $set: { promo_id: promo._id }, $unset: { expires_at: '' } }))) {
+			const held = { promo_id: promo._id, promo_source: promo.source || null };
+			if (reservation) held.earned_slots = reservation.keys;
+			if (!(await guarded(claim, { $set: held, $unset: { expires_at: '' } }))) {
 				await promos.updateOne({ _id: promo._id }, { $inc: { entries: 1 } });
+				await giveBackSlots();
 				return pending();
 			}
-			claim.promo_id = promo._id;
+			Object.assign(claim, held);
 		}
 		if (!promo) return fail(claim, 'promo_invalid');
 
@@ -673,8 +702,11 @@ function createSignupWithKeys(deps) {
 			try {
 				const res = await claimsCol().updateOne(
 					{ _id: claim._id, status: 'processing', lease_token: claim.lease_token, promo_id: { $exists: true } },
-					{ $unset: { promo_id: '' }, $set: { expires_at: new Date(now() + PENDING_CLAIM_TTL_MS) } });
-				if (res && res.modifiedCount) await promos.updateOne({ _id: claim.promo_id }, { $inc: { entries: 1 } });
+					{ $unset: { promo_id: '', promo_source: '', earned_slots: '' }, $set: { expires_at: new Date(now() + PENDING_CLAIM_TTL_MS) } });
+				if (res && res.modifiedCount) {
+					await promos.updateOne({ _id: claim.promo_id }, { $inc: { entries: 1 } });
+					if (claim.earned_slots && deps.earned) await deps.earned.release(claim.earned_slots);
+				}
 			} catch (err) { log('signup promo entry restore failed: ' + (err && err.message)); }
 		};
 
@@ -682,8 +714,12 @@ function createSignupWithKeys(deps) {
 		if (outcome === 'created') {
 			const assigned = typeof promo.assigned_user === 'string' && deps.isValidName(promo.assigned_user)
 				&& promo.assigned_user !== f.new_account ? promo.assigned_user : '';
+			// an earned code without the referrer reward must not enrol its owner as the new
+			// account's referrer (that pays a share of its rewards); the owner is kept apart
+			const earnedNoRef = promo.source === 'earned' && !promo.referrer_reward;
 			await finalize(claim, f, {
-				referrer: assigned, afit_reward: deps.promoAfitReward(promo), reward_expected: !!promo.signup_reward,
+				referrer: earnedNoRef ? '' : assigned, earned_code_owner: promo.source === 'earned' ? assigned : undefined,
+				afit_reward: deps.promoAfitReward(promo), reward_expected: !!promo.signup_reward,
 				confirming_tx: 'promo', verified_amount: 0, verified_currency: f.sent_cur,
 				signup_reward: !!promo.signup_reward, referrer_reward: !!promo.referrer_reward,
 				promo, delegate: !!promo.delegation,
@@ -755,5 +791,6 @@ module.exports = {
 	signupMemo,
 	parseSignupRequest,
 	promoNotExpired,
+	notLegacyAssigned,
 	matchPayment,
 };

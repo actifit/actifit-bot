@@ -26,6 +26,7 @@ var arenaTier = require('./arena_tier');
 var arenaJobs = require('./arena_jobs');
 var arenaRoutes = require('./arena_routes');
 var arenaSpotlight = require('./arena_spotlight');
+const earnedSignups = require('./earned_signups');
 var signupWithKeys = require('./signup_with_keys');
 var featured = require('./featured');
 const phishingAccounts = require('./phishing_accounts');
@@ -260,6 +261,7 @@ client.connect()
 	    // the small request_locks collection. It checks the verified_tx unique index on
 	    // tx_id the same way. Never rejects; the .catch() is belt and braces.
 	    signupWithKeys.ensureSignupIndexes(db, (m) => utils.log(m, 'api')); // signup claims; async, never throws
+	    earnedSignups.ensureEarnedSignupIndexes(db, (m) => utils.log(m, 'api')); // earned signup caps/codes; never throws
 	    afitBalance.ensureLedgerIndexes(db, (m) => { console.log(m); try { utils.log(m, 'api'); } catch (_) { /* logging must not throw */ } })
 	      .catch(() => { /* never rejects; see afit_balance.ensureLedgerIndexes */ });
 	    arenaJobs.ensureArenaJobIndexes(db); // {author,date} on verified_posts (aggregation hot path)
@@ -3254,8 +3256,9 @@ app.get('/tokensBurnt', async function (req, res) {
 
 /************************************************/
 /********** free signup accounts section ********/
-app.get('/lastSignupClaimed/:user', async function (req, res){
-	let entryFound = await db.collection('last_signups_claimed').findOne({user:req.params.user});
+// session-only: a claim date is the user's own business (no site or app reads it today)
+app.get('/lastSignupClaimed/:user', checkHdrs, keyRotationGate, sameUserParam, async function (req, res){
+	let entryFound = await db.collection('last_signups_claimed').findOne({user:req.user._id}, { projection: { _id: 0, user: 1, claimDate: 1 } });
 	if (entryFound != null){
 		res.send(entryFound);
 	}else{
@@ -3263,115 +3266,27 @@ app.get('/lastSignupClaimed/:user', async function (req, res){
 	}
 });
 
-
-const userFreeSignupAccounts = async function(user){
-	let match = await db.collection('signup_promo_codes').find(
-		{
-			assigned_user: user, 
-			entries: {"$gt":0}
-		}).toArray();
-	if (match !=null && match.length >0){
-		return match.length;
-	}
-	return 0;
-} 
-
-const claimableAccountsCount = async function (req, res){
-	//check when last claim occurred
-	let user = req.params.user;
-	let entryFound = await db.collection('last_signups_claimed').findOne({user: user});
-	let startDate = '20240110';
-	if (entryFound != null && entryFound.claimDate!=''){
-		//found a claim date. Calculate pending claimable accounts for this user
-		startDate = entryFound.claimDate
-		 
-	}
-	//check if he has more at least one pending signup account
-	let pendingAccounts = await userFreeSignupAccounts(user);
-	if (pendingAccounts > 1){
-		return false;
-	}
-		//res.send({err:'not found'})
-	req.params.startDate = startDate;
-	//check posts rewarded since
-	let rewardedCount = await userRewardedPostCountFunc(req, res)
-	
-	if (rewardedCount > 5){
-		//above threshold, grant user more claimable accounts
-		return true;
-	}
-	//threshold not met yet
-	return false;
+/* Earned free-signup links (earned_signups.js): OFF unless config.earned_signups_enabled.
+   The session must be the account in the URL; eligibility, cooldown and the atomic claim
+   are all decided server-side. */
+/** The Hive account's creation time (chain `created` is UTC without a zone), or throws. */
+async function hiveAccountCreated(user) {
+	const rows = await utils.hiveDatabaseCall('get_accounts', [[user]]);
+	const created = Array.isArray(rows) && rows[0] && rows[0].created;
+	if (typeof created !== 'string' || !created) throw new Error('account not found');
+	return /Z$/.test(created) ? created : created + 'Z';
 }
-
-
-app.get('/myFreeSignupLinks/', checkHdrs, keyRotationGate, async function (req, res){
-	let match = await db.collection('signup_promo_codes').find(
-		{
-			assigned_user: req.query.user, 
-			entries: {"$gt":0}
-		}).toArray();
-	if (match != null && match.length > 0){
-		res.send({result:match});
-	}else{
-		res.send({error:'no current free signup links'})
-	}
+const earnedSignupHandlers = earnedSignups.createHandlers({
+	getDb: () => db,
+	getConfig: () => config,
+	isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+	getAccountCreated: hiveAccountCreated,
+	log: (m) => console.log(m),
 });
-
-app.get('/claimFreeSignupAccounts/:user', async function (req, res) {
-	return securityDisabled(res, '/claimFreeSignupAccounts');
-    try {
-        const outc = await claimableAccountsCount(req, res);
-        
-        if (!outc) {
-            return res.status(400).send({ error: 'no claimable accounts' });
-        }
-
-        const signupCollection = db.collection('signup_promo_codes');
-        const claimHistoryCollection = db.collection('last_signups_claimed');
-        const userName = req.params.user;
-
-        // 1. Generate codes - Using Promise.all for better performance in Mongo 8
-        const promoPromises = [];
-        for (let i = 0; i < 5; i++) {
-            let randomCode = generatePassword(1);
-            promoPromises.push(signupCollection.insertOne({
-                code: randomCode,
-                entries: 1,
-                delegation: true,
-                signup_reward: true,
-                referrer_reward: true,
-                assigned_user: userName,
-                date: new Date()
-            }));
-        }
-        await Promise.all(promoPromises);
-
-        // 2. Update last claim date - Modernized to updateOne with await
-        // In Mongo 8, update() is replaced by updateOne()
-        await claimHistoryCollection.updateOne(
-            { user: userName },
-            { 
-                $set: { 
-                    user: userName, 
-                    claimDate: new Date() 
-                } 
-            },
-            { upsert: true }
-        );
-
-        return res.send({ status: "success" });
-
-    } catch (err) {
-        console.error("Claim Error:", err);
-        return res.status(500).send({ error: "Internal Server Error" });
-    }
-});
-
-app.get('/claimableFreeAccounts/:user', async function (req, res){
-	let outc = await claimableAccountsCount(req, res);
-	res.send({status: outc})
-})
+// the session user's own redeemable earned links (checkHdrs ties ?user= to the session)
+app.get('/myFreeSignupLinks/', checkHdrs, keyRotationGate, earnedSignupHandlers.myLinks);
+app.post('/claimFreeSignupAccounts/:user', checkHdrs, keyRotationGate, sameUserParam, earnedSignupHandlers.claimCodes);
+app.get('/claimableFreeAccounts/:user', checkHdrs, keyRotationGate, sameUserParam, earnedSignupHandlers.claimable);
 /************************************************/
 
 
@@ -7137,6 +7052,10 @@ const storeSignupTransaction = async function (req){
 		signup_reward: req.query.signup_reward,
 		date: new Date(),
 	}
+	// who handed out the earned code, kept apart from `referrer` (no referral share)
+	if (typeof req.query.earned_code_owner === 'string' && req.query.earned_code_owner) {
+		new_transaction['earned_code_owner'] = req.query.earned_code_owner;
+	}
 	
 	
 	
@@ -8370,7 +8289,9 @@ const handleConfirmPayment = async function(req,res){
 			  //successful creation: a failed attempt gives it back, so a failed try
 			  //still never burns the link (incident 2026-10-12).
 			  let promo_match = await db.collection('signup_promo_codes').findOneAndUpdate(
-				  { code: req.query.promo_code, entries: { $gt: 0 }, ...signupWithKeys.promoNotExpired(Date.now()) },
+				  // earned codes are only redeemed through signupWithKeys (their caps and owner checks
+				  // live there); retired-route codes (assigned, no source) are never redeemed
+				  { code: req.query.promo_code, entries: { $gt: 0 }, source: { $ne: 'earned' }, $and: [signupWithKeys.promoNotExpired(Date.now()), signupWithKeys.notLegacyAssigned] },
 				  { $inc: { entries: -1 } },
 				  { includeResultMetadata: false }
 			  );
@@ -8388,6 +8309,8 @@ const handleConfirmPayment = async function(req,res){
 				req.query.promo_proceed = true;
 				req.query.signup_reward = promo_match.signup_reward;
 				req.query.referrer_reward = promo_match.referrer_reward;
+				//an earned code (earned_signups.js) refers its owner, never a referrer named in the request
+				if (promo_match.assigned_user) req.query.referrer = promo_match.assigned_user;
 				//no payment to anchor to on the promo path, so the amount comes from
 				//the promo record (or a server-side maximum), never from the request
 				req.query.afit_reward = promoSignupAfitReward(promo_match, req.query.afit_reward);
@@ -8544,6 +8467,13 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 	// existing promo docs carry no amount: fall back to the server maximum, as the old route allowed
 	promoAfitReward: (promo) => promoSignupAfitReward(promo,
 		parseFloat(config.promoMaxAfitReward) > 0 ? parseFloat(config.promoMaxAfitReward) : PROMO_MAX_AFIT_REWARD_DEFAULT),
+	// earned codes (earned_signups.js): refused while the feature is off or the owner is
+	// banned/phishing-listed, and capped per day overall and per owner
+	earned: earnedSignups.createRedemptionGuard({
+		getDb: () => db, getConfig: () => config,
+		isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+		log: (m) => utils.log(m, 'api'),
+	}),
 	delegate: (name) => utils.delegateToAccount(name, 10, 'HIVE'),
 	recordSignup: async (s) => {
 		const req = { params: {}, query: {
@@ -8557,6 +8487,7 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 			steem_invest: s.verified_amount,
 			promo_code: s.promo ? s.promo.code : undefined,
 			promo_proceed: !!s.promo,
+			earned_code_owner: s.earned_code_owner || undefined,
 			signup_reward: s.signup_reward,
 			referrer_reward: s.referrer_reward,
 		} };
