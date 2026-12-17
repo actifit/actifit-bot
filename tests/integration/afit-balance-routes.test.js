@@ -580,6 +580,61 @@ const pub = (k) => k.createPublic().toString();
 				expect((await request(app).get('/productBuyCheck/alice/' + free._id).set('X-Forwarded-For', ip())).body).toEqual({ ok: true });
 			});
 
+			test.each([
+				['single', (ids, trx) => '/buyGadgetHive/alice/' + ids[0] + '/1/' + trx + '/HIVE'],
+				['multi', (ids, trx) => '/buyMultiGadgetHive/alice/' + ids.join('-') + '/1/' + trx + '/HIVE'],
+			])('%s HIVE buy: a temporary lookup failure answers before the payment is used, so it can be retried; refused orders stay out of /gadgetPurchaseTrx', async (kind, url) => {
+				const buyHive = (ids, trx) => request(app).get(url(ids, trx)).set('X-Forwarded-For', ip());
+				const loose = gadget({ name: 'Loose', requirements: [{ item: 'Arena Challenge', level: 1, count: 1 }] });
+				const soon = gadget({ name: 'Soon', sale_start: new Date(Date.now() + 24 * 3600 * 1000).toISOString() });
+				const free = gadget({ name: 'Free', count: null });
+				await db.collection('products').insertMany([loose, soon, free]);
+				utils.verifyGadgetPayTransaction = jest.fn(async () => ({ success: true, amount_hive: 1 }));
+				expect((await buyHive([loose._id], kind + 'U1')).body).toMatchObject({ reason: 'requirements_unavailable' });
+				expect(utils.verifyGadgetPayTransaction).not.toHaveBeenCalled();
+				expect(await db.collection('gadget_transactions_hive').countDocuments({})).toBe(0);
+				// a refused paid order, then a real one: only the real one is a purchase
+				expect((await buyHive([soon._id], kind + 'U2')).body).toMatchObject({ refund_pending: true });
+				expect((await buyHive([free._id], kind + 'U3')).body).toEqual({ status: 'Success' });
+				const listed = (await request(app).get('/gadgetPurchaseTrx').set('X-Forwarded-For', ip())).body.map((x) => x.trxID);
+				expect(listed).toContain(kind + 'U3');
+				expect(listed).not.toContain(kind + 'U2');
+				// a retry of a refused order whose record was lost still says a refund is due
+				utils.verifyGadgetPayTransaction = jest.fn(async () => ({ success: false }));
+				expect((await buyHive([soon._id], kind + 'U4')).body.error).toMatch(/contact support for a refund/);
+			});
+
+			test('an id written in upper case is refused before the transaction is used (one gadget cannot pass the checks under two spellings)', async () => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertMany([bought(p), bought(p)]);
+				const lower = String(p._id); const upper = lower.toUpperCase();
+				utils.verifyGadgetTransaction.mockClear();
+				expect((await actMulti([lower, upper], 'trxC1', 'bob')).body).toEqual({ error: 'Product not found' });
+				expect((await act(upper, 'trxC2', 'bob')).body).toEqual({ error: 'Product not found' });
+				expect(utils.verifyGadgetTransaction).not.toHaveBeenCalled();
+				expect(await db.collection('user_gadgets').countDocuments({ status: 'active' })).toBe(0);
+			});
+
+			test('while the friend\'s own gadget action holds their lock, the gift copy waits as bought', async () => {
+				const afitBalance = require('../../afit_balance');
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertOne(bought(p));
+				const held = await afitBalance.acquireLock(db, 'gadget-activate:bob', { waitMs: 0 });
+				expect(held).toBeTruthy();
+				try {
+					expect((await act(p._id, 'trxL1', 'bob')).body).toEqual({ status: 'success' });
+				} finally {
+					await held.release();
+				}
+				expect(await db.collection('user_gadgets').findOne({ user: 'bob', source: 'gift' })).toMatchObject({ status: 'bought' });
+				// the lock is free again: bob can switch his own gadgets on
+				const again = await afitBalance.acquireLock(db, 'gadget-activate:bob', { waitMs: 0 });
+				expect(again).toBeTruthy();
+				await again.release();
+			});
+
 			test('any other gadget with a friend still only names the beneficiary (no copy)', async () => {
 				const p = gadget({ name: 'Friend Boost' });
 				await db.collection('products').insertOne(p);

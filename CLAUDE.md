@@ -222,7 +222,12 @@ the self check ignores case/`@`/spaces, and a gift_pair row never gets `benefic`
 copy of it, else it waits as bought. HIVE-paid buys (`/buyGadgetHive*`, `/buyMultiGadgetHive*`)
 follow the same purchase rules; the HIVE is already sent when they are called, so a refused
 order whose payment is verified is recorded in `gadget_transactions_hive` with
-`status: 'refused', refund_pending: true` (refund by hand) and answers `refund_pending`.
+`status: 'refused', refund_pending: true` (refund by hand) and answers `refund_pending` (left out of `/gadgetPurchaseTrx`). A temporary rank/balance lookup
+failure (`requirements_unavailable`) answers before the payment is verified, so the client can retry.
+Stock for a HIVE buy is taken by an atomic decrement AFTER delivery (the HIVE is already paid):
+a race past the last copy is logged as OVERSOLD, not undone. Activation ids must be 24 lower-case
+hex (`isGadgetId`), and the friend's copy is decided under the friend's own `gadget-activate`
+lock (busy = it waits as bought).
 
 ## Gemini (AI) — the key lives only here
 

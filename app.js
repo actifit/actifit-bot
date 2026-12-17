@@ -929,7 +929,9 @@ app.get('/gadgetPurchaseTrx', async function (req, res){
 	let query = {
 					date: {
 						$gte: new Date(startDate)
-					}
+					},
+					// refused orders (to be refunded) are not purchases
+					status: { $ne: 'refused' }
 				}
 	let results = await db.collection('gadget_transactions_hive').find(query).sort({date: -1}).toArray();
 	res.send(results);
@@ -4272,6 +4274,12 @@ async function hiveOrderRefusal(user, products) {
 	return null;
 }
 
+// A refused order whose payment could not be verified: unpaid, or already used by an earlier
+// refused attempt (whose record may have failed to save), so the refund hint stays.
+function unverifiedRefusal(refusal) {
+	return ({ ...refusal, 'error': refusal.error + '. If you already sent HIVE for this order, contact support for a refund.' });
+}
+
 // A HIVE order the rules refuse but whose payment did arrive (the transfer is made before this
 // route is called): recorded once under its trx, so it cannot be replayed and support can find
 // it, with the HIVE to be refunded by hand.
@@ -4313,8 +4321,6 @@ async function performBuyHiveTrx(req){
 		
 	}
 	// the same purchase rules as an AFIT buy (sale window, stock, max_per_user, requirements)
-	const refusal = await hiveOrderRefusal(user, [product]);
-	
 	//check if query has already been verified
 	let matchingEntries = await db.collection('gadget_transactions_hive').find(
 		{
@@ -4325,6 +4331,9 @@ async function performBuyHiveTrx(req){
 		return ({'error': 'Transaction already verified'});
 		
 	}
+	const refusal = await hiveOrderRefusal(user, [product]);
+	// a temporary lookup failure answers before the payment is verified: the trx stays unused, so the client can retry
+	if (refusal && refusal.reason === 'requirements_unavailable') return refusal;
 	
 	let price_options = product.price;
 	let price_options_count = price_options.length;
@@ -4354,7 +4363,7 @@ async function performBuyHiveTrx(req){
 	//ensure proper transaction
 	let ver_trx = await utils.verifyGadgetPayTransaction(req.params.user, req.params.gadget, item_price, item_price_alt, 'buy-gadget', req.params.trxID, req.params.bchain, db);
 	if (!ver_trx || !ver_trx.success){
-		return refusal || ({status: 'error'});
+		return refusal ? unverifiedRefusal(refusal) : ({status: 'error'});
 		
 	}
 	if (refusal) return await refuseHiveOrder(req, refusal, ver_trx, [String(product._id)]);
@@ -4831,8 +4840,6 @@ async function performMultiBuyHiveTrx(req){
 	}
 	
 	// the same purchase rules as an AFIT buy, for the whole order
-	const refusal = await hiveOrderRefusal(user, orderProducts);
-
 	//check if query has already been verified
 	let matchingEntries = await db.collection('gadget_transactions_hive').find(
 		{
@@ -4843,6 +4850,9 @@ async function performMultiBuyHiveTrx(req){
 		return ({'error': 'Transaction already verified'});
 		;
 	}
+	const refusal = await hiveOrderRefusal(user, orderProducts);
+	// a temporary lookup failure answers before the payment is verified: the trx stays unused, so the client can retry
+	if (refusal && refusal.reason === 'requirements_unavailable') return refusal;
 	
 	
 	//round down number
@@ -4856,7 +4866,7 @@ async function performMultiBuyHiveTrx(req){
 	let ver_trx = await utils.verifyGadgetPayTransaction(req.params.user, req.params.gadgets, products_tot_hive_price, products_tot_hive_price_alt, 'buy-gadget', req.params.trxID, req.params.bchain, db);
 	if (!ver_trx || !ver_trx.success){
 		console.log(ver_trx);
-		return refusal || ({status: 'error'});
+		return refusal ? unverifiedRefusal(refusal) : ({status: 'error'});
 		;
 	}
 	
@@ -7889,6 +7899,12 @@ app.get("/gadgetBought", async function(req, res) {
   res.send(gadget_match);
 });
 
+// A gadget id as the database writes it (24 lower-case hex): the activation checks compare ids
+// as strings, so a second spelling of one id must not get through.
+function isGadgetId(id) {
+	return typeof id === 'string' && /^[0-9a-f]{24}$/.test(id);
+}
+
 // Activation runs one at a time per user, so the active-gadget cap cannot be raced
 async function withGadgetActivateLock(user, fn) {
 	const lock = await acquireUserLock('gadget-activate', String(user), 5000);
@@ -7916,7 +7932,9 @@ async function performActivateMultiTrxLocked(req){
 	
 	// every id must be a valid gadget id, checked before the signed transaction is used
 	// (an invalid one used to throw midway, after some were already switched on)
-	if (!String(gadgets).split('-').every(id => ObjectId.isValid(id))) return ({'error': 'Product not found'});
+	// (lower-case hex only: ObjectId.isValid also takes upper case, and the same gadget spelled
+	// two ways would pass the duplicate and gift checks below)
+	if (!String(gadgets).split('-').every(isGadgetId)) return ({'error': 'Product not found'});
 
 	// at most gadget_max_active_per_user switched on at once (checked before the signed
 	// transaction is used, so a refusal does not burn it)
@@ -8012,10 +8030,22 @@ async function gadgetFriendPart(user, row, benefic) {
 		}
 		const friend = gadgetExtras.giftFriend(benefic);
 		if (!friend || row.source === 'gift') return;
-		const cap = await gadgetRules.activeCapCheck(db, friend, 1, parseInt(config.gadget_max_active_per_user));
-		const twin = await db.collection('user_gadgets').findOne({ user: { $in: [friend, '@' + friend] }, gadget: row.gadget, status: 'active' });
-		const active = cap.ok && !twin;
-		if (await gadgetExtras.giveGiftCopy(db, user, row, friend, active ? 'active' : 'bought')) {
+		// under the friend's own activation lock, so a gift and their own activation (or two
+		// gifts) cannot both see "no active copy"; busy = the copy waits as bought (no waiting,
+		// so two users gifting each other cannot deadlock)
+		const friendLock = await acquireUserLock('gadget-activate', friend, 0);
+		let given = false, active = false;
+		try {
+			if (friendLock) {
+				const cap = await gadgetRules.activeCapCheck(db, friend, 1, parseInt(config.gadget_max_active_per_user));
+				const twin = await db.collection('user_gadgets').findOne({ user: { $in: [friend, '@' + friend] }, gadget: row.gadget, status: 'active' });
+				active = cap.ok && !twin;
+			}
+			given = await gadgetExtras.giveGiftCopy(db, user, row, friend, active ? 'active' : 'bought');
+		} finally {
+			if (friendLock) await friendLock.release();
+		}
+		if (given) {
 			await db.collection('user_gadgets').updateOne({ _id: row._id }, { $set: { gifted_to: friend } });
 			utils.sendNotification(db, friend, user, 'gadget_gift', 'friendship',
 				gadgetExtras.giftNotice(user, product, row.span, active), 'https://actifit.io/market');
@@ -8074,7 +8104,7 @@ async function performActivateTrxLocked(req){
 	
 	const cap = await gadgetRules.activeCapCheck(db, user, 1, parseInt(config.gadget_max_active_per_user));
 	if (!cap.ok) return ({'error': cap.error, 'reason': cap.reason});
-	if (!ObjectId.isValid(gadget)) return ({'error': 'Product not found'});
+	if (!isGadgetId(gadget)) return ({'error': 'Product not found'});
 	const plan = await activationPlan(user, [gadget], req.params.benefic);
 	if (plan.error) return plan;
 	const isGift = plan.giftIds.has(String(gadget));
