@@ -1,0 +1,156 @@
+'use strict';
+/*
+ * Server-side rules for buying and activating gadgets (market `products`, type 'ingame').
+ * Until now these were checked only in the website/app, so a direct API call could buy an
+ * inactive or sold-out gadget, skip its requirements, or activate any number at once.
+ *
+ * Product fields read here (all optional except `active`):
+ *   active        must be true to sell
+ *   sale_start    ISO date: not sold before it
+ *   sale_end      ISO date: not sold from it on. Seasonal products (specialevent) MUST
+ *                 have one, so a holiday set goes off sale by itself. Copies already
+ *                 owned keep working: only buying is affected.
+ *   count         stock; a number <= 0, or fewer than the quantity asked, is sold out.
+ *                 A product with no numeric count has no stock limit (legacy records).
+ *   max_per_user  lifetime copies one user may buy
+ *   requirements  [{item, level, count}] - 'User Rank' (rank >= level), 'AFIT'
+ *                 (balance >= count) or a gadget name (>= count consumed copies of it
+ *                 at that level). Same meaning as the website's check.
+ *
+ * Load-time safe: no config or DB access at require.
+ */
+const { ObjectId } = require('mongodb');
+
+const DEFAULT_MAX_ACTIVE = 6;
+
+const ERRORS = {
+	inactive: 'Product is no longer available',
+	not_started: 'This item is not on sale yet',
+	ended: 'Product is no longer available',
+	no_sale_window: 'Product is no longer available',
+	sold_out: 'This item is sold out',
+	max_per_user: 'You already own the maximum of this item',
+	requirements: 'Requirements for this item are not met',
+	requirements_unavailable: 'Could not check the requirements for this item, please try again',
+};
+
+function fail(reason) {
+	return { ok: false, reason, error: ERRORS[reason] };
+}
+
+// null when absent, NaN when present but unreadable (refused: fail closed)
+function parseDate(v) {
+	if (v === undefined || v === null || v === '') return null;
+	const t = v instanceof Date ? v.getTime() : Date.parse(String(v));
+	return Number.isFinite(t) ? t : NaN;
+}
+
+// Whether the product is on sale at nowMs. Never touches the DB.
+function saleCheck(product, nowMs) {
+	if (!product || product.active !== true) return fail('inactive');
+	const start = parseDate(product.sale_start);
+	const end = parseDate(product.sale_end);
+	if (Number.isNaN(start) || Number.isNaN(end)) {
+		console.log('gadget rules: product ' + product._id + ' has an unreadable sale_start/sale_end - not sold');
+		return fail('inactive');
+	}
+	if (product.specialevent && end === null) return fail('no_sale_window');
+	if (start !== null && nowMs < start) return fail('not_started');
+	if (end !== null && nowMs >= end) return fail('ended');
+	return { ok: true };
+}
+
+function hasStockLimit(product) {
+	return typeof product.count === 'number' && Number.isFinite(product.count);
+}
+
+function stockCheck(product, qty) {
+	if (hasStockLimit(product) && product.count < qty) return fail('sold_out');
+	return { ok: true };
+}
+
+async function maxPerUserCheck(db, user, product, qty) {
+	const max = parseInt(product.max_per_user);
+	if (!Number.isInteger(max) || max <= 0) return { ok: true };
+	const owned = await db.collection('user_gadgets').countDocuments({ user: user, gadget: new ObjectId(String(product._id)) });
+	return owned + qty > max ? fail('max_per_user') : { ok: true };
+}
+
+// deps: { getRank(user) -> number, getBalance(user) -> number }. A lookup that fails or
+// returns a non-number refuses the buy (requirements_unavailable), never lets it through.
+async function requirementsCheck(db, user, product, deps) {
+	const reqs = Array.isArray(product.requirements) ? product.requirements : [];
+	for (const req of reqs) {
+		if (!req || typeof req.item !== 'string' || !req.item.trim()) continue;
+		const item = req.item.trim().toLowerCase();
+		try {
+			if (item === 'user rank') {
+				const rank = await deps.getRank(user);
+				if (!Number.isFinite(rank)) return fail('requirements_unavailable');
+				if (!(rank >= parseFloat(req.level))) return fail('requirements');
+			} else if (item === 'afit') {
+				const bal = await deps.getBalance(user);
+				if (!Number.isFinite(bal)) return fail('requirements_unavailable');
+				if (!(bal >= parseFloat(req.count))) return fail('requirements');
+			} else {
+				const consumed = await db.collection('user_gadgets').countDocuments({
+					user: user, gadget_name: req.item, gadget_level: parseInt(req.level), status: 'consumed',
+				});
+				if (!(consumed >= parseFloat(req.count))) return fail('requirements');
+			}
+		} catch (err) {
+			console.log('gadget rules: requirement check failed for ' + user + ' - ' + (err && err.message ? err.message : err));
+			return fail('requirements_unavailable');
+		}
+	}
+	return { ok: true };
+}
+
+// Every rule for buying qty copies of product, cheapest first. Non-binding for stock: the
+// reservation below is the real stock check.
+async function purchaseCheck(db, user, product, qty, deps, nowMs) {
+	const steps = [
+		() => saleCheck(product, nowMs),
+		() => stockCheck(product, qty),
+		() => maxPerUserCheck(db, user, product, qty),
+		() => requirementsCheck(db, user, product, deps),
+	];
+	for (const step of steps) {
+		const r = await step();
+		if (!r.ok) return r;
+	}
+	return { ok: true };
+}
+
+// Take qty from stock atomically, only while that much is left. A product with no numeric
+// count is not limited: { ok: true, reserved: 0 }.
+async function reserveStock(db, product, qty) {
+	if (!hasStockLimit(product)) return { ok: true, reserved: 0 };
+	const r = await db.collection('products').updateOne({ _id: product._id, count: { $gte: qty } }, { $inc: { count: -qty } });
+	return r && r.matchedCount === 1 ? { ok: true, reserved: qty } : { ok: false, reserved: 0 };
+}
+
+// Give reserved stock back. Never throws; a failure is logged (stock shows lower than it is).
+async function releaseStock(db, productId, qty) {
+	if (!(qty > 0)) return;
+	try {
+		await db.collection('products').updateOne({ _id: productId }, { $inc: { count: qty } });
+	} catch (err) {
+		console.log('gadget rules: STOCK NOT RELEASED for product ' + productId + ' (' + qty + ') - ' + (err && err.message ? err.message : err));
+	}
+}
+
+// Whether user may switch on `adding` more gadgets. Gadgets set active for someone else
+// still count for their owner (they were bought and switched on by that owner).
+async function activeCapCheck(db, user, adding, max) {
+	const limit = Number.isInteger(max) && max > 0 ? max : DEFAULT_MAX_ACTIVE;
+	const active = await db.collection('user_gadgets').countDocuments({ user: user, status: 'active' });
+	if (active + adding > limit) return { ok: false, reason: 'max_active', error: 'Too many active gadgets (max ' + limit + ')' };
+	return { ok: true };
+}
+
+module.exports = {
+	DEFAULT_MAX_ACTIVE, ERRORS,
+	saleCheck, stockCheck, maxPerUserCheck, requirementsCheck, purchaseCheck,
+	reserveStock, releaseStock, activeCapCheck,
+};

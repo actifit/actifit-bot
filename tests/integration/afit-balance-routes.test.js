@@ -209,7 +209,7 @@ const pub = (k) => k.createPublic().toString();
 			}
 		});
 
-		test('multi-gadget: a stock-count update that throws mid-cart does not undo or hide the delivery', async () => {
+		test('multi-gadget: a stock reservation that throws charges nothing and gives back what was reserved', async () => {
 			const { Collection } = jest.requireActual('mongodb');
 			const p1 = gadget({ price: [{ price: 10, currency: 'AFIT' }], count: 5 });
 			const p2 = gadget({ price: [{ price: 20, currency: 'AFIT' }], count: 5 });
@@ -217,27 +217,148 @@ const pub = (k) => k.createPublic().toString();
 			await db.collection('products').insertMany([p1, p2, p3]);
 			await setBal('alice', 100);
 			const realUpdateOne = Collection.prototype.updateOne;
-			// the stock update of item 2 (and only item 2) throws, as a DB blip would
-			const spy = jest.spyOn(Collection.prototype, 'updateOne').mockImplementation(function (filter, ...rest) {
-				if (this.collectionName === 'products' && filter && String(filter._id) === String(p2._id)) {
+			// the stock reservation of item 2 (and only item 2) throws, as a DB blip would
+			const spy = jest.spyOn(Collection.prototype, 'updateOne').mockImplementation(function (filter, update, ...rest) {
+				if (this.collectionName === 'products' && filter && String(filter._id) === String(p2._id) && update && update.$inc && update.$inc.count < 0) {
 					return Promise.reject(new Error('stock update exploded'));
 				}
-				return realUpdateOne.call(this, filter, ...rest);
+				return realUpdateOne.call(this, filter, update, ...rest);
 			});
 			try {
 				const r = await request(app).get('/buyMultiGadget/alice/' + p1._id + '-' + p2._id + '-' + p3._id + '/1/trxStock/HIVE').set('X-Forwarded-For', ip());
-				// every item was delivered, so this is a success: no error, nothing refunded
-				expect(r.body).toEqual({ status: 'Success', user_tokens: 30 });
+				expect(r.body).toEqual({ error: 'Error performing buy action' });
 			} finally {
 				spy.mockRestore();
 			}
-			expect(await bal('alice')).toBe(30);
-			expect((await ledger({ user: 'alice' })).map((x) => x.token_count).sort((a, b) => a - b)).toEqual([-40, -20, -10]);
-			const owned = await db.collection('user_gadgets').find({ user: 'alice' }).toArray();
-			expect(owned.map((g) => String(g.gadget)).sort()).toEqual([p1, p2, p3].map((x) => String(x._id)).sort());
+			expect(await bal('alice')).toBe(100);
+			expect(await ledger({ user: 'alice' })).toHaveLength(0);
+			expect(await db.collection('user_gadgets').countDocuments({ user: 'alice' })).toBe(0);
 			const counts = Object.fromEntries((await db.collection('products').find({}).toArray()).map((x) => [String(x._id), x.count]));
-			expect(counts).toEqual({ [String(p1._id)]: 4, [String(p2._id)]: 5, [String(p3._id)]: 4 });
+			expect(counts).toEqual({ [String(p1._id)]: 5, [String(p2._id)]: 5, [String(p3._id)]: 5 });
 			expect(await db.collection('request_locks').countDocuments({})).toBe(0);
+		});
+
+		describe('purchase rules (checked on the server, before the signed transaction is used)', () => {
+			const DAY = 24 * 3600 * 1000;
+			const refused = async (p, trx, pattern, reason, bal0 = 500) => {
+				await setBal('alice', bal0);
+				const rowsBefore = (await ledger({ user: 'alice' })).length;
+				utils.verifyGadgetTransaction.mockClear();
+				const r = await buy('alice', p._id, trx);
+				expect(r.body.error).toMatch(pattern);
+				expect(r.body.reason).toBe(reason);
+				expect(utils.verifyGadgetTransaction).not.toHaveBeenCalled();
+				expect(await bal('alice')).toBe(bal0);
+				expect(await ledger({ user: 'alice' })).toHaveLength(rowsBefore);
+			};
+
+			test('an inactive product is refused', async () => {
+				const p = gadget({ active: false });
+				await db.collection('products').insertOne(p);
+				await refused(p, 'trxR1', /no longer available/, 'inactive');
+				const q = gadget({ active: undefined });
+				await db.collection('products').insertOne(q);
+				await refused(q, 'trxR1b', /no longer available/, 'inactive');
+			});
+
+			test('the sale window: before sale_start, from sale_end on, and a seasonal product with no sale_end', async () => {
+				const early = gadget({ sale_start: new Date(Date.now() + DAY).toISOString() });
+				const over = gadget({ sale_end: new Date(Date.now() - 1000).toISOString() });
+				const seasonal = gadget({ specialevent: true, event: 'Christmas' });
+				const junk = gadget({ sale_end: 'next tuesday' });
+				await db.collection('products').insertMany([early, over, seasonal, junk]);
+				await refused(early, 'trxR2', /not on sale yet/, 'not_started');
+				await refused(over, 'trxR3', /no longer available/, 'ended');
+				await refused(seasonal, 'trxR4', /no longer available/, 'no_sale_window');
+				await refused(junk, 'trxR4b', /no longer available/, 'inactive');
+			});
+
+			test('a seasonal product inside its window sells', async () => {
+				const p = gadget({ specialevent: true, sale_start: new Date(Date.now() - DAY).toISOString(), sale_end: new Date(Date.now() + DAY).toISOString() });
+				await db.collection('products').insertOne(p);
+				await setBal('alice', 500);
+				expect((await buy('alice', p._id, 'trxR5')).body).toEqual({ status: 'Success', user_tokens: 400 });
+			});
+
+			test('sold out: count 0, and a cart asking for more than is left', async () => {
+				const none = gadget({ count: 0 });
+				const one = gadget({ count: 1, price: [{ price: 10, currency: 'AFIT' }] });
+				await db.collection('products').insertMany([none, one]);
+				await refused(none, 'trxR6', /sold out/, 'sold_out');
+				const r = await request(app).get('/buyMultiGadget/alice/' + one._id + '-' + one._id + '/1/trxR7/HIVE').set('X-Forwarded-For', ip());
+				expect(r.body.reason).toBe('sold_out');
+				expect(await bal('alice')).toBe(500);
+				expect((await db.collection('products').findOne({ _id: one._id })).count).toBe(1);
+			});
+
+			test('max_per_user counts copies already owned and the ones in this order', async () => {
+				const p = gadget({ max_per_user: 2, price: [{ price: 10, currency: 'AFIT' }] });
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertOne({ user: 'alice', gadget: p._id, status: 'consumed' });
+				await setBal('alice', 500);
+				const r = await request(app).get('/buyMultiGadget/alice/' + p._id + '-' + p._id + '/1/trxR8/HIVE').set('X-Forwarded-For', ip());
+				expect(r.body.reason).toBe('max_per_user');
+				expect((await buy('alice', p._id, 'trxR9')).body.status).toBe('Success');
+				await refused(p, 'trxR10', /maximum/, 'max_per_user', 490);
+			});
+
+			test('requirements: consumed copies of another gadget, and an AFIT balance', async () => {
+				const p = gadget({ requirements: [{ item: 'Boost', level: 1, count: 2 }, { item: 'AFIT', count: 300 }] });
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertMany([
+					{ user: 'alice', gadget_name: 'Boost', gadget_level: 1, status: 'consumed' },
+					{ user: 'alice', gadget_name: 'Boost', gadget_level: 1, status: 'active' },
+				]);
+				await refused(p, 'trxR11', /Requirements/, 'requirements');
+				await db.collection('user_gadgets').insertOne({ user: 'alice', gadget_name: 'Boost', gadget_level: 1, status: 'consumed' });
+				await refused(p, 'trxR12', /Requirements/, 'requirements', 250);
+				await setBal('alice', 500);
+				expect((await buy('alice', p._id, 'trxR13')).body.status).toBe('Success');
+			});
+
+			test('/productBuyCheck answers with the same rules', async () => {
+				const p = gadget({ count: 0 });
+				await db.collection('products').insertOne(p);
+				expect((await request(app).get('/productBuyCheck/alice/' + p._id)).body).toEqual({ ok: false, reason: 'sold_out', error: 'This item is sold out' });
+				await db.collection('products').updateOne({ _id: p._id }, { $set: { count: 3 } });
+				expect((await request(app).get('/productBuyCheck/alice/' + p._id)).body).toEqual({ ok: true });
+				expect((await request(app).get('/productBuyCheck/alice/0123456789abcdef01234567')).body.reason).toBe('not_found');
+			});
+
+			test('a partial delivery gives the stock of the undelivered items back', async () => {
+				const p1 = gadget({ price: [{ price: 10, currency: 'AFIT' }], count: 5 });
+				const p2 = gadget({ price: [{ price: 20, currency: 'AFIT' }], count: 5 });
+				await db.collection('products').insertMany([p1, p2]);
+				await setBal('alice', 100);
+				await db.collection('user_gadgets').createIndex({ gadget: 1 }, { unique: true, name: 'test_fail_p2' });
+				await db.collection('user_gadgets').insertOne({ user: 'someone-else', gadget: p2._id });
+				try {
+					const r = await request(app).get('/buyMultiGadget/alice/' + p1._id + '-' + p2._id + '/1/trxR14/HIVE').set('X-Forwarded-For', ip());
+					expect(r.body.delivered).toEqual([String(p1._id)]);
+				} finally {
+					await db.collection('user_gadgets').dropIndex('test_fail_p2');
+				}
+				expect((await db.collection('products').findOne({ _id: p1._id })).count).toBe(4);
+				expect((await db.collection('products').findOne({ _id: p2._id })).count).toBe(5);
+			});
+		});
+
+		describe('activation cap', () => {
+			const act = (id, trx) => request(app).get('/activateGadget/alice/' + id + '/1/' + trx + '/HIVE').set('X-Forwarded-For', ip());
+			const actMulti = (ids, trx) => request(app).get('/activateMultiGadget/alice/' + ids.join('-') + '/1/' + trx + '/HIVE').set('X-Forwarded-For', ip());
+
+			test('no more than 6 active at once (by default); the signed transaction is not used when refused', async () => {
+				const ids = Array.from({ length: 8 }, () => new ObjectId());
+				await db.collection('user_gadgets').insertMany(ids.map((g, i) => ({ user: 'alice', gadget: g, status: i < 5 ? 'active' : 'bought' })));
+				utils.verifyGadgetTransaction.mockClear();
+				const two = await actMulti([ids[5], ids[6]], 'trxA1');
+				expect(two.body).toEqual({ error: 'Too many active gadgets (max 6)', reason: 'max_active' });
+				expect(utils.verifyGadgetTransaction).not.toHaveBeenCalled();
+				expect(await db.collection('user_gadgets').countDocuments({ user: 'alice', status: 'active' })).toBe(5);
+				expect((await act(ids[5], 'trxA2')).body).toEqual({ status: 'success' });
+				expect((await act(ids[6], 'trxA3')).body).toEqual({ error: 'Too many active gadgets (max 6)', reason: 'max_active' });
+				expect(await db.collection('user_gadgets').countDocuments({ user: 'alice', status: 'active' })).toBe(6);
+			});
 		});
 
 		test.each([
