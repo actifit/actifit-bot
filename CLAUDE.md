@@ -184,6 +184,23 @@ settings doc) and `pm2 restart app`. For the per-user report count, an index
 `token_transactions {user: 1, reward_activity: 1, date: 1}` should exist (not created
 automatically: large collection).
 
+## Gadget purchase rules (`gadget_rules.js`)
+
+Gadget buys (`/buyGadget*`, `/buyMultiGadget*`) check on the SERVER, before the signed
+transaction is used: `active === true`; the sale window `sale_start` (inclusive) /
+`sale_end` (exclusive), and a seasonal product (`specialevent`) with no `sale_end` is not
+sold, so a holiday set goes off sale by itself (owned copies keep working); stock (`count`
+< quantity in the order = sold out; no numeric count = no limit); `max_per_user` (copies
+ever bought, plus this order); `requirements` (User Rank via calcRank, AFIT balance, or N
+consumed copies of a named gadget at a level). A failed rank/balance lookup refuses the
+buy. Stock is then reserved atomically before the AFIT is taken and given back for
+anything not delivered. `GET /productBuyCheck/:user/:product_id` answers with the same
+rules (`{ok, reason}`) for the website and apps. Activation runs under a per-user lock
+(`gadget-activate`) and refuses more than `gadget_max_active_per_user` (6) active gadgets
+per owner. `calcRank` answers a JSON STRING: read it with `gadgetRules.rankFrom`. Counts
+stored as numeric strings are enforced (and stored back as numbers on the first buy);
+user_gadgets queries match both `user` and legacy `@user`.
+
 ## Gemini (AI) — the key lives only here
 
 `ai_proxy.js` serves the apps' AI features (`/ai/chat`, `/ai/workoutPlan`,
