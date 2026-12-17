@@ -7964,7 +7964,7 @@ async function performActivateMultiTrxLocked(req){
 		// Find item to activate and proceed activating
 		let gadget = new ObjectId(gadget_entries[i]);
 		const isGift = plan.giftIds.has(gadget_entries[i]);
-		let gadget_match = await boughtRowFor(user, gadget, isGift && !!req.params.benefic);
+		let gadget_match = await boughtRowFor(user, gadget, isGift, !!req.params.benefic);
 
 		if (gadget_match) {
 			gadget_match.status = "active";
@@ -8088,12 +8088,13 @@ async function activationPlan(user, gadgetIds, benefic) {
 	return { giftIds };
 }
 
-// The bought row to switch on: the user's own copy when it is gifted to a friend, otherwise a
-// gift copy first (so the own copy stays available to gift).
-async function boughtRowFor(user, gadget, gifting) {
+// The bought row to switch on. A gift_pair gadget: the user's own copy with a friend, only a
+// received copy alone (never a fallback to a bought one, even if activationPlan's view went stale).
+// Any other gadget: a gift copy first, then any.
+async function boughtRowFor(user, gadget, isGiftPair, withFriend) {
 	const q = { user, gadget, status: 'bought' };
-	return (await db.collection('user_gadgets').findOne({ ...q, source: gifting ? { $ne: 'gift' } : 'gift' }))
-		|| (gifting ? null : await db.collection('user_gadgets').findOne(q));
+	const preferred = await db.collection('user_gadgets').findOne({ ...q, source: isGiftPair && withFriend ? { $ne: 'gift' } : 'gift' });
+	return preferred || (isGiftPair ? null : await db.collection('user_gadgets').findOne(q));
 }
 
 /* activates one bought gadget, once its activate-gadget transaction is in verified_tx */
@@ -8127,7 +8128,7 @@ async function performActivateTrxLocked(req){
 	
 	// find item to activate and proceed activating
 	gadget = new ObjectId(gadget);
-	let gadget_match = await boughtRowFor(user, gadget, isGift && !!req.params.benefic);
+	let gadget_match = await boughtRowFor(user, gadget, isGift, !!req.params.benefic);
 
 	if (gadget_match) {
 		gadget_match.status = "active";
