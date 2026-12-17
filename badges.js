@@ -65,6 +65,14 @@ const LIMITED = [
 		from: '2026-11-21T00:00:00Z', until: '2026-12-31T23:59:59Z',
 		desc: 'Limited edition: post reports on 20 different days before the end of 2026.'
 			+ ' Claimable until a week after.' },
+	// granted: 'purchase' - given with a gadget (product.grants_badge, gadget_extras.js), never claimed
+	{ id: 'yule_log_2026', name: 'Yule Log', granted: 'purchase',
+		from: '2026-12-17T00:00:00Z', until: '2027-01-05T23:59:59Z',
+		desc: 'Limited edition: comes with the Yule Log gadget from the holiday market.' },
+	{ id: 'new_year_resolution_2027', name: 'Resolution 2027', stat: 'resolutionReports', unit: 'report days', target: 7,
+		from: '2027-01-01T00:00:00Z', until: '2027-01-10T23:59:59Z',
+		desc: 'Limited edition: post reports on 7 different days from 1 to 10 January 2027.'
+			+ ' Claimable until a week after.' },
 ];
 
 const TIER_NAMES = ['bronze', 'silver', 'gold', 'platinum', 'diamond'];
@@ -80,9 +88,11 @@ function catalog() {
 			})),
 		})),
 		limited: LIMITED.map((l) => ({
-			id: l.id, badge: l.id, name: l.name, desc: l.desc, unit: l.unit, target: l.target, from: l.from, until: l.until,
+			id: l.id, badge: l.id, name: l.name, desc: l.desc, unit: l.unit || null, target: l.target || null,
+			from: l.from, until: l.until,
 			claim_until: new Date(Date.parse(l.until) + CLAIM_GRACE_MS).toISOString(),
 			art: '/img/badges/' + l.id + '.png',
+			...(l.granted ? { granted: l.granted } : {}),
 		})),
 	};
 }
@@ -139,12 +149,12 @@ function reportStats(posts, now = Date.now(), user = null) {
 	const daySteps = new Map();
 	const typeSeen = new Map();
 	const newTypesPerDay = new Map();
-	const rushDays = new Set();
+	// each claimable limited badge counts the report days in its own window
+	const windows = LIMITED.filter((l) => l.stat).map((l) => ({
+		stat: l.stat, from: Date.parse(l.from), until: Math.min(Date.parse(l.until), now), days: new Set(),
+	}));
 	let videoReports = 0;
 	let charityReports = 0;
-	const rush = LIMITED[0];
-	const rushFrom = Date.parse(rush.from);
-	const rushUntil = Math.min(Date.parse(rush.until), now);
 	// oldest first (Explorer depends on the order reports arrived in); a report without a
 	// usable receive time is skipped
 	const ordered = posts.map((p) => ({ p, day: reportDay(p), at: p.date ? new Date(p.date).getTime() : NaN }))
@@ -175,8 +185,8 @@ function reportStats(posts, now = Date.now(), user = null) {
 			&& typeof v.info.permlink === 'string' && v.info.permlink
 			&& (!user || v.info.author === user))) videoReports++;
 		if (one(md.charity)) charityReports++;
-		// the limited window counts the UTC days reports were received: no backdating into it
-		if (at >= rushFrom && at <= rushUntil) rushDays.add(receivedDay);
+		// a limited window counts the UTC days reports were received: no backdating into it
+		for (const w of windows) if (at >= w.from && at <= w.until) w.days.add(receivedDay);
 	}
 	let lifetimeSteps = 0;
 	let bestDay = 0;
@@ -189,7 +199,7 @@ function reportStats(posts, now = Date.now(), user = null) {
 		lifetimeSteps, bestDay,
 		activityTypes: [...typeSeen.values()].filter((t) => t.last - t.first >= TYPE_REPEAT_MS).length,
 		videoReports, charityReports,
-		endorphinReports: rushDays.size,
+		...Object.fromEntries(windows.map((w) => [w.stat, w.days.size])),
 	};
 }
 
@@ -308,6 +318,7 @@ function canClaim(badge, stats, claimed, now = Date.now()) {
 	if (!b) return { known: false };
 	if (claimed.has(badge)) return { known: true, ok: false, reason: 'already_claimed' };
 	if (b.limited) {
+		if (b.limited.granted) return { known: true, ok: false, reason: 'not_claimable' };
 		if (now < Date.parse(b.limited.from) || now > Date.parse(b.limited.until) + CLAIM_GRACE_MS) {
 			return { known: true, ok: false, reason: 'closed' };
 		}
@@ -339,8 +350,8 @@ function progress(stats, claimed, now = Date.now()) {
 			const open = now >= from && now <= Date.parse(l.until);
 			const claimOpen = now >= from && now <= Date.parse(l.until) + CLAIM_GRACE_MS;
 			return {
-				id: l.id, value: stats[l.stat], target: l.target, open, claimed: claimed.has(l.id),
-				claimable: claimOpen && !claimed.has(l.id) && stats[l.stat] >= l.target,
+				id: l.id, value: l.stat ? stats[l.stat] : null, target: l.target || null, open, claimed: claimed.has(l.id),
+				claimable: !l.granted && claimOpen && !claimed.has(l.id) && stats[l.stat] >= l.target,
 			};
 		}),
 	};

@@ -89,12 +89,14 @@ function rankFrom(r) {
 async function maxPerUserCheck(db, user, product, qty) {
 	const max = parseInt(product.max_per_user);
 	if (!Number.isInteger(max) || max <= 0) return { ok: true };
-	const owned = await db.collection('user_gadgets').countDocuments({ user: userIn(user), gadget: new ObjectId(String(product._id)) });
+	// a gift copy from a friend (gadget_extras) does not use up the user's own limit
+	const owned = await db.collection('user_gadgets').countDocuments({ user: userIn(user), gadget: new ObjectId(String(product._id)), source: { $ne: 'gift' } });
 	return owned + qty > max ? fail('max_per_user') : { ok: true };
 }
 
-// deps: { getRank(user) -> number, getBalance(user) -> number }. A lookup that fails or
-// returns a non-number refuses the buy (requirements_unavailable), never lets it through.
+// deps: { getRank(user) -> number, getBalance(user) -> number, arenaFinished(user, id) -> bool }.
+// A lookup that fails or answers something else refuses the buy (requirements_unavailable),
+// never lets it through.
 async function requirementsCheck(db, user, product, deps) {
 	const reqs = Array.isArray(product.requirements) ? product.requirements : [];
 	for (const req of reqs) {
@@ -109,6 +111,18 @@ async function requirementsCheck(db, user, product, deps) {
 				const bal = await deps.getBalance(user);
 				if (!Number.isFinite(bal)) return fail('requirements_unavailable');
 				if (!(bal >= parseFloat(req.count))) return fail('requirements');
+			} else if (item === 'arena challenge') {
+				// a finish of the round named in product.arena_requirement (the entry's `level` is
+				// only there for Android v0.18.0, which reads it on any item it does not know)
+				const id = product.arena_requirement && product.arena_requirement.challenge_id;
+				if (typeof id !== 'string' || !id) {
+					// a product set-up error, not a lookup failure: it never clears, so it is a refusal
+					console.log('gadget rules: ' + product.name + ' has an Arena Challenge requirement but no arena_requirement.challenge_id');
+					return fail('requirements');
+				}
+				const done = await deps.arenaFinished(user, id);
+				if (typeof done !== 'boolean') return fail('requirements_unavailable');
+				if (!done) return fail('requirements');
 			} else {
 				// level stored as a number or a string; no level is refused, as on the website
 				const level = parseInt(req.level);
@@ -176,6 +190,6 @@ async function activeCapCheck(db, user, adding, max) {
 
 module.exports = {
 	DEFAULT_MAX_ACTIVE, ERRORS,
-	saleCheck, stockCheck, maxPerUserCheck, requirementsCheck, purchaseCheck, rankFrom,
+	saleCheck, stockCheck, maxPerUserCheck, requirementsCheck, purchaseCheck, rankFrom, parseDate,
 	reserveStock, releaseStock, activeCapCheck,
 };

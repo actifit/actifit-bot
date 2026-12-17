@@ -201,6 +201,36 @@ per owner. `calcRank` answers a JSON STRING: read it with `gadgetRules.rankFrom`
 stored as numeric strings are enforced (and stored back as numbers on the first buy);
 user_gadgets queries match both `user` and legacy `@user`.
 
+Holiday 2026 features (`gadget_extras.js`): `/products` leaves out a product whose
+`sale_start` is still ahead (an ended one stays listed: owners activate copies from the
+market). A product with `grants_badge` gives that limited badge on delivery, only if
+badges.js marks it `granted: 'purchase'` (such a badge is never claimable). A `gift_pair`
+product switched on with a friend gives the friend their own ACTIVE copy (`source: 'gift'`,
+`gifted_by`, `gift_of` = the buyer's row, one per row) and a `gadget_gift` notice; the
+friend name must look like a Hive account (checked before the transaction is used). Gift
+copies do not count toward the friend's `max_per_user`. A requirement `{item: 'Arena
+Challenge', level: 1, count: 1}` needs a finish of `product.arena_requirement.challenge_id`
+(finisher-badge rule, `arena_spotlight.finishersOf`, false until resolved; no id = refused).
+Keep `level` on any new requirement item: Android v0.18.0 reads it on items it does not know,
+and without it the whole market list fails to load.
+
+Activation (`activationPlan`, before the signed transaction is used) refuses a gadget the user
+already has active, or listed twice (`already_active`): the voter consumes ONE active row per
+gadget, so a second active copy would boost twice. A copy the user BOUGHT of a gift_pair gadget needs a friend (`friend_required`); only a
+received gift copy switches on alone. A gift copy is never given on (no chaining),
+the self check ignores case/`@`/spaces, and a gift_pair row never gets `benefic` (the friend is
+`gifted_to`). The friend's copy is active only if they are under their cap and have no active
+copy of it, else it waits as bought. HIVE-paid buys (`/buyGadgetHive*`, `/buyMultiGadgetHive*`)
+follow the same purchase rules; the HIVE is already sent when they are called, so a refused
+order whose payment is verified is recorded in `gadget_transactions_hive` with
+`status: 'refused', refund_pending: true` (refund by hand) and answers `refund_pending` (left out of `/gadgetPurchaseTrx`). A temporary rank/balance lookup
+failure (`requirements_unavailable`) answers before the payment is verified, so the client can retry
+(logged with the trx; an Arena requirement with no challenge id is a set-up error, refused as `requirements`).
+Stock for a HIVE buy is taken by an atomic decrement AFTER delivery (the HIVE is already paid):
+a race past the last copy is logged as OVERSOLD, not undone. Activation ids must be 24 lower-case
+hex (`isGadgetId`), and the friend's copy is decided under the friend's own `gadget-activate`
+lock (busy = it waits as bought).
+
 ## Gemini (AI) — the key lives only here
 
 `ai_proxy.js` serves the apps' AI features (`/ai/chat`, `/ai/workoutPlan`,

@@ -389,4 +389,31 @@ describe('userStats (fake db)', () => {
 		await b.userStats(db, 'bob');
 		expect(db.calls.find((c) => c[0] === 'verified_posts')[1]).toEqual({ author: 'bob' });
 	});
+
+	describe('holiday 2026 limited badges', () => {
+		test('Yule Log is in the catalog as a purchase badge and can never be claimed', () => {
+			const y = b.catalog().limited.find((l) => l.id === 'yule_log_2026');
+			expect(y).toMatchObject({ badge: 'yule_log_2026', name: 'Yule Log', granted: 'purchase', target: null, unit: null,
+				from: '2026-12-17T00:00:00Z', until: '2027-01-05T23:59:59Z', art: '/img/badges/yule_log_2026.png' });
+			const r = b.canClaim('yule_log_2026', {}, new Set(), Date.parse('2026-12-25T00:00:00Z'));
+			expect(r).toEqual({ known: true, ok: false, reason: 'not_claimable' });
+			const p = b.progress({}, new Set(['yule_log_2026']), Date.parse('2026-12-25T00:00:00Z')).limited.find((l) => l.id === 'yule_log_2026');
+			expect(p).toMatchObject({ value: null, target: null, open: true, claimed: true, claimable: false });
+		});
+
+		test('Resolution 2027 counts report days received 1-10 Jan and is claimable with 7 until 17 Jan', () => {
+			const r = b.catalog().limited.find((l) => l.id === 'new_year_resolution_2027');
+			expect(r).toMatchObject({ target: 7, unit: 'report days', from: '2027-01-01T00:00:00Z', until: '2027-01-10T23:59:59Z',
+				claim_until: '2027-01-17T23:59:59.000Z' });
+			expect(r.granted).toBeUndefined();
+			const post = (iso) => ({ date: iso, json_metadata: { step_count: 6000, activity_type: 'Walking' }, body: '', permlink: 'p' + iso });
+			const posts = ['2026-12-31T23:00:00Z', '2027-01-01T08:00:00Z', '2027-01-01T20:00:00Z', '2027-01-02T08:00:00Z', '2027-01-10T23:00:00Z', '2027-01-11T01:00:00Z'].map(post);
+			const s = b.reportStats(posts, Date.parse('2027-01-12T00:00:00Z'));
+			expect(s.resolutionReports).toBe(3);
+			const stats = { resolutionReports: 7 };
+			expect(b.canClaim('new_year_resolution_2027', stats, new Set(), Date.parse('2027-01-17T12:00:00Z'))).toMatchObject({ ok: true });
+			expect(b.canClaim('new_year_resolution_2027', stats, new Set(), Date.parse('2027-01-18T00:00:00Z'))).toMatchObject({ ok: false, reason: 'closed' });
+			expect(b.canClaim('new_year_resolution_2027', { resolutionReports: 6 }, new Set(), Date.parse('2027-01-05T00:00:00Z'))).toMatchObject({ ok: false, reason: 'requirements' });
+		});
+	});
 });
