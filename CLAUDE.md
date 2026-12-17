@@ -223,7 +223,8 @@ copy of it, else it waits as bought. HIVE-paid buys (`/buyGadgetHive*`, `/buyMul
 follow the same purchase rules; the HIVE is already sent when they are called, so a refused
 order whose payment is verified is recorded in `gadget_transactions_hive` with
 `status: 'refused', refund_pending: true` (refund by hand) and answers `refund_pending` (left out of `/gadgetPurchaseTrx`). A temporary rank/balance lookup
-failure (`requirements_unavailable`) answers before the payment is verified, so the client can retry.
+failure (`requirements_unavailable`) answers before the payment is verified, so the client can retry
+(logged with the trx; an Arena requirement with no challenge id is a set-up error, refused as `requirements`).
 Stock for a HIVE buy is taken by an atomic decrement AFTER delivery (the HIVE is already paid):
 a race past the last copy is logged as OVERSOLD, not undone. Activation ids must be 24 lower-case
 hex (`isGadgetId`), and the friend's copy is decided under the friend's own `gadget-activate`

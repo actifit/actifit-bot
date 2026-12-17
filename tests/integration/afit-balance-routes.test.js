@@ -585,12 +585,22 @@ const pub = (k) => k.createPublic().toString();
 				['multi', (ids, trx) => '/buyMultiGadgetHive/alice/' + ids.join('-') + '/1/' + trx + '/HIVE'],
 			])('%s HIVE buy: a temporary lookup failure answers before the payment is used, so it can be retried; refused orders stay out of /gadgetPurchaseTrx', async (kind, url) => {
 				const buyHive = (ids, trx) => request(app).get(url(ids, trx)).set('X-Forwarded-For', ip());
-				const loose = gadget({ name: 'Loose', requirements: [{ item: 'Arena Challenge', level: 1, count: 1 }] });
+				const arenaSpotlight = require('../../arena_spotlight');
+				const loose = gadget({ name: 'Gated', requirements: [{ item: 'Arena Challenge', level: 1, count: 1 }], arena_requirement: { challenge_id: 'def_x' } });
+				await db.collection('challenges').insertOne({ id: 'def_x', scoring: { metric: 'steps' } });
+				await db.collection('challenge_resolutions').insertOne({ challenge_id: 'def_x', settlePayload: { standings: [] } });
 				const soon = gadget({ name: 'Soon', sale_start: new Date(Date.now() + 24 * 3600 * 1000).toISOString() });
 				const free = gadget({ name: 'Free', count: null });
 				await db.collection('products').insertMany([loose, soon, free]);
 				utils.verifyGadgetPayTransaction = jest.fn(async () => ({ success: true, amount_hive: 1 }));
-				expect((await buyHive([loose._id], kind + 'U1')).body).toMatchObject({ reason: 'requirements_unavailable' });
+				const boom = jest.spyOn(arenaSpotlight, 'finishersOf').mockImplementation(() => { throw new Error('lookup down'); });
+				try {
+					const r = (await buyHive([loose._id], kind + 'U1')).body;
+					expect(r).toMatchObject({ reason: 'requirements_unavailable' });
+					expect(r.error).toMatch(/try again shortly/);
+				} finally {
+					boom.mockRestore();
+				}
 				expect(utils.verifyGadgetPayTransaction).not.toHaveBeenCalled();
 				expect(await db.collection('gadget_transactions_hive').countDocuments({})).toBe(0);
 				// a refused paid order, then a real one: only the real one is a purchase
@@ -676,8 +686,8 @@ const pub = (k) => k.createPublic().toString();
 					settlePayload: { standings: [{ entity: 'alice', score_verified: 10 }, { entity: 'bob', score_verified: 9 }] } });
 				expect(await check(belt._id)).toEqual({ ok: true });
 				expect(await check(belt._id, 'bob')).toMatchObject({ ok: false, reason: 'requirements' });
-				// no round named: fail closed
-				expect(await check(loose._id)).toMatchObject({ ok: false, reason: 'requirements_unavailable' });
+				// no round named: a set-up error, refused (never 'try again')
+				expect(await check(loose._id)).toMatchObject({ ok: false, reason: 'requirements' });
 			});
 		});
 

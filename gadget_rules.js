@@ -115,7 +115,11 @@ async function requirementsCheck(db, user, product, deps) {
 				// a finish of the round named in product.arena_requirement (the entry's `level` is
 				// only there for Android v0.18.0, which reads it on any item it does not know)
 				const id = product.arena_requirement && product.arena_requirement.challenge_id;
-				if (typeof id !== 'string' || !id) return fail('requirements_unavailable');
+				if (typeof id !== 'string' || !id) {
+					// a product set-up error, not a lookup failure: it never clears, so it is a refusal
+					console.log('gadget rules: ' + product.name + ' has an Arena Challenge requirement but no arena_requirement.challenge_id');
+					return fail('requirements');
+				}
 				const done = await deps.arenaFinished(user, id);
 				if (typeof done !== 'boolean') return fail('requirements_unavailable');
 				if (!done) return fail('requirements');

@@ -4274,6 +4274,14 @@ async function hiveOrderRefusal(user, products) {
 	return null;
 }
 
+// A temporary lookup failure (requirements_unavailable): answered before the payment is
+// verified, so the trx stays unused and a retry can still deliver. The HIVE may already be
+// sent, so it is logged with the trx for support and the answer says what to do if it persists.
+function retryableHiveRefusal(req, refusal) {
+	console.log('!!! gadget HIVE buy: requirements could not be checked for ' + req.params.user + ', trx ' + req.params.trxID + ' ' + req.params.bchain + ' (not used: retry, or refund if it persists)');
+	return ({ ...refusal, 'error': refusal.error + '. Please try again shortly: if it keeps failing, contact support about your HIVE payment.' });
+}
+
 // A refused order whose payment could not be verified: unpaid, or already used by an earlier
 // refused attempt (whose record may have failed to save), so the refund hint stays.
 function unverifiedRefusal(refusal) {
@@ -4320,7 +4328,6 @@ async function performBuyHiveTrx(req){
 		return ({'error': 'Product not found'});
 		
 	}
-	// the same purchase rules as an AFIT buy (sale window, stock, max_per_user, requirements)
 	//check if query has already been verified
 	let matchingEntries = await db.collection('gadget_transactions_hive').find(
 		{
@@ -4331,9 +4338,9 @@ async function performBuyHiveTrx(req){
 		return ({'error': 'Transaction already verified'});
 		
 	}
+	// the same purchase rules as an AFIT buy (sale window, stock, max_per_user, requirements)
 	const refusal = await hiveOrderRefusal(user, [product]);
-	// a temporary lookup failure answers before the payment is verified: the trx stays unused, so the client can retry
-	if (refusal && refusal.reason === 'requirements_unavailable') return refusal;
+	if (refusal && refusal.reason === 'requirements_unavailable') return retryableHiveRefusal(req, refusal);
 	
 	let price_options = product.price;
 	let price_options_count = price_options.length;
@@ -4839,7 +4846,6 @@ async function performMultiBuyHiveTrx(req){
 		
 	}
 	
-	// the same purchase rules as an AFIT buy, for the whole order
 	//check if query has already been verified
 	let matchingEntries = await db.collection('gadget_transactions_hive').find(
 		{
@@ -4850,9 +4856,9 @@ async function performMultiBuyHiveTrx(req){
 		return ({'error': 'Transaction already verified'});
 		;
 	}
+	// the same purchase rules as an AFIT buy, for the whole order
 	const refusal = await hiveOrderRefusal(user, orderProducts);
-	// a temporary lookup failure answers before the payment is verified: the trx stays unused, so the client can retry
-	if (refusal && refusal.reason === 'requirements_unavailable') return refusal;
+	if (refusal && refusal.reason === 'requirements_unavailable') return retryableHiveRefusal(req, refusal);
 	
 	
 	//round down number
@@ -8102,9 +8108,9 @@ async function performActivateTrxLocked(req){
 		return ({'error': 'User & friend cannot be the same account'});
 	}
 	
+	if (!isGadgetId(gadget)) return ({'error': 'Product not found'});
 	const cap = await gadgetRules.activeCapCheck(db, user, 1, parseInt(config.gadget_max_active_per_user));
 	if (!cap.ok) return ({'error': cap.error, 'reason': cap.reason});
-	if (!isGadgetId(gadget)) return ({'error': 'Product not found'});
 	const plan = await activationPlan(user, [gadget], req.params.benefic);
 	if (plan.error) return plan;
 	const isGift = plan.giftIds.has(String(gadget));
