@@ -319,7 +319,7 @@ const pub = (k) => k.createPublic().toString();
 			test('a stock count stored as text is enforced (and stored back as a number)', async () => {
 				const zero = gadget({ count: '0' });
 				const one = gadget({ count: '1', price: [{ price: 10, currency: 'AFIT' }] });
-				const junk = gadget({ count: 'many' });
+				const junk = gadget({ count: '0x10' });
 				await db.collection('products').insertMany([zero, one, junk]);
 				await refused(zero, 'trxS1', /sold out/, 'sold_out');
 				await refused(junk, 'trxS2', /sold out/, 'sold_out');
@@ -329,8 +329,11 @@ const pub = (k) => k.createPublic().toString();
 				expect((await buy('alice', one._id, 'trxS4')).body.reason).toBe('sold_out');
 			});
 
-			test('requirements count old "@user" rows, a level stored as text, and a requirement with no level', async () => {
-				const p = gadget({ requirements: [{ item: 'Boost', level: 2, count: 2 }, { item: 'Cap', count: 1 }] });
+			test('requirements count old "@user" rows and a level stored as text; a gadget requirement with no level is refused', async () => {
+				const bad = gadget({ requirements: [{ item: 'Cap', count: 1 }] });
+				await db.collection('products').insertOne(bad);
+				await refused(bad, 'trxQ0', /Requirements/, 'requirements');
+				const p = gadget({ requirements: [{ item: 'Boost', level: 2, count: 2 }, { item: 'Cap', level: 4, count: 1 }] });
 				await db.collection('products').insertOne(p);
 				await db.collection('user_gadgets').insertMany([
 					{ user: '@alice', gadget_name: 'Boost', gadget_level: 2, status: 'consumed' },

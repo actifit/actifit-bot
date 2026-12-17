@@ -64,7 +64,8 @@ function saleCheck(product, nowMs) {
 function stockOf(product) {
 	const c = product.count;
 	if (c === undefined || c === null || c === '') return null;
-	const n = typeof c === 'number' ? c : (typeof c === 'string' && c.trim() !== '' ? Number(c) : NaN);
+	// text: plain digits only (no hex, exponents or signs)
+	const n = typeof c === 'number' ? c : (typeof c === 'string' && /^\d+$/.test(c.trim()) ? Number(c.trim()) : NaN);
 	return Number.isFinite(n) ? n : NaN;
 }
 
@@ -109,10 +110,10 @@ async function requirementsCheck(db, user, product, deps) {
 				if (!Number.isFinite(bal)) return fail('requirements_unavailable');
 				if (!(bal >= parseFloat(req.count))) return fail('requirements');
 			} else {
-				// level stored as a number or a string; a requirement with no level means any level
-				const q = { user: userIn(user), gadget_name: req.item, status: 'consumed' };
+				// level stored as a number or a string; no level is refused, as on the website
 				const level = parseInt(req.level);
-				if (Number.isInteger(level)) q.gadget_level = { $in: [level, String(level)] };
+				if (!Number.isInteger(level)) return fail('requirements');
+				const q = { user: userIn(user), gadget_name: req.item, status: 'consumed', gadget_level: { $in: [level, String(level)] } };
 				const consumed = await db.collection('user_gadgets').countDocuments(q);
 				if (!(consumed >= parseFloat(req.count))) return fail('requirements');
 			}

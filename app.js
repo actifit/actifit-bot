@@ -7850,7 +7850,7 @@ app.get("/gadgetBought", async function(req, res) {
 // Activation runs one at a time per user, so the active-gadget cap cannot be raced
 async function withGadgetActivateLock(user, fn) {
 	const lock = await acquireUserLock('gadget-activate', String(user), 5000);
-	if (!lock) return ({'error': 'Another gadget action is in progress, please try again'});
+	if (!lock) return ({'error': 'Another gadget action is in progress, please try again', 'reason': 'busy'});
 	try {
 		return await fn();
 	} finally {
@@ -7872,6 +7872,10 @@ async function performActivateMultiTrxLocked(req){
 		
 	}
 	
+	// every id must be a valid gadget id, checked before the signed transaction is used
+	// (an invalid one used to throw midway, after some were already switched on)
+	if (!String(gadgets).split('-').every(id => ObjectId.isValid(id))) return ({'error': 'Product not found'});
+
 	// at most gadget_max_active_per_user switched on at once (checked before the signed
 	// transaction is used, so a refusal does not burn it)
 	const cap = await gadgetRules.activeCapCheck(db, user, String(gadgets).split('-').length, parseInt(config.gadget_max_active_per_user));
