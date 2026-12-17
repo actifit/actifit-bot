@@ -195,8 +195,11 @@ ever bought, plus this order); `requirements` (User Rank via calcRank, AFIT bala
 consumed copies of a named gadget at a level). A failed rank/balance lookup refuses the
 buy. Stock is then reserved atomically before the AFIT is taken and given back for
 anything not delivered. `GET /productBuyCheck/:user/:product_id` answers with the same
-rules (`{ok, reason}`) for the website and apps. Activation refuses more than
-`gadget_max_active_per_user` (6) active gadgets per owner.
+rules (`{ok, reason}`) for the website and apps. Activation runs under a per-user lock
+(`gadget-activate`) and refuses more than `gadget_max_active_per_user` (6) active gadgets
+per owner. `calcRank` answers a JSON STRING: read it with `gadgetRules.rankFrom`. Counts
+stored as numeric strings are enforced (and stored back as numbers on the first buy);
+user_gadgets queries match both `user` and legacy `@user`.
 
 ## Gemini (AI) — the key lives only here
 

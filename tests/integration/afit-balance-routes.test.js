@@ -316,6 +316,37 @@ const pub = (k) => k.createPublic().toString();
 				expect((await buy('alice', p._id, 'trxR13')).body.status).toBe('Success');
 			});
 
+			test('a stock count stored as text is enforced (and stored back as a number)', async () => {
+				const zero = gadget({ count: '0' });
+				const one = gadget({ count: '1', price: [{ price: 10, currency: 'AFIT' }] });
+				const junk = gadget({ count: 'many' });
+				await db.collection('products').insertMany([zero, one, junk]);
+				await refused(zero, 'trxS1', /sold out/, 'sold_out');
+				await refused(junk, 'trxS2', /sold out/, 'sold_out');
+				await setBal('alice', 500);
+				expect((await buy('alice', one._id, 'trxS3')).body.status).toBe('Success');
+				expect((await db.collection('products').findOne({ _id: one._id })).count).toBe(0);
+				expect((await buy('alice', one._id, 'trxS4')).body.reason).toBe('sold_out');
+			});
+
+			test('requirements count old "@user" rows, a level stored as text, and a requirement with no level', async () => {
+				const p = gadget({ requirements: [{ item: 'Boost', level: 2, count: 2 }, { item: 'Cap', count: 1 }] });
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertMany([
+					{ user: '@alice', gadget_name: 'Boost', gadget_level: 2, status: 'consumed' },
+					{ user: 'alice', gadget_name: 'Boost', gadget_level: '2', status: 'consumed' },
+					{ user: 'alice', gadget_name: 'Cap', gadget_level: 4, status: 'consumed' },
+				]);
+				await setBal('alice', 500);
+				expect((await buy('alice', p._id, 'trxQ1')).body.status).toBe('Success');
+			});
+
+			test('/productBuyCheck also refuses what the buy would refuse for the product itself', async () => {
+				const p = gadget({ price: [{ price: -1, currency: 'AFIT' }] });
+				await db.collection('products').insertOne(p);
+				expect((await request(app).get('/productBuyCheck/alice/' + p._id)).body).toEqual({ ok: false, reason: 'invalid', error: 'Product price is not valid' });
+			});
+
 			test('/productBuyCheck answers with the same rules', async () => {
 				const p = gadget({ count: 0 });
 				await db.collection('products').insertOne(p);
@@ -357,6 +388,14 @@ const pub = (k) => k.createPublic().toString();
 				expect(await db.collection('user_gadgets').countDocuments({ user: 'alice', status: 'active' })).toBe(5);
 				expect((await act(ids[5], 'trxA2')).body).toEqual({ status: 'success' });
 				expect((await act(ids[6], 'trxA3')).body).toEqual({ error: 'Too many active gadgets (max 6)', reason: 'max_active' });
+				expect(await db.collection('user_gadgets').countDocuments({ user: 'alice', status: 'active' })).toBe(6);
+			});
+
+			test('concurrent activations cannot pass the cap', async () => {
+				const ids = Array.from({ length: 8 }, () => new ObjectId());
+				await db.collection('user_gadgets').insertMany(ids.map((g, i) => ({ user: 'alice', gadget: g, status: i < 5 ? 'active' : 'bought' })));
+				const out = await Promise.all([5, 6, 7].map((i) => act(ids[i], 'trxC' + i)));
+				expect(out.filter((r) => r.body.status === 'success')).toHaveLength(1);
 				expect(await db.collection('user_gadgets').countDocuments({ user: 'alice', status: 'active' })).toBe(6);
 			});
 		});

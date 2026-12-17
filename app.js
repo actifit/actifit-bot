@@ -5231,7 +5231,9 @@ async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
 
 	if (!(await verifyTx())) return verifyFailed;
 
-	// take the stock first (atomically, only while enough is left), then the AFIT
+	// take the stock first (atomically, only while enough is left), then the AFIT. Taken
+	// after the transaction is verified: if another buyer takes the last unit in between,
+	// this one is told sold_out (rare: the stock was checked just before)
 	const reserved = [];
 	const releaseReserved = async (qtyOf) => {
 		for (const r of reserved) await gadgetRules.releaseStock(db, r.product._id, qtyOf(r));
@@ -5252,7 +5254,14 @@ async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
 		reserved.push({ product: g.product, product_id: g.product_id, reserved: r.reserved });
 	}
 
-	const debit = await afitBalance.debitAfit(db, user, total, { context: 'gadget-buy' });
+	let debit;
+	try {
+		debit = await afitBalance.debitAfit(db, user, total, { context: 'gadget-buy' });
+	} catch (err) {
+		console.log('gadget buy: AFIT debit failed for ' + user + ' - ' + (err && err.message ? err.message : err));
+		await releaseReserved(x => x.reserved);
+		return ({'error': 'Error performing buy action'});
+	}
 	if (!debit.ok) {
 		await releaseReserved(x => x.reserved);
 		return ({'error': 'Account does not have enough AFIT funds'});
@@ -5317,16 +5326,19 @@ function gadgetOrderGroups(items) {
 
 // How the purchase rules read a user's rank and AFIT balance (for product requirements)
 const gadgetRuleDeps = {
-	getRank: async (user) => parseFloat((await calcRank({ params: { user: user }, query: {} }, '')).user_rank),
+	getRank: async (user) => gadgetRules.rankFrom(await calcRank({ params: { user: user }, query: {} }, '')),
 	getBalance: async (user) => parseFloat(await afitBalance.readBalance(db, user)),
 };
 
 /* Whether a user may buy one of a product right now, and if not why (the same rules as the
    buy itself), so the website and apps can show it before the user signs anything. */
-app.get('/productBuyCheck/:user/:product_id', async function (req, res) {
+const productBuyCheckRateLimit = rateLimit({ windowMs: 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
+app.get('/productBuyCheck/:user/:product_id', productBuyCheckRateLimit, async function (req, res) {
 	try {
 		const product = await grabProductInfo(req.params.product_id);
 		if (!product) return res.send({ ok: false, reason: 'not_found', error: 'Product not found' });
+		const invalid = gadgetDeliveryError(product) || (gadgetAfitPrice(product) === null ? 'Product price is not valid' : null);
+		if (invalid) return res.send({ ok: false, reason: 'invalid', error: invalid });
 		const verdict = await gadgetRules.purchaseCheck(db, String(req.params.user), product, 1, gadgetRuleDeps, Date.now());
 		res.send(verdict.ok ? { ok: true } : { ok: false, reason: verdict.reason, error: verdict.error });
 	} catch (err) {
@@ -7835,7 +7847,22 @@ app.get("/gadgetBought", async function(req, res) {
   res.send(gadget_match);
 });
 
+// Activation runs one at a time per user, so the active-gadget cap cannot be raced
+async function withGadgetActivateLock(user, fn) {
+	const lock = await acquireUserLock('gadget-activate', String(user), 5000);
+	if (!lock) return ({'error': 'Another gadget action is in progress, please try again'});
+	try {
+		return await fn();
+	} finally {
+		await lock.release();
+	}
+}
+
 async function performActivateMultiTrx(req){
+	return withGadgetActivateLock(req.params.user, () => performActivateMultiTrxLocked(req));
+}
+
+async function performActivateMultiTrxLocked(req){
 	let user = req.params.user;
 	let gadgets = req.params.gadgets
 	
@@ -7935,6 +7962,10 @@ app.get('/activateMultiGadget/:user/:gadgets/:blockNo/:trxID/:bchain/:benefic?',
 
 /* activates one bought gadget, once its activate-gadget transaction is in verified_tx */
 async function performActivateTrx(req){
+	return withGadgetActivateLock(req.params.user, () => performActivateTrxLocked(req));
+}
+
+async function performActivateTrxLocked(req){
 	let user = req.params.user;
 	let gadget = req.params.gadget;
 	

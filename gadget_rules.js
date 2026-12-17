@@ -10,8 +10,8 @@
  *   sale_end      ISO date: not sold from it on. Seasonal products (specialevent) MUST
  *                 have one, so a holiday set goes off sale by itself. Copies already
  *                 owned keep working: only buying is affected.
- *   count         stock; a number <= 0, or fewer than the quantity asked, is sold out.
- *                 A product with no numeric count has no stock limit (legacy records).
+ *   count         stock (a number, or a numeric string); <= 0, or fewer than the quantity
+ *                 asked, is sold out. No count = no stock limit; any other value = sold out.
  *   max_per_user  lifetime copies one user may buy
  *   requirements  [{item, level, count}] - 'User Rank' (rank >= level), 'AFIT'
  *                 (balance >= count) or a gadget name (>= count consumed copies of it
@@ -60,19 +60,35 @@ function saleCheck(product, nowMs) {
 	return { ok: true };
 }
 
-function hasStockLimit(product) {
-	return typeof product.count === 'number' && Number.isFinite(product.count);
+// The product's stock as a number, null when it has no limit, NaN when unreadable.
+function stockOf(product) {
+	const c = product.count;
+	if (c === undefined || c === null || c === '') return null;
+	const n = typeof c === 'number' ? c : (typeof c === 'string' && c.trim() !== '' ? Number(c) : NaN);
+	return Number.isFinite(n) ? n : NaN;
 }
 
 function stockCheck(product, qty) {
-	if (hasStockLimit(product) && product.count < qty) return fail('sold_out');
+	const stock = stockOf(product);
+	if (stock !== null && !(stock >= qty)) return fail('sold_out');
 	return { ok: true };
+}
+
+// Both spellings of an account in user_gadgets (old rows carry '@user')
+function userIn(user) {
+	return { $in: [user, '@' + user] };
+}
+
+// calcRank answers a JSON string (the /getRank body); read user_rank from either shape
+function rankFrom(r) {
+	const o = typeof r === 'string' ? JSON.parse(r) : r;
+	return parseFloat(o && o.user_rank);
 }
 
 async function maxPerUserCheck(db, user, product, qty) {
 	const max = parseInt(product.max_per_user);
 	if (!Number.isInteger(max) || max <= 0) return { ok: true };
-	const owned = await db.collection('user_gadgets').countDocuments({ user: user, gadget: new ObjectId(String(product._id)) });
+	const owned = await db.collection('user_gadgets').countDocuments({ user: userIn(user), gadget: new ObjectId(String(product._id)) });
 	return owned + qty > max ? fail('max_per_user') : { ok: true };
 }
 
@@ -93,9 +109,11 @@ async function requirementsCheck(db, user, product, deps) {
 				if (!Number.isFinite(bal)) return fail('requirements_unavailable');
 				if (!(bal >= parseFloat(req.count))) return fail('requirements');
 			} else {
-				const consumed = await db.collection('user_gadgets').countDocuments({
-					user: user, gadget_name: req.item, gadget_level: parseInt(req.level), status: 'consumed',
-				});
+				// level stored as a number or a string; a requirement with no level means any level
+				const q = { user: userIn(user), gadget_name: req.item, status: 'consumed' };
+				const level = parseInt(req.level);
+				if (Number.isInteger(level)) q.gadget_level = { $in: [level, String(level)] };
+				const consumed = await db.collection('user_gadgets').countDocuments(q);
 				if (!(consumed >= parseFloat(req.count))) return fail('requirements');
 			}
 		} catch (err) {
@@ -122,10 +140,16 @@ async function purchaseCheck(db, user, product, qty, deps, nowMs) {
 	return { ok: true };
 }
 
-// Take qty from stock atomically, only while that much is left. A product with no numeric
-// count is not limited: { ok: true, reserved: 0 }.
+// Take qty from stock atomically, only while that much is left. A product with no count is
+// not limited: { ok: true, reserved: 0 }. A numeric-string count is first stored as a
+// number (only if it is still that string), so $gte/$inc can work on it.
 async function reserveStock(db, product, qty) {
-	if (!hasStockLimit(product)) return { ok: true, reserved: 0 };
+	const stock = stockOf(product);
+	if (stock === null) return { ok: true, reserved: 0 };
+	if (Number.isNaN(stock)) return { ok: false, reserved: 0 };
+	if (typeof product.count === 'string') {
+		await db.collection('products').updateOne({ _id: product._id, count: product.count }, { $set: { count: stock } });
+	}
 	const r = await db.collection('products').updateOne({ _id: product._id, count: { $gte: qty } }, { $inc: { count: -qty } });
 	return r && r.matchedCount === 1 ? { ok: true, reserved: qty } : { ok: false, reserved: 0 };
 }
@@ -144,13 +168,13 @@ async function releaseStock(db, productId, qty) {
 // still count for their owner (they were bought and switched on by that owner).
 async function activeCapCheck(db, user, adding, max) {
 	const limit = Number.isInteger(max) && max > 0 ? max : DEFAULT_MAX_ACTIVE;
-	const active = await db.collection('user_gadgets').countDocuments({ user: user, status: 'active' });
+	const active = await db.collection('user_gadgets').countDocuments({ user: userIn(user), status: 'active' });
 	if (active + adding > limit) return { ok: false, reason: 'max_active', error: 'Too many active gadgets (max ' + limit + ')' };
 	return { ok: true };
 }
 
 module.exports = {
 	DEFAULT_MAX_ACTIVE, ERRORS,
-	saleCheck, stockCheck, maxPerUserCheck, requirementsCheck, purchaseCheck,
+	saleCheck, stockCheck, maxPerUserCheck, requirementsCheck, purchaseCheck, rankFrom,
 	reserveStock, releaseStock, activeCapCheck,
 };

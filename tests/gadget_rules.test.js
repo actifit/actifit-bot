@@ -60,3 +60,11 @@ describe('requirementsCheck (rank and AFIT)', () => {
 		}
 	});
 });
+
+describe('rankFrom', () => {
+	test('reads calcRank\'s JSON string answer as well as an object', () => {
+		expect(rules.rankFrom(JSON.stringify({ user: 'a', user_rank: '41.5' }))).toBe(41.5);
+		expect(rules.rankFrom({ user_rank: 12 })).toBe(12);
+		expect(Number.isNaN(rules.rankFrom('{}'))).toBe(true);
+	});
+});
