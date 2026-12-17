@@ -4267,6 +4267,10 @@ async function performBuyHiveTrx(req){
 		return ({'error': 'Product not found'});
 		
 	}
+	// the same purchase rules as an AFIT buy (sale window, stock, max_per_user, requirements),
+	// before the HIVE payment is used
+	const verdict = await gadgetRules.purchaseCheck(db, String(user), product, 1, gadgetRuleDeps, Date.now());
+	if (!verdict.ok) return ({'error': verdict.error, 'reason': verdict.reason, 'product_id': String(product._id)});
 	
 	//check if query has already been verified
 	let matchingEntries = await db.collection('gadget_transactions_hive').find(
@@ -4393,25 +4397,17 @@ async function performBuyHiveTrx(req){
 		return ({ 'error': 'Error performing buy action. DB storing issue' });
 	}
 
-	// Decrease product available count
-	product.count = parseInt(product.count) - 1;
+	// a limited badge that comes with the gadget (never throws; a failure is logged)
+	await gadgetExtras.grantPurchaseBadge(db, user, product, badges);
 
-	// Extreme case
-	if (product.count < 0) {
-		product.count = 0;
-	}
-
+	// take it from stock atomically (a product with no count is not limited). The HIVE is
+	// already paid and the gadget delivered, so a buy that raced past the last one is logged
+	// for a manual check rather than undone.
 	try {
-		// FIX: Replace .save() with .replaceOne()
-		// We use the product's _id to ensure we update the specific item bought
-		let trans = await db.collection('products').replaceOne(
-			{ _id: product._id }, 
-			product,
-			{ upsert: true }
-		);
-		console.log('success updating product count');
+		const reserved = await gadgetRules.reserveStock(db, product, 1);
+		if (!reserved.ok) console.log('!!! gadget HIVE buy OVERSOLD ' + product.name + ' for ' + user + ' trx ' + req.params.trxID + ' (check stock by hand)');
 	} catch (err) {
-		console.error('Error updating product count:', err);
+		console.log('!!! gadget HIVE buy: stock not updated for ' + product.name + ' (' + user + ') - ' + (err && err.message));
 	}
 	
 	return ({'status': 'Success'});
@@ -5897,7 +5893,15 @@ app.get('/claimBadge/', checkHdrs, async function (req, res) {
 			try{
 				const [stats, claimed] = await Promise.all([
 					badges.userStats(db, req.query.user, Date.now(), { fresh: true }), badges.claimedSet(db, req.query.user)]);
-				const verdict = badges.canClaim(req.query.badge, stats, claimed);
+				let verdict = badges.canClaim(req.query.badge, stats, claimed);
+				// a purchase badge is given with its gadget; one that was missed can be claimed by
+				// a buyer of that gadget, inside the badge's claim window
+				if (verdict.reason === 'not_claimable') {
+					const lim = badges.parseBadge(req.query.badge).limited;
+					const inWindow = Date.now() >= Date.parse(lim.from) && Date.now() <= Date.parse(lim.until) + badges.CLAIM_GRACE_MS;
+					verdict = inWindow && await gadgetExtras.ownsBadgeProduct(db, req.query.user, req.query.badge)
+						? { ok: true } : { ok: false, reason: inWindow ? 'requirements' : 'closed' };
+				}
 				if (!verdict.ok) return res.send({status: 'error', reason: verdict.reason});
 				await db.collection('user_badges').insertOne({
 					user: req.query.user, badge: req.query.badge, date_claimed: new Date(),
@@ -7878,7 +7882,7 @@ async function performActivateMultiTrxLocked(req){
 	let gadgets = req.params.gadgets
 	
 	//make sure friend and user are different
-	if (req.params.benefic && req.params.benefic.replace('@','') == user){
+	if (req.params.benefic && gadgetExtras.isSelf(user, req.params.benefic)){
 		return({'error': 'User & friend cannot be the same account'});
 		
 	}
@@ -7892,7 +7896,7 @@ async function performActivateMultiTrxLocked(req){
 	const cap = await gadgetRules.activeCapCheck(db, user, String(gadgets).split('-').length, parseInt(config.gadget_max_active_per_user));
 	if (!cap.ok) return ({'error': cap.error, 'reason': cap.reason});
 	const friendErr = await giftFriendError(String(gadgets).split('-'), req.params.benefic);
-	if (friendErr) return ({'error': friendErr});
+	if (friendErr) return friendErr;
 
 	console.log('activateGadget');
 	let ver_trx = await utils.verifyGadgetTransaction(user, gadgets, 'activate-gadget', req.params.trxID, req.params.bchain, db, req.params.benefic || '');
@@ -7967,10 +7971,13 @@ app.get('/activateMultiGadget/:user/:gadgets/:blockNo/:trxID/:bchain/:benefic?',
 	
 });
 
-// The friend part of switching on a bought gadget with a friend (benefic). A gift_pair
-// product gives the friend their own active copy and a gift notice; any other product names
-// the friend as beneficiary, as before. Called after the row is saved as active, so it never
-// throws: the activation itself has already succeeded.
+// The friend part of switching on a bought gadget with a friend (benefic). Any product but a
+// gift_pair names the friend as beneficiary, as before. A gift_pair gives the friend their own
+// copy and a gift notice instead, and the buyer's row keeps the friend as `gifted_to`, not as
+// `benefic` (so no beneficiary boost on top). The copy is active only if the friend is under
+// their active cap and has no active copy of that gadget (the voter consumes one row per
+// gadget), else it waits as bought. A gift copy itself never gives another: no chaining.
+// Called after the row is saved as active, so it never throws.
 async function gadgetFriendPart(user, row, benefic) {
 	try {
 		const product = await db.collection('products').findOne({ _id: row.gadget });
@@ -7980,9 +7987,15 @@ async function gadgetFriendPart(user, row, benefic) {
 			return;
 		}
 		const friend = gadgetExtras.giftFriend(benefic);
-		if (friend && await gadgetExtras.giveGiftCopy(db, user, row, friend)) {
+		await db.collection('user_gadgets').updateOne({ _id: row._id }, { $unset: { benefic: '' } });
+		if (!friend || row.source === 'gift') return;
+		const cap = await gadgetRules.activeCapCheck(db, friend, 1, parseInt(config.gadget_max_active_per_user));
+		const twin = await db.collection('user_gadgets').findOne({ user: { $in: [friend, '@' + friend] }, gadget: row.gadget, status: 'active' });
+		const active = cap.ok && !twin;
+		if (await gadgetExtras.giveGiftCopy(db, user, row, friend, active ? 'active' : 'bought')) {
+			await db.collection('user_gadgets').updateOne({ _id: row._id }, { $set: { gifted_to: friend } });
 			utils.sendNotification(db, friend, user, 'gadget_gift', 'friendship',
-				gadgetExtras.giftNotice(user, product, row.span), 'https://actifit.io/market');
+				gadgetExtras.giftNotice(user, product, row.span, active), 'https://actifit.io/market');
 		}
 	} catch (err) {
 		console.log('gadget friend part: ' + user + ' -> ' + benefic + ' row ' + row._id + ' NOT done (manual fix needed) - ' + (err && err.message));
@@ -7990,12 +8003,12 @@ async function gadgetFriendPart(user, row, benefic) {
 }
 
 // A gift_pair gadget can only be switched on with a friend that can be a Hive account (checked
-// before the signed transaction is used). An error message, or null when fine.
+// before the signed transaction is used). An error answer, or null when fine.
 async function giftFriendError(gadgetIds, benefic) {
 	if (!benefic) return null;
 	const ids = gadgetIds.map((id) => new ObjectId(id));
 	const gift = await db.collection('products').findOne({ _id: { $in: ids }, gift_pair: true });
-	return gift && !gadgetExtras.giftFriend(benefic) ? 'Friend account name is not valid' : null;
+	return gift && !gadgetExtras.giftFriend(benefic) ? { 'error': 'Friend account name is not valid', 'reason': 'invalid' } : null;
 }
 
 /* activates one bought gadget, once its activate-gadget transaction is in verified_tx */
@@ -8008,7 +8021,7 @@ async function performActivateTrxLocked(req){
 	let gadget = req.params.gadget;
 	
 	//make sure friend and user are different
-	if (req.params.benefic && req.params.benefic.replace('@','') == user){
+	if (req.params.benefic && gadgetExtras.isSelf(user, req.params.benefic)){
 		return ({'error': 'User & friend cannot be the same account'});
 	}
 	
@@ -8016,7 +8029,7 @@ async function performActivateTrxLocked(req){
 	if (!cap.ok) return ({'error': cap.error, 'reason': cap.reason});
 	if (!ObjectId.isValid(gadget)) return ({'error': 'Product not found'});
 	const friendErr = await giftFriendError([gadget], req.params.benefic);
-	if (friendErr) return ({'error': friendErr});
+	if (friendErr) return friendErr;
 
 	console.log('activateGadget');
 	let ver_trx = await utils.verifyGadgetTransaction(user, gadget, 'activate-gadget', req.params.trxID, req.params.bchain, db, req.params.benefic || '');

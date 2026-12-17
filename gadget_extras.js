@@ -22,8 +22,9 @@ function listedProducts(products, nowMs = Date.now()) {
 	});
 }
 
-// Give the limited badge a delivered product grants. Never throws; false when not given.
-async function grantPurchaseBadge(db, user, product, badges) {
+// Give the limited badge a delivered product grants, inside the badge's window (plus the
+// claim grace: a limited badge is not handed out after it). Never throws; false when not given.
+async function grantPurchaseBadge(db, user, product, badges, nowMs = Date.now()) {
 	const id = product && product.grants_badge;
 	if (typeof id !== 'string' || !id) return false;
 	const b = badges.parseBadge(id);
@@ -31,7 +32,9 @@ async function grantPurchaseBadge(db, user, product, badges) {
 		console.log('gadget buy: ' + product.name + ' names badge ' + id + ', which is not a purchase badge - not given');
 		return false;
 	}
+	if (nowMs < Date.parse(b.limited.from) || nowMs > Date.parse(b.limited.until) + badges.CLAIM_GRACE_MS) return false;
 	try {
+		await badges.ensureIndexes(db);
 		await db.collection('user_badges').updateOne({ user, badge: id },
 			{ $setOnInsert: { date_claimed: new Date(), source: 'purchase' } }, { upsert: true });
 		return true;
@@ -42,39 +45,77 @@ async function grantPurchaseBadge(db, user, product, badges) {
 	}
 }
 
+// Whether user bought (not was gifted) a product that grants `badge`: lets a purchase badge
+// that was missed (a failed write, a copy bought before the grant existed) be claimed.
+async function ownsBadgeProduct(db, user, badge) {
+	const products = await db.collection('products').find({ grants_badge: badge }, { projection: { _id: 1 } }).toArray();
+	if (!products.length) return false;
+	return !!(await db.collection('user_gadgets').findOne({ user: { $in: [user, '@' + user] },
+		gadget: { $in: products.map((p) => p._id) }, source: { $ne: 'gift' } }));
+}
+
 const isGiftPair = (product) => !!product && product.gift_pair === true;
+
+const accountKey = (v) => String(v || '').trim().replace(/^@/, '').trim().toLowerCase();
 
 // The friend's account from an activation's benefic, or null when it cannot be a Hive account.
 function giftFriend(benefic) {
-	const name = String(benefic || '').replace(/^@/, '').trim().toLowerCase();
+	const name = accountKey(benefic);
 	return HIVE_NAME.test(name) ? name : null;
 }
+
+// Whether a benefic names the user themselves, however it is written ('@Alice ', 'ALICE').
+const isSelf = (user, benefic) => accountKey(user) === accountKey(benefic);
 
 function boostText(b) {
 	const pct = /percent/.test(String(b.boost_type));
 	return '+' + b.boost_amount + (pct ? '% ' : ' ') + b.boost_unit;
 }
 
-function giftNotice(buyer, product, span) {
+// active: the copy was switched on; otherwise it waits in the friend's gadgets (they were at
+// their active cap).
+function giftNotice(buyer, product, span, active = true) {
 	const boosts = ((product.benefits && product.benefits.boosts) || []).filter((b) => b && b.boost_beneficiary === 'self');
-	const effect = boosts.length ? ': ' + boosts.map(boostText).join(', ') + ' on your next ' + span + ' reports.' : '.';
-	return '@' + buyer + ' sent you a ' + product.name + '! It is active now' + effect;
+	const effect = boosts.map(boostText).join(', ') + ' on your next ' + span + ' reports.';
+	const head = '@' + buyer + ' sent you a ' + product.name + '! ';
+	if (active) return head + 'It is active now' + (boosts.length ? ': ' + effect : '.');
+	return head + 'It is waiting in your gadgets' + (boosts.length ? ': switch it on for ' + effect : '.');
 }
 
-// The friend's active copy of the buyer's just-activated row. Keyed on that row, so a repeat
-// never makes a second one. true when this call made it.
-async function giveGiftCopy(db, buyer, row, friend) {
+let giftIndex = null;
+// One gift copy per buyer row, also against a lost lock: unique gift_of (partial, so only
+// gift rows are indexed). Logged, not thrown, if it cannot be built.
+function ensureGiftIndex(db) {
+	if (!giftIndex) {
+		giftIndex = db.collection('user_gadgets').createIndex({ gift_of: 1 },
+			{ unique: true, partialFilterExpression: { gift_of: { $exists: true } }, name: 'gift_of_unique' })
+			.catch((err) => console.log('user_gadgets gift_of index not created: ' + (err && err.message)));
+	}
+	return giftIndex;
+}
+
+// The friend's copy of the buyer's just-activated row, `status` 'active' or 'bought'. Keyed on
+// that row, so a repeat never makes a second one. true when this call made it.
+async function giveGiftCopy(db, buyer, row, friend, status = 'active') {
+	await ensureGiftIndex(db);
 	const now = new Date();
-	const r = await db.collection('user_gadgets').updateOne({ gift_of: row._id }, {
-		$setOnInsert: {
-			user: friend, gadget: row.gadget, product_type: row.product_type,
-			gadget_name: row.gadget_name, gadget_level: row.gadget_level,
-			status: 'active', span: row.span, span_unit: row.span_unit, consumed: 0, posts_consumed: [],
-			date_bought: now, last_updated: now, source: 'gift', gifted_by: buyer,
-			note: 'Gift from ' + buyer + ': ' + row.gadget_name + ' Level ' + row.gadget_level,
-		},
-	}, { upsert: true });
-	return r.upsertedCount === 1;
+	try {
+		const r = await db.collection('user_gadgets').updateOne({ gift_of: row._id }, {
+			$setOnInsert: {
+				user: friend, gadget: row.gadget, product_type: row.product_type,
+				gadget_name: row.gadget_name, gadget_level: row.gadget_level,
+				status, span: row.span, span_unit: row.span_unit, consumed: 0, posts_consumed: [],
+				date_bought: now, last_updated: now, source: 'gift', gifted_by: buyer,
+				note: 'Gift from ' + buyer + ': ' + row.gadget_name + ' Level ' + row.gadget_level,
+			},
+		}, { upsert: true });
+		return r.upsertedCount === 1;
+	} catch (err) {
+		if (err && err.code === 11000) return false; // a parallel call made it
+		throw err;
+	}
 }
 
-module.exports = { listedProducts, grantPurchaseBadge, isGiftPair, giftFriend, giftNotice, giveGiftCopy };
+function resetForTests() { giftIndex = null; }
+
+module.exports = { listedProducts, grantPurchaseBadge, ownsBadgeProduct, isGiftPair, giftFriend, isSelf, giftNotice, giveGiftCopy, resetForTests };

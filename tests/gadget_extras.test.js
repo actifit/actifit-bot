@@ -26,15 +26,34 @@ describe('gadget_extras', () => {
 
 	test('grantPurchaseBadge gives only purchase badges, and never throws', async () => {
 		const calls = [];
-		const db = (impl) => ({ collection: () => ({ updateOne: async (...a) => { calls.push(a); return impl(); } }) });
-		expect(await gx.grantPurchaseBadge(db(() => ({})), 'alice', { grants_badge: 'yule_log_2026' }, badges)).toBe(true);
+		const db = (impl) => ({ collection: () => ({ createIndex: async () => ({}), updateOne: async (...a) => { calls.push(a); return impl(); } }) });
+		const NOW_IN = Date.parse('2026-12-25T00:00:00Z');
+		const grant = (d, p) => gx.grantPurchaseBadge(d, 'alice', p, badges, NOW_IN);
+		expect(await grant(db(() => ({})), { grants_badge: 'yule_log_2026' })).toBe(true);
 		expect(calls[0][0]).toEqual({ user: 'alice', badge: 'yule_log_2026' });
 		const log = jest.spyOn(console, 'log').mockImplementation(() => {});
 		expect(await gx.grantPurchaseBadge(db(() => ({})), 'alice', { name: 'X', grants_badge: 'endorphin_rush' }, badges)).toBe(false);
 		expect(await gx.grantPurchaseBadge(db(() => ({})), 'alice', { name: 'X' }, badges)).toBe(false);
-		expect(await gx.grantPurchaseBadge(db(() => { throw Object.assign(new Error('dup'), { code: 11000 }); }), 'alice', { grants_badge: 'yule_log_2026' }, badges)).toBe(true);
-		expect(await gx.grantPurchaseBadge(db(() => { throw new Error('down'); }), 'alice', { grants_badge: 'yule_log_2026' }, badges)).toBe(false);
+		expect(await grant(db(() => { throw Object.assign(new Error('dup'), { code: 11000 }); }), { grants_badge: 'yule_log_2026' })).toBe(true);
+		expect(await grant(db(() => { throw new Error('down'); }), { grants_badge: 'yule_log_2026' })).toBe(false);
 		log.mockRestore();
 		expect(calls).toHaveLength(3);
+	});
+});
+
+describe('gadget_extras after review round 1', () => {
+	test('isSelf compares account names however they are written', () => {
+		expect(gx.isSelf('alice', 'ALICE')).toBe(true);
+		expect(gx.isSelf('alice', ' @Alice ')).toBe(true);
+		expect(gx.isSelf('@alice', 'alice')).toBe(true);
+		expect(gx.isSelf('alice', 'bob')).toBe(false);
+	});
+
+	test('a purchase badge is only given inside its window plus the claim grace', async () => {
+		const db = { collection: () => ({ updateOne: async () => ({}), createIndex: async () => ({}) }) };
+		const p = { grants_badge: 'yule_log_2026' };
+		expect(await gx.grantPurchaseBadge(db, 'alice', p, badges, Date.parse('2026-12-16T23:59:59Z'))).toBe(false);
+		expect(await gx.grantPurchaseBadge(db, 'alice', p, badges, Date.parse('2027-01-12T23:59:59Z'))).toBe(true);
+		expect(await gx.grantPurchaseBadge(db, 'alice', p, badges, Date.parse('2027-01-13T00:00:00Z'))).toBe(false);
 	});
 });
