@@ -403,6 +403,294 @@ const pub = (k) => k.createPublic().toString();
 			});
 		});
 
+		describe('holiday features: purchase badge, gift copies, listing, Arena requirement', () => {
+			const act = (id, trx, benefic) => request(app).get('/activateGadget/alice/' + id + '/1/' + trx + '/HIVE' + (benefic ? '/' + encodeURIComponent(benefic) : '')).set('X-Forwarded-For', ip());
+			const actMulti = (ids, trx, benefic) => request(app).get('/activateMultiGadget/alice/' + ids.join('-') + '/1/' + trx + '/HIVE/' + encodeURIComponent(benefic)).set('X-Forwarded-For', ip());
+			const frosty = () => gadget({ name: 'Frosty Friend', gift_pair: true, max_per_user: 3,
+				benefits: { time_span: 3, time_unit: 'activity reports', boosts: [{ boost_unit: 'AFIT', boost_type: 'percent_reward', boost_amount: 25, boost_beneficiary: 'self' }] } });
+			const bought = (p) => ({ _id: new ObjectId(), user: 'alice', gadget: p._id, gadget_name: p.name, gadget_level: 1, product_type: 'ingame', status: 'bought', span: 3, span_unit: 'activity reports', consumed: 0, posts_consumed: [] });
+			beforeEach(async () => {
+				for (const c of ['user_badges', 'challenges', 'challenge_resolutions', 'gadget_transactions_hive']) await db.collection(c).deleteMany({});
+				utils.sendNotification.mockClear();
+			});
+
+			test('a gadget with grants_badge gives that purchase badge once; a non-purchase badge is never given', async () => {
+				const yule = gadget({ name: 'Yule Log', grants_badge: 'yule_log_2026', max_per_user: 2 });
+				const odd = gadget({ name: 'Odd', grants_badge: 'endorphin_rush' });
+				await db.collection('products').insertMany([yule, odd]);
+				await setBal('alice', 500);
+				expect((await buy('alice', yule._id, 'trxY1')).body.status).toBe('Success');
+				expect((await buy('alice', yule._id, 'trxY2')).body.status).toBe('Success');
+				expect((await buy('alice', odd._id, 'trxY3')).body.status).toBe('Success');
+				const rows = await db.collection('user_badges').find({ user: 'alice' }).toArray();
+				expect(rows.map((r) => [r.badge, r.source])).toEqual([['yule_log_2026', 'purchase']]);
+			});
+
+			test('a gift_pair gadget switched on with a friend gives the friend an active copy and a gift notice', async () => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				const row = bought(p);
+				await db.collection('user_gadgets').insertOne(row);
+				expect((await act(p._id, 'trxF1', '@Bob')).body).toEqual({ status: 'success' });
+				const mine = await db.collection('user_gadgets').findOne({ _id: row._id });
+				expect(mine).toMatchObject({ status: 'active', gifted_to: 'bob' });
+				const gift = await db.collection('user_gadgets').find({ user: 'bob' }).toArray();
+				expect(gift).toHaveLength(1);
+				expect(gift[0]).toMatchObject({ gadget: p._id, status: 'active', source: 'gift', gifted_by: 'alice', gift_of: row._id, span: 3, consumed: 0 });
+				expect(utils.sendNotification).toHaveBeenCalledTimes(1);
+				expect(utils.sendNotification.mock.calls[0].slice(1)).toEqual(['bob', 'alice', 'gadget_gift', 'friendship',
+					'@alice sent you a Frosty Friend! It is active now: +25% AFIT on your next 3 reports.', 'https://actifit.io/market']);
+			});
+
+			test('the multi route gives the gift copy too; a friend name that cannot be a Hive account is refused before the transaction is used', async () => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertOne(bought(p));
+				utils.verifyGadgetTransaction.mockClear();
+				expect((await act(p._id, 'trxF2', 'no way!')).body).toEqual({ error: 'Friend account name is not valid', reason: 'invalid' });
+				expect(utils.verifyGadgetTransaction).not.toHaveBeenCalled();
+				expect((await actMulti([p._id], 'trxF3', 'carol')).body).toEqual({ status: 'success' });
+				expect(await db.collection('user_gadgets').countDocuments({ user: 'carol', source: 'gift', status: 'active' })).toBe(1);
+			});
+
+			test('the buyer\'s row keeps the friend as gifted_to, not benefic (no beneficiary boost on top)', async () => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				const row = bought(p);
+				await db.collection('user_gadgets').insertOne(row);
+				expect((await act(p._id, 'trxG1', 'bob')).body).toEqual({ status: 'success' });
+				const mine = await db.collection('user_gadgets').findOne({ _id: row._id });
+				expect(mine.benefic).toBeUndefined();
+				expect(mine.gifted_to).toBe('bob');
+			});
+
+			test('a gift copy is never given on (no chaining): refused before the transaction is used', async () => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertOne({ ...bought(p), user: 'alice', source: 'gift', gifted_by: 'bob', gift_of: new ObjectId() });
+				utils.verifyGadgetTransaction.mockClear();
+				expect((await act(p._id, 'trxG2', 'carol')).body).toEqual({ error: 'A gadget you were given cannot be gifted on', reason: 'invalid' });
+				expect(utils.verifyGadgetTransaction).not.toHaveBeenCalled();
+				expect(await db.collection('user_gadgets').countDocuments({ user: 'carol' })).toBe(0);
+				// switched on for themselves it works (the gift copy is theirs to use)
+				expect((await act(p._id, 'trxG2b')).body).toEqual({ status: 'success' });
+			});
+
+			test('a gadget already active cannot be switched on again (or twice in one call): the voter would boost twice', async () => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				const r1 = bought(p); const r2 = bought(p);
+				await db.collection('user_gadgets').insertMany([r1, r2]);
+				utils.verifyGadgetTransaction.mockClear();
+				expect((await actMulti([p._id, p._id], 'trxD1', 'bob')).body).toEqual({ error: 'This gadget is already active', reason: 'already_active' });
+				expect((await act(p._id, 'trxD2')).body).toEqual({ status: 'success' });
+				expect(utils.verifyGadgetTransaction).toHaveBeenCalledTimes(1);
+				expect((await act(p._id, 'trxD3')).body).toEqual({ error: 'This gadget is already active', reason: 'already_active' });
+				expect(utils.verifyGadgetTransaction).toHaveBeenCalledTimes(1);
+			});
+
+			test('with a friend the own copy is switched on (and gifted); alone, a gift copy is used first', async () => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				const own = bought(p);
+				const gift = { ...bought(p), source: 'gift', gifted_by: 'bob', gift_of: new ObjectId() };
+				await db.collection('user_gadgets').insertMany([gift, own]);
+				expect((await act(p._id, 'trxS1', 'carol')).body).toEqual({ status: 'success' });
+				expect((await db.collection('user_gadgets').findOne({ _id: own._id })).status).toBe('active');
+				expect((await db.collection('user_gadgets').findOne({ _id: gift._id })).status).toBe('bought');
+				expect(await db.collection('user_gadgets').countDocuments({ user: 'carol', gift_of: own._id })).toBe(1);
+				await db.collection('user_gadgets').updateOne({ _id: own._id }, { $set: { status: 'consumed' } });
+				const p2 = frosty();
+				await db.collection('products').insertOne(p2);
+				const own2 = bought(p2);
+				const gift2 = { ...bought(p2), source: 'gift', gifted_by: 'bob', gift_of: new ObjectId() };
+				await db.collection('user_gadgets').insertMany([own2, gift2]);
+				expect((await act(p2._id, 'trxS2')).body).toEqual({ status: 'success' });
+				expect((await db.collection('user_gadgets').findOne({ _id: gift2._id })).status).toBe('active');
+				expect((await db.collection('user_gadgets').findOne({ _id: own2._id })).status).toBe('bought');
+			});
+
+			test.each(['ALICE', ' alice', '@Alice'])('the buyer cannot gift to themselves by writing their name as %j', async (name) => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertOne(bought(p));
+				utils.verifyGadgetTransaction.mockClear();
+				expect((await act(p._id, 'trxG3' + name.trim(), name)).body).toEqual({ error: 'User & friend cannot be the same account' });
+				expect(utils.verifyGadgetTransaction).not.toHaveBeenCalled();
+				expect(await db.collection('user_gadgets').countDocuments({ source: 'gift' })).toBe(0);
+			});
+
+			test('a friend at their active cap, or with that gadget already active, gets the copy waiting as bought', async () => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				const r1 = bought(p); const r2 = bought(p);
+				await db.collection('user_gadgets').insertMany([r1, r2]);
+				// bob: 6 other gadgets active
+				await db.collection('user_gadgets').insertMany(Array.from({ length: 6 }, () => ({ user: 'bob', gadget: new ObjectId(), status: 'active' })));
+				expect((await act(p._id, 'trxG4', 'bob')).body).toEqual({ status: 'success' });
+				expect(await db.collection('user_gadgets').findOne({ user: 'bob', source: 'gift' })).toMatchObject({ status: 'bought' });
+				expect(utils.sendNotification.mock.calls[0][5]).toBe('@alice sent you a Frosty Friend! It is waiting in your gadgets: switch it on for +25% AFIT on your next 3 reports.');
+				// dave already has that gadget active (a second Frosty Friend product, so alice's first stays apart)
+				const q = frosty();
+				await db.collection('products').insertOne(q);
+				await db.collection('user_gadgets').insertMany([bought(q), { user: 'dave', gadget: q._id, status: 'active' }]);
+				expect((await act(q._id, 'trxG5', 'dave')).body).toEqual({ status: 'success' });
+				expect(await db.collection('user_gadgets').findOne({ user: 'dave', source: 'gift' })).toMatchObject({ status: 'bought' });
+			});
+
+			test('a missed purchase badge can be claimed by a buyer of its gadget (not by a gift receiver)', async () => {
+				const yule = gadget({ name: 'Yule Log', grants_badge: 'yule_log_2026' });
+				await db.collection('products').insertOne(yule);
+				const claim = () => request(app).get('/claimBadge/?user=alice&badge=yule_log_2026').set('X-Forwarded-For', ip()).set('x-acti-token', token);
+				// the badge's claim window (17 Dec 2026 - 12 Jan 2027); after it every claim is 'closed'
+				const open = Date.now() >= Date.parse('2026-12-17T00:00:00Z') && Date.now() <= Date.parse('2027-01-12T23:59:59Z');
+				const refusal = { status: 'error', reason: open ? 'requirements' : 'closed' };
+				expect((await claim()).body).toMatchObject(refusal);
+				await db.collection('user_gadgets').insertOne({ user: 'alice', gadget: yule._id, status: 'active', source: 'gift' });
+				expect((await claim()).body).toMatchObject(refusal);
+				await db.collection('user_gadgets').insertOne({ user: 'alice', gadget: yule._id, status: 'bought' });
+				expect((await claim()).body).toMatchObject(open ? { status: 'success', badge: 'yule_log_2026' } : refusal);
+			});
+
+			test.each([
+				['single', (ids, trx) => '/buyGadgetHive/alice/' + ids[0] + '/1/' + trx + '/HIVE'],
+				['multi', (ids, trx) => '/buyMultiGadgetHive/alice/' + ids.join('-') + '/1/' + trx + '/HIVE'],
+			])('%s HIVE buy: the same purchase rules; a refused order that was paid is recorded for a refund; a product without a count stays unlimited; the purchase badge is given', async (kind, url) => {
+				const DAY = 24 * 3600 * 1000;
+				const buyHive = (ids, trx) => request(app).get(url(ids, trx)).set('X-Forwarded-For', ip());
+				const soon = gadget({ name: 'Soon', sale_start: new Date(Date.now() + DAY).toISOString() });
+				const free = gadget({ name: 'Free', count: null, grants_badge: 'yule_log_2026' });
+				await db.collection('products').insertMany([soon, free]);
+				// not paid: the rules answer, nothing recorded
+				utils.verifyGadgetPayTransaction = jest.fn(async () => ({ success: false }));
+				expect((await buyHive([soon._id], kind + 'H0')).body).toMatchObject({ reason: 'not_started' });
+				expect(await db.collection('gadget_transactions_hive').countDocuments({})).toBe(0);
+				// paid: refused, recorded once for a refund, nothing delivered
+				utils.verifyGadgetPayTransaction = jest.fn(async () => ({ success: true, amount_hive: 1 }));
+				const r = (await buyHive([soon._id], kind + 'H1')).body;
+				expect(r).toMatchObject({ reason: 'not_started', refund_pending: true });
+				expect(await db.collection('gadget_transactions_hive').findOne({ trxID: kind + 'H1' })).toMatchObject({ status: 'refused', refund_pending: true });
+				expect((await buyHive([soon._id], kind + 'H1')).body).toEqual({ error: 'Transaction already verified' });
+				expect(await db.collection('user_gadgets').countDocuments({ gadget: soon._id })).toBe(0);
+				expect((await buyHive([free._id], kind + 'H2')).body).toEqual({ status: 'Success' });
+				const open = Date.now() <= Date.parse('2027-01-12T23:59:59Z');
+				expect(await db.collection('user_badges').countDocuments({ user: 'alice', badge: 'yule_log_2026' })).toBe(open ? 1 : 0);
+				const after = await db.collection('products').findOne({ _id: free._id });
+				expect(after.count).toBeNull(); // not NaN, which reads as sold out
+				expect((await request(app).get('/productBuyCheck/alice/' + free._id).set('X-Forwarded-For', ip())).body).toEqual({ ok: true });
+			});
+
+			test.each([
+				['single', (ids, trx) => '/buyGadgetHive/alice/' + ids[0] + '/1/' + trx + '/HIVE'],
+				['multi', (ids, trx) => '/buyMultiGadgetHive/alice/' + ids.join('-') + '/1/' + trx + '/HIVE'],
+			])('%s HIVE buy: a temporary lookup failure answers before the payment is used, so it can be retried; refused orders stay out of /gadgetPurchaseTrx', async (kind, url) => {
+				const buyHive = (ids, trx) => request(app).get(url(ids, trx)).set('X-Forwarded-For', ip());
+				const arenaSpotlight = require('../../arena_spotlight');
+				const loose = gadget({ name: 'Gated', requirements: [{ item: 'Arena Challenge', level: 1, count: 1 }], arena_requirement: { challenge_id: 'def_x' } });
+				await db.collection('challenges').insertOne({ id: 'def_x', scoring: { metric: 'steps' } });
+				await db.collection('challenge_resolutions').insertOne({ challenge_id: 'def_x', settlePayload: { standings: [] } });
+				const soon = gadget({ name: 'Soon', sale_start: new Date(Date.now() + 24 * 3600 * 1000).toISOString() });
+				const free = gadget({ name: 'Free', count: null });
+				await db.collection('products').insertMany([loose, soon, free]);
+				utils.verifyGadgetPayTransaction = jest.fn(async () => ({ success: true, amount_hive: 1 }));
+				const boom = jest.spyOn(arenaSpotlight, 'finishersOf').mockImplementation(() => { throw new Error('lookup down'); });
+				try {
+					const r = (await buyHive([loose._id], kind + 'U1')).body;
+					expect(r).toMatchObject({ reason: 'requirements_unavailable' });
+					expect(r.error).toMatch(/try again shortly/);
+				} finally {
+					boom.mockRestore();
+				}
+				expect(utils.verifyGadgetPayTransaction).not.toHaveBeenCalled();
+				expect(await db.collection('gadget_transactions_hive').countDocuments({})).toBe(0);
+				// a refused paid order, then a real one: only the real one is a purchase
+				expect((await buyHive([soon._id], kind + 'U2')).body).toMatchObject({ refund_pending: true });
+				expect((await buyHive([free._id], kind + 'U3')).body).toEqual({ status: 'Success' });
+				const listed = (await request(app).get('/gadgetPurchaseTrx').set('X-Forwarded-For', ip())).body.map((x) => x.trxID);
+				expect(listed).toContain(kind + 'U3');
+				expect(listed).not.toContain(kind + 'U2');
+				// a retry of a refused order whose record was lost still says a refund is due
+				utils.verifyGadgetPayTransaction = jest.fn(async () => ({ success: false }));
+				expect((await buyHive([soon._id], kind + 'U4')).body.error).toMatch(/contact support for a refund/);
+			});
+
+			test('an id written in upper case is refused before the transaction is used (one gadget cannot pass the checks under two spellings)', async () => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertMany([bought(p), bought(p)]);
+				const lower = String(p._id); const upper = lower.toUpperCase();
+				utils.verifyGadgetTransaction.mockClear();
+				expect((await actMulti([lower, upper], 'trxC1', 'bob')).body).toEqual({ error: 'Product not found' });
+				expect((await act(upper, 'trxC2', 'bob')).body).toEqual({ error: 'Product not found' });
+				expect(utils.verifyGadgetTransaction).not.toHaveBeenCalled();
+				expect(await db.collection('user_gadgets').countDocuments({ status: 'active' })).toBe(0);
+			});
+
+			test('while the friend\'s own gadget action holds their lock, the gift copy waits as bought', async () => {
+				const afitBalance = require('../../afit_balance');
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertOne(bought(p));
+				const held = await afitBalance.acquireLock(db, 'gadget-activate:bob', { waitMs: 0 });
+				expect(held).toBeTruthy();
+				try {
+					expect((await act(p._id, 'trxL1', 'bob')).body).toEqual({ status: 'success' });
+				} finally {
+					await held.release();
+				}
+				expect(await db.collection('user_gadgets').findOne({ user: 'bob', source: 'gift' })).toMatchObject({ status: 'bought' });
+				// the lock is free again: bob can switch his own gadgets on
+				const again = await afitBalance.acquireLock(db, 'gadget-activate:bob', { waitMs: 0 });
+				expect(again).toBeTruthy();
+				await again.release();
+			});
+
+			test('any other gadget with a friend still only names the beneficiary (no copy)', async () => {
+				const p = gadget({ name: 'Friend Boost' });
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertOne(bought(p));
+				expect((await act(p._id, 'trxF4', 'bob')).body).toEqual({ status: 'success' });
+				expect(await db.collection('user_gadgets').countDocuments({ user: 'bob' })).toBe(0);
+				expect(utils.sendNotification.mock.calls[0][3]).toBe('gadget_beneficiary');
+			});
+
+			test('a gift copy does not use up the friend\'s own max_per_user', async () => {
+				const p = gadget({ name: 'Frosty Friend', gift_pair: true, max_per_user: 1 });
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertOne({ user: 'alice', gadget: p._id, status: 'active', source: 'gift', gifted_by: 'bob' });
+				await setBal('alice', 500);
+				expect((await buy('alice', p._id, 'trxF5')).body.status).toBe('Success');
+				expect((await buy('alice', p._id, 'trxF6')).body.reason).toBe('max_per_user');
+			});
+
+			test('/products leaves out a product whose sale has not started, and keeps one whose sale ended', async () => {
+				const DAY = 24 * 3600 * 1000;
+				const soon = gadget({ name: 'Soon', sale_start: new Date(Date.now() + DAY).toISOString() });
+				const now = gadget({ name: 'Now', sale_start: new Date(Date.now() - DAY).toISOString() });
+				const over = gadget({ name: 'Over', specialevent: true, sale_end: new Date(Date.now() - DAY).toISOString() });
+				await db.collection('products').insertMany([soon, now, over]);
+				const names = (await request(app).get('/products')).body.map((x) => x.name).sort();
+				expect(names).toEqual(['Now', 'Over']);
+			});
+
+			test('an Arena Challenge requirement needs a finish of the named round (finisher-badge rule)', async () => {
+				const belt = gadget({ name: 'Hold Strong Belt', requirements: [{ item: 'Arena Challenge', level: 1, count: 1 }],
+					arena_requirement: { challenge_id: 'def_hold_strong' } });
+				const loose = gadget({ name: 'Loose', requirements: [{ item: 'Arena Challenge', level: 1, count: 1 }] });
+				await db.collection('products').insertMany([belt, loose]);
+				const check = async (id, user = 'alice') => (await request(app).get('/productBuyCheck/' + user + '/' + id).set('X-Forwarded-For', ip())).body;
+				await db.collection('challenges').insertOne({ id: 'def_hold_strong', scoring: { metric: 'routine_sessions', rule: 'threshold', threshold: 10 } });
+				// not resolved yet: refused as requirements, nothing to buy with
+				expect(await check(belt._id)).toMatchObject({ ok: false, reason: 'requirements' });
+				await db.collection('challenge_resolutions').insertOne({ challenge_id: 'def_hold_strong',
+					settlePayload: { standings: [{ entity: 'alice', score_verified: 10 }, { entity: 'bob', score_verified: 9 }] } });
+				expect(await check(belt._id)).toEqual({ ok: true });
+				expect(await check(belt._id, 'bob')).toMatchObject({ ok: false, reason: 'requirements' });
+				// no round named: a set-up error, refused (never 'try again')
+				expect(await check(loose._id)).toMatchObject({ ok: false, reason: 'requirements' });
+			});
+		});
+
 		test.each([
 			['returns false', async () => false],
 			['throws', async () => { throw new Error('refund exploded'); }],
