@@ -4256,6 +4256,51 @@ app.get('/confirmProdReceipt', checkHdrs, async function(req, res){
 	
 });
 
+// The purchase rules for a HIVE-paid order, the same as an AFIT buy (copies of one product
+// counted together). An error answer, or null when the order may be delivered.
+async function hiveOrderRefusal(user, products) {
+	const groups = new Map();
+	for (const p of products) {
+		const g = groups.get(String(p._id)) || { product: p, qty: 0 };
+		g.qty++;
+		groups.set(String(p._id), g);
+	}
+	for (const g of groups.values()) {
+		const v = await gadgetRules.purchaseCheck(db, String(user), g.product, g.qty, gadgetRuleDeps, Date.now());
+		if (!v.ok) return ({'error': v.error, 'reason': v.reason, 'product_id': String(g.product._id)});
+	}
+	return null;
+}
+
+// A HIVE order the rules refuse but whose payment did arrive (the transfer is made before this
+// route is called): recorded once under its trx, so it cannot be replayed and support can find
+// it, with the HIVE to be refunded by hand.
+async function refuseHiveOrder(req, refusal, ver_trx, productIds) {
+	console.log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed) for ' + req.params.user + ': ' + refusal.reason + ', trx ' + req.params.trxID + ', ' + ver_trx.amount_hive + ' ' + req.params.bchain);
+	try {
+		await db.collection('gadget_transactions_hive').insertOne({
+			user: req.params.user, buyer: req.params.user, product_ids: productIds, trxID: req.params.trxID, bchain: req.params.bchain,
+			hive_paid: ver_trx.amount_hive, status: 'refused', reason: refusal.reason, refund_pending: true, date: new Date(),
+			note: 'Refused after payment (' + refusal.reason + '): refund the HIVE',
+		});
+	} catch (err) {
+		console.log('!!! gadget HIVE buy: refused order NOT recorded for ' + req.params.user + ' trx ' + req.params.trxID + ' - ' + (err && err.message));
+	}
+	return ({ 'error': refusal.error + '. Your HIVE payment will be refunded: contact support if it has not arrived.', 'reason': refusal.reason, 'refund_pending': true });
+}
+
+// Take one copy from stock atomically after a HIVE-paid delivery (a product with no count is not
+// limited). The HIVE is paid and the gadget delivered, so a buy that raced past the last one is
+// logged for a manual check rather than undone.
+async function takeHiveStock(product, req) {
+	try {
+		const reserved = await gadgetRules.reserveStock(db, product, 1);
+		if (!reserved.ok) console.log('!!! gadget HIVE buy OVERSOLD ' + product.name + ' for ' + req.params.user + ' trx ' + req.params.trxID + ' (check stock by hand)');
+	} catch (err) {
+		console.log('!!! gadget HIVE buy: stock not updated for ' + product.name + ' (' + req.params.user + ') - ' + (err && err.message));
+	}
+}
+
 async function performBuyHiveTrx(req){
 	
 	let user = req.params.user;
@@ -4267,10 +4312,8 @@ async function performBuyHiveTrx(req){
 		return ({'error': 'Product not found'});
 		
 	}
-	// the same purchase rules as an AFIT buy (sale window, stock, max_per_user, requirements),
-	// before the HIVE payment is used
-	const verdict = await gadgetRules.purchaseCheck(db, String(user), product, 1, gadgetRuleDeps, Date.now());
-	if (!verdict.ok) return ({'error': verdict.error, 'reason': verdict.reason, 'product_id': String(product._id)});
+	// the same purchase rules as an AFIT buy (sale window, stock, max_per_user, requirements)
+	const refusal = await hiveOrderRefusal(user, [product]);
 	
 	//check if query has already been verified
 	let matchingEntries = await db.collection('gadget_transactions_hive').find(
@@ -4311,9 +4354,10 @@ async function performBuyHiveTrx(req){
 	//ensure proper transaction
 	let ver_trx = await utils.verifyGadgetPayTransaction(req.params.user, req.params.gadget, item_price, item_price_alt, 'buy-gadget', req.params.trxID, req.params.bchain, db);
 	if (!ver_trx || !ver_trx.success){
-		return ({status: 'error'});
+		return refusal || ({status: 'error'});
 		
 	}
+	if (refusal) return await refuseHiveOrder(req, refusal, ver_trx, [String(product._id)]);
 	
 	
 	product.provider = 'actifit';
@@ -4400,15 +4444,7 @@ async function performBuyHiveTrx(req){
 	// a limited badge that comes with the gadget (never throws; a failure is logged)
 	await gadgetExtras.grantPurchaseBadge(db, user, product, badges);
 
-	// take it from stock atomically (a product with no count is not limited). The HIVE is
-	// already paid and the gadget delivered, so a buy that raced past the last one is logged
-	// for a manual check rather than undone.
-	try {
-		const reserved = await gadgetRules.reserveStock(db, product, 1);
-		if (!reserved.ok) console.log('!!! gadget HIVE buy OVERSOLD ' + product.name + ' for ' + user + ' trx ' + req.params.trxID + ' (check stock by hand)');
-	} catch (err) {
-		console.log('!!! gadget HIVE buy: stock not updated for ' + product.name + ' (' + user + ') - ' + (err && err.message));
-	}
+	await takeHiveStock(product, req);
 	
 	return ({'status': 'Success'});
 }
@@ -4762,12 +4798,14 @@ async function performMultiBuyHiveTrx(req){
 	let products_tot_price_afit = 0;
 	let products_tot_hive_price = 0;
 	let products_tot_hive_price_alt = 0;
+	const orderProducts = [];
 	for (let i=0;i<product_ids.length;i++){
 		//fetch product info
 		let product = await grabProductInfo (product_ids[i]);
 		if (!product){
 			return ({'error': 'Product not found'});
 		}
+		orderProducts.push(product);
 		let price_options = product.price;
 		let price_options_count = price_options.length;
 		let item_price = 0;
@@ -4792,6 +4830,9 @@ async function performMultiBuyHiveTrx(req){
 		
 	}
 	
+	// the same purchase rules as an AFIT buy, for the whole order
+	const refusal = await hiveOrderRefusal(user, orderProducts);
+
 	//check if query has already been verified
 	let matchingEntries = await db.collection('gadget_transactions_hive').find(
 		{
@@ -4815,11 +4856,13 @@ async function performMultiBuyHiveTrx(req){
 	let ver_trx = await utils.verifyGadgetPayTransaction(req.params.user, req.params.gadgets, products_tot_hive_price, products_tot_hive_price_alt, 'buy-gadget', req.params.trxID, req.params.bchain, db);
 	if (!ver_trx || !ver_trx.success){
 		console.log(ver_trx);
-		return ({status: 'error'});
+		return refusal || ({status: 'error'});
 		;
 	}
 	
 	
+	if (refusal) return await refuseHiveOrder(req, refusal, ver_trx, product_ids);
+
 	let provider = 'actifit';
 	
 	//perform transaction
@@ -4924,26 +4967,9 @@ async function performMultiBuyHiveTrx(req){
 			return ({'error': 'Error performing buy action. DB storing issue'});
 			;
 		}
-		// Decrease product available count
-		product.count = parseInt(product.count) - 1;
-
-		// Extreme case
-		if (product.count < 0) {
-			product.count = 0;
-		}
-
-		try {
-			// Replace .save() with .replaceOne()
-			// We filter by _id to target this specific product
-			let trans = await db.collection('products').replaceOne(
-				{ _id: product._id }, 
-				product, 
-				{ upsert: true }
-			);
-			console.log('success updating product count');
-		} catch (err) {
-			console.error('Error updating product count:', err);
-		}
+		// a limited badge that comes with the gadget (never throws), then stock (atomic)
+		await gadgetExtras.grantPurchaseBadge(db, user, product, badges);
+		await takeHiveStock(product, req);
 		
 	}
 	
@@ -5900,11 +5926,12 @@ app.get('/claimBadge/', checkHdrs, async function (req, res) {
 					const lim = badges.parseBadge(req.query.badge).limited;
 					const inWindow = Date.now() >= Date.parse(lim.from) && Date.now() <= Date.parse(lim.until) + badges.CLAIM_GRACE_MS;
 					verdict = inWindow && await gadgetExtras.ownsBadgeProduct(db, req.query.user, req.query.badge)
-						? { ok: true } : { ok: false, reason: inWindow ? 'requirements' : 'closed' };
+						? { ok: true, purchase: true } : { ok: false, reason: inWindow ? 'requirements' : 'closed' };
 				}
 				if (!verdict.ok) return res.send({status: 'error', reason: verdict.reason});
 				await db.collection('user_badges').insertOne({
 					user: req.query.user, badge: req.query.badge, date_claimed: new Date(),
+					...(verdict.purchase ? { source: 'purchase_claim' } : {}),
 				});
 				return res.send({status: 'success', user: req.query.user, badge: req.query.badge});
 			}catch(err){
@@ -7895,8 +7922,8 @@ async function performActivateMultiTrxLocked(req){
 	// transaction is used, so a refusal does not burn it)
 	const cap = await gadgetRules.activeCapCheck(db, user, String(gadgets).split('-').length, parseInt(config.gadget_max_active_per_user));
 	if (!cap.ok) return ({'error': cap.error, 'reason': cap.reason});
-	const friendErr = await giftFriendError(String(gadgets).split('-'), req.params.benefic);
-	if (friendErr) return friendErr;
+	const plan = await activationPlan(user, String(gadgets).split('-'), req.params.benefic);
+	if (plan.error) return plan;
 
 	console.log('activateGadget');
 	let ver_trx = await utils.verifyGadgetTransaction(user, gadgets, 'activate-gadget', req.params.trxID, req.params.bchain, db, req.params.benefic || '');
@@ -7912,17 +7939,14 @@ async function performActivateMultiTrxLocked(req){
 	for (let i = 0; i < gadget_entries.length; i++) {
 		// Find item to activate and proceed activating
 		let gadget = new ObjectId(gadget_entries[i]);
-		let gadget_match = await db.collection('user_gadgets').findOne({ 
-			user: user, 
-			gadget: gadget, 
-			status: "bought" 
-		});
+		const isGift = plan.giftIds.has(gadget_entries[i]);
+		let gadget_match = await boughtRowFor(user, gadget, isGift && !!req.params.benefic);
 
 		if (gadget_match) {
 			gadget_match.status = "active";
 			gadget_match.last_updated = new Date(); // Good practice to track activation time
 
-			if (req.params.benefic) {
+			if (req.params.benefic && !isGift) {
 				gadget_match.benefic = req.params.benefic;
 			}
 
@@ -7973,8 +7997,8 @@ app.get('/activateMultiGadget/:user/:gadgets/:blockNo/:trxID/:bchain/:benefic?',
 
 // The friend part of switching on a bought gadget with a friend (benefic). Any product but a
 // gift_pair names the friend as beneficiary, as before. A gift_pair gives the friend their own
-// copy and a gift notice instead, and the buyer's row keeps the friend as `gifted_to`, not as
-// `benefic` (so no beneficiary boost on top). The copy is active only if the friend is under
+// copy and a gift notice instead, and the buyer's row keeps the friend as `gifted_to`; it never
+// gets `benefic` (activationPlan), so no beneficiary boost on top. The copy is active only if the friend is under
 // their active cap and has no active copy of that gadget (the voter consumes one row per
 // gadget), else it waits as bought. A gift copy itself never gives another: no chaining.
 // Called after the row is saved as active, so it never throws.
@@ -7987,7 +8011,6 @@ async function gadgetFriendPart(user, row, benefic) {
 			return;
 		}
 		const friend = gadgetExtras.giftFriend(benefic);
-		await db.collection('user_gadgets').updateOne({ _id: row._id }, { $unset: { benefic: '' } });
 		if (!friend || row.source === 'gift') return;
 		const cap = await gadgetRules.activeCapCheck(db, friend, 1, parseInt(config.gadget_max_active_per_user));
 		const twin = await db.collection('user_gadgets').findOne({ user: { $in: [friend, '@' + friend] }, gadget: row.gadget, status: 'active' });
@@ -8002,13 +8025,37 @@ async function gadgetFriendPart(user, row, benefic) {
 	}
 }
 
-// A gift_pair gadget can only be switched on with a friend that can be a Hive account (checked
-// before the signed transaction is used). An error answer, or null when fine.
-async function giftFriendError(gadgetIds, benefic) {
-	if (!benefic) return null;
+// Checked before the signed transaction is used. Refuses: a gadget the user already has active
+// (the voter consumes one active row per gadget, so a second would boost twice) or listed twice;
+// for a gift_pair switched on with a friend, a friend name that cannot be a Hive account, or
+// holding only gift copies (a gift is not given on). An error answer, or { giftIds }: the ids
+// that are gift_pair products, whose rows never get `benefic`.
+async function activationPlan(user, gadgetIds, benefic) {
+	if (new Set(gadgetIds).size !== gadgetIds.length) return { 'error': 'This gadget is already active', 'reason': 'already_active' };
 	const ids = gadgetIds.map((id) => new ObjectId(id));
-	const gift = await db.collection('products').findOne({ _id: { $in: ids }, gift_pair: true });
-	return gift && !gadgetExtras.giftFriend(benefic) ? { 'error': 'Friend account name is not valid', 'reason': 'invalid' } : null;
+	const owner = { $in: [user, '@' + user] };
+	if (await db.collection('user_gadgets').findOne({ user: owner, gadget: { $in: ids }, status: 'active' })) {
+		return { 'error': 'This gadget is already active', 'reason': 'already_active' };
+	}
+	const gifts = await db.collection('products').find({ _id: { $in: ids }, gift_pair: true }, { projection: { _id: 1 } }).toArray();
+	const giftIds = new Set(gifts.map((g) => String(g._id)));
+	if (benefic && giftIds.size) {
+		if (!gadgetExtras.giftFriend(benefic)) return { 'error': 'Friend account name is not valid', 'reason': 'invalid' };
+		for (const g of gifts) {
+			if (!(await db.collection('user_gadgets').findOne({ user, gadget: g._id, status: 'bought', source: { $ne: 'gift' } }))) {
+				return { 'error': 'A gadget you were given cannot be gifted on', 'reason': 'invalid' };
+			}
+		}
+	}
+	return { giftIds };
+}
+
+// The bought row to switch on: the user's own copy when it is gifted to a friend, otherwise a
+// gift copy first (so the own copy stays available to gift).
+async function boughtRowFor(user, gadget, gifting) {
+	const q = { user, gadget, status: 'bought' };
+	return (await db.collection('user_gadgets').findOne({ ...q, source: gifting ? { $ne: 'gift' } : 'gift' }))
+		|| (gifting ? null : await db.collection('user_gadgets').findOne(q));
 }
 
 /* activates one bought gadget, once its activate-gadget transaction is in verified_tx */
@@ -8028,8 +8075,9 @@ async function performActivateTrxLocked(req){
 	const cap = await gadgetRules.activeCapCheck(db, user, 1, parseInt(config.gadget_max_active_per_user));
 	if (!cap.ok) return ({'error': cap.error, 'reason': cap.reason});
 	if (!ObjectId.isValid(gadget)) return ({'error': 'Product not found'});
-	const friendErr = await giftFriendError([gadget], req.params.benefic);
-	if (friendErr) return friendErr;
+	const plan = await activationPlan(user, [gadget], req.params.benefic);
+	if (plan.error) return plan;
+	const isGift = plan.giftIds.has(String(gadget));
 
 	console.log('activateGadget');
 	let ver_trx = await utils.verifyGadgetTransaction(user, gadget, 'activate-gadget', req.params.trxID, req.params.bchain, db, req.params.benefic || '');
@@ -8041,17 +8089,13 @@ async function performActivateTrxLocked(req){
 	
 	// find item to activate and proceed activating
 	gadget = new ObjectId(gadget);
-	let gadget_match = await db.collection('user_gadgets').findOne({ 
-		user: user, 
-		gadget: gadget, 
-		status: "bought" 
-	});
+	let gadget_match = await boughtRowFor(user, gadget, isGift && !!req.params.benefic);
 
 	if (gadget_match) {
 		gadget_match.status = "active";
 		gadget_match.last_updated = new Date();
 
-		if (req.params.benefic) {
+		if (req.params.benefic && !isGift) {
 			gadget_match.benefic = req.params.benefic;
 		}
 

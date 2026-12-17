@@ -214,6 +214,16 @@ Challenge', level: 1, count: 1}` needs a finish of `product.arena_requirement.ch
 Keep `level` on any new requirement item: Android v0.18.0 reads it on items it does not know,
 and without it the whole market list fails to load.
 
+Activation (`activationPlan`, before the signed transaction is used) refuses a gadget the user
+already has active, or listed twice (`already_active`): the voter consumes ONE active row per
+gadget, so a second active copy would boost twice. A gift copy is never given on (no chaining),
+the self check ignores case/`@`/spaces, and a gift_pair row never gets `benefic` (the friend is
+`gifted_to`). The friend's copy is active only if they are under their cap and have no active
+copy of it, else it waits as bought. HIVE-paid buys (`/buyGadgetHive*`, `/buyMultiGadgetHive*`)
+follow the same purchase rules; the HIVE is already sent when they are called, so a refused
+order whose payment is verified is recorded in `gadget_transactions_hive` with
+`status: 'refused', refund_pending: true` (refund by hand) and answers `refund_pending`.
+
 ## Gemini (AI) — the key lives only here
 
 `ai_proxy.js` serves the apps' AI features (`/ai/chat`, `/ai/workoutPlan`,
