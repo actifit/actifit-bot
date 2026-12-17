@@ -12,6 +12,7 @@ const afitBalance = require('./afit_balance');
 const adReward = require('./ad_reward');
 const badges = require('./badges');
 const gadgetRules = require('./gadget_rules');
+const gadgetExtras = require('./gadget_extras');
 const badgeClaims = require('./badge_claims');
 const threespeakUpload = require('./threespeak_upload');
 const aiProxy = require('./ai_proxy');
@@ -5301,6 +5302,8 @@ async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
 				return refunded ? ({'error': error, 'delivered': delivered}) : ({'error': error + '.' + REFUND_PENDING, 'delivered': delivered, 'refund_pending': true});
 			}
 			delivered.push(String(items[i].product_id));
+			// a limited badge that comes with the gadget (never throws; a failure is logged)
+			await gadgetExtras.grantPurchaseBadge(db, user, items[i].product, badges);
 		}
 	} catch (err) {
 		// not expected (deliverGadget does not throw), but if anything does, the answer still
@@ -5328,6 +5331,13 @@ function gadgetOrderGroups(items) {
 const gadgetRuleDeps = {
 	getRank: async (user) => gadgetRules.rankFrom(await calcRank({ params: { user: user }, query: {} }, '')),
 	getBalance: async (user) => parseFloat(await afitBalance.readBalance(db, user)),
+	// finished that Arena round, by the finisher-badge rule; false until it is resolved
+	arenaFinished: async (user, id) => {
+		const ch = await db.collection('challenges').findOne({ id });
+		const resolution = ch && await db.collection('challenge_resolutions').findOne({ challenge_id: id });
+		if (!resolution) return false;
+		return arenaSpotlight.finishersOf(ch, resolution).includes(String(user).replace(/^@/, '').toLowerCase());
+	},
 };
 
 /* Whether a user may buy one of a product right now, and if not why (the same rules as the
@@ -6036,7 +6046,8 @@ app.get('/professionals', async function (req, res) {
 app.get('/products', async function (req, res) {
 	var productsList; 
 	productsList = await db.collection('products').find({active:true}).sort({name: -1}).toArray();
-    res.send(productsList);
+	// a product whose sale has not started is not listed yet (gadget_extras.js)
+    res.send(gadgetExtras.listedProducts(productsList));
 });
 
 /* end point for returning current top AFIT token holders */
@@ -7880,6 +7891,8 @@ async function performActivateMultiTrxLocked(req){
 	// transaction is used, so a refusal does not burn it)
 	const cap = await gadgetRules.activeCapCheck(db, user, String(gadgets).split('-').length, parseInt(config.gadget_max_active_per_user));
 	if (!cap.ok) return ({'error': cap.error, 'reason': cap.reason});
+	const friendErr = await giftFriendError(String(gadgets).split('-'), req.params.benefic);
+	if (friendErr) return ({'error': friendErr});
 
 	console.log('activateGadget');
 	let ver_trx = await utils.verifyGadgetTransaction(user, gadgets, 'activate-gadget', req.params.trxID, req.params.bchain, db, req.params.benefic || '');
@@ -7907,17 +7920,6 @@ async function performActivateMultiTrxLocked(req){
 
 			if (req.params.benefic) {
 				gadget_match.benefic = req.params.benefic;
-				
-				// Send notification
-				utils.sendNotification(
-					db, 
-					req.params.benefic.replace('@', ''), 
-					user, 
-					'gadget_beneficiary', 
-					'friendship', 
-					'User ' + user + ' has set you as reward beneficiary for one of their gadgets!', 
-					'https://actifit.io/' + user
-				);
 			}
 
 			try {
@@ -7928,6 +7930,7 @@ async function performActivateMultiTrxLocked(req){
 					{ upsert: true }
 				);
 				console.log('Successfully activated gadget: ' + gadget_entries[i]);
+				if (req.params.benefic) await gadgetFriendPart(user, gadget_match, req.params.benefic);
 			} catch (saveErr) {
 				console.error('Error saving gadget status:', saveErr);
 			}
@@ -7964,6 +7967,37 @@ app.get('/activateMultiGadget/:user/:gadgets/:blockNo/:trxID/:bchain/:benefic?',
 	
 });
 
+// The friend part of switching on a bought gadget with a friend (benefic). A gift_pair
+// product gives the friend their own active copy and a gift notice; any other product names
+// the friend as beneficiary, as before. Called after the row is saved as active, so it never
+// throws: the activation itself has already succeeded.
+async function gadgetFriendPart(user, row, benefic) {
+	try {
+		const product = await db.collection('products').findOne({ _id: row.gadget });
+		if (!gadgetExtras.isGiftPair(product)) {
+			utils.sendNotification(db, benefic.replace('@', ''), user, 'gadget_beneficiary', 'friendship',
+				'User ' + user + ' has set you as reward beneficiary for one of their gadgets!', 'https://actifit.io/' + user);
+			return;
+		}
+		const friend = gadgetExtras.giftFriend(benefic);
+		if (friend && await gadgetExtras.giveGiftCopy(db, user, row, friend)) {
+			utils.sendNotification(db, friend, user, 'gadget_gift', 'friendship',
+				gadgetExtras.giftNotice(user, product, row.span), 'https://actifit.io/market');
+		}
+	} catch (err) {
+		console.log('gadget friend part: ' + user + ' -> ' + benefic + ' row ' + row._id + ' NOT done (manual fix needed) - ' + (err && err.message));
+	}
+}
+
+// A gift_pair gadget can only be switched on with a friend that can be a Hive account (checked
+// before the signed transaction is used). An error message, or null when fine.
+async function giftFriendError(gadgetIds, benefic) {
+	if (!benefic) return null;
+	const ids = gadgetIds.map((id) => new ObjectId(id));
+	const gift = await db.collection('products').findOne({ _id: { $in: ids }, gift_pair: true });
+	return gift && !gadgetExtras.giftFriend(benefic) ? 'Friend account name is not valid' : null;
+}
+
 /* activates one bought gadget, once its activate-gadget transaction is in verified_tx */
 async function performActivateTrx(req){
 	return withGadgetActivateLock(req.params.user, () => performActivateTrxLocked(req));
@@ -7980,6 +8014,9 @@ async function performActivateTrxLocked(req){
 	
 	const cap = await gadgetRules.activeCapCheck(db, user, 1, parseInt(config.gadget_max_active_per_user));
 	if (!cap.ok) return ({'error': cap.error, 'reason': cap.reason});
+	if (!ObjectId.isValid(gadget)) return ({'error': 'Product not found'});
+	const friendErr = await giftFriendError([gadget], req.params.benefic);
+	if (friendErr) return ({'error': friendErr});
 
 	console.log('activateGadget');
 	let ver_trx = await utils.verifyGadgetTransaction(user, gadget, 'activate-gadget', req.params.trxID, req.params.bchain, db, req.params.benefic || '');
@@ -8003,17 +8040,6 @@ async function performActivateTrxLocked(req){
 
 		if (req.params.benefic) {
 			gadget_match.benefic = req.params.benefic;
-			
-			// also send notification to the beneficiary
-			utils.sendNotification(
-				db, 
-				req.params.benefic.replace('@', ''), 
-				user, 
-				'gadget_beneficiary', 
-				'friendship', 
-				'User ' + user + ' has set you as reward beneficiary for one of their gadgets!', 
-				'https://actifit.io/' + user
-			);
 		}
 
 		try {
@@ -8023,6 +8049,7 @@ async function performActivateTrxLocked(req){
 				gadget_match, 
 				{ upsert: true }
 			);
+			if (req.params.benefic) await gadgetFriendPart(user, gadget_match, req.params.benefic);
 			
 			// Only report success after the DB write is confirmed
 			return ({ 'status': 'success' });

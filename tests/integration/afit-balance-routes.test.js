@@ -403,6 +403,102 @@ const pub = (k) => k.createPublic().toString();
 			});
 		});
 
+		describe('holiday features: purchase badge, gift copies, listing, Arena requirement', () => {
+			const act = (id, trx, benefic) => request(app).get('/activateGadget/alice/' + id + '/1/' + trx + '/HIVE' + (benefic ? '/' + encodeURIComponent(benefic) : '')).set('X-Forwarded-For', ip());
+			const actMulti = (ids, trx, benefic) => request(app).get('/activateMultiGadget/alice/' + ids.join('-') + '/1/' + trx + '/HIVE/' + encodeURIComponent(benefic)).set('X-Forwarded-For', ip());
+			const frosty = () => gadget({ name: 'Frosty Friend', gift_pair: true, max_per_user: 3,
+				benefits: { time_span: 3, time_unit: 'activity reports', boosts: [{ boost_unit: 'AFIT', boost_type: 'percent_reward', boost_amount: 25, boost_beneficiary: 'self' }] } });
+			const bought = (p) => ({ _id: new ObjectId(), user: 'alice', gadget: p._id, gadget_name: p.name, gadget_level: 1, product_type: 'ingame', status: 'bought', span: 3, span_unit: 'activity reports', consumed: 0, posts_consumed: [] });
+			beforeEach(async () => {
+				for (const c of ['user_badges', 'challenges', 'challenge_resolutions']) await db.collection(c).deleteMany({});
+				utils.sendNotification.mockClear();
+			});
+
+			test('a gadget with grants_badge gives that purchase badge once; a non-purchase badge is never given', async () => {
+				const yule = gadget({ name: 'Yule Log', grants_badge: 'yule_log_2026', max_per_user: 2 });
+				const odd = gadget({ name: 'Odd', grants_badge: 'endorphin_rush' });
+				await db.collection('products').insertMany([yule, odd]);
+				await setBal('alice', 500);
+				expect((await buy('alice', yule._id, 'trxY1')).body.status).toBe('Success');
+				expect((await buy('alice', yule._id, 'trxY2')).body.status).toBe('Success');
+				expect((await buy('alice', odd._id, 'trxY3')).body.status).toBe('Success');
+				const rows = await db.collection('user_badges').find({ user: 'alice' }).toArray();
+				expect(rows.map((r) => [r.badge, r.source])).toEqual([['yule_log_2026', 'purchase']]);
+			});
+
+			test('a gift_pair gadget switched on with a friend gives the friend an active copy and a gift notice', async () => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				const row = bought(p);
+				await db.collection('user_gadgets').insertOne(row);
+				expect((await act(p._id, 'trxF1', '@Bob')).body).toEqual({ status: 'success' });
+				const mine = await db.collection('user_gadgets').findOne({ _id: row._id });
+				expect(mine).toMatchObject({ status: 'active', benefic: '@Bob' });
+				const gift = await db.collection('user_gadgets').find({ user: 'bob' }).toArray();
+				expect(gift).toHaveLength(1);
+				expect(gift[0]).toMatchObject({ gadget: p._id, status: 'active', source: 'gift', gifted_by: 'alice', gift_of: row._id, span: 3, consumed: 0 });
+				expect(utils.sendNotification).toHaveBeenCalledTimes(1);
+				expect(utils.sendNotification.mock.calls[0].slice(1)).toEqual(['bob', 'alice', 'gadget_gift', 'friendship',
+					'@alice sent you a Frosty Friend! It is active now: +25% AFIT on your next 3 reports.', 'https://actifit.io/market']);
+			});
+
+			test('the multi route gives the gift copy too; a friend name that cannot be a Hive account is refused before the transaction is used', async () => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertOne(bought(p));
+				utils.verifyGadgetTransaction.mockClear();
+				expect((await act(p._id, 'trxF2', 'no way!')).body).toEqual({ error: 'Friend account name is not valid' });
+				expect(utils.verifyGadgetTransaction).not.toHaveBeenCalled();
+				expect((await actMulti([p._id], 'trxF3', 'carol')).body).toEqual({ status: 'success' });
+				expect(await db.collection('user_gadgets').countDocuments({ user: 'carol', source: 'gift', status: 'active' })).toBe(1);
+			});
+
+			test('any other gadget with a friend still only names the beneficiary (no copy)', async () => {
+				const p = gadget({ name: 'Friend Boost' });
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertOne(bought(p));
+				expect((await act(p._id, 'trxF4', 'bob')).body).toEqual({ status: 'success' });
+				expect(await db.collection('user_gadgets').countDocuments({ user: 'bob' })).toBe(0);
+				expect(utils.sendNotification.mock.calls[0][3]).toBe('gadget_beneficiary');
+			});
+
+			test('a gift copy does not use up the friend\'s own max_per_user', async () => {
+				const p = gadget({ name: 'Frosty Friend', gift_pair: true, max_per_user: 1 });
+				await db.collection('products').insertOne(p);
+				await db.collection('user_gadgets').insertOne({ user: 'alice', gadget: p._id, status: 'active', source: 'gift', gifted_by: 'bob' });
+				await setBal('alice', 500);
+				expect((await buy('alice', p._id, 'trxF5')).body.status).toBe('Success');
+				expect((await buy('alice', p._id, 'trxF6')).body.reason).toBe('max_per_user');
+			});
+
+			test('/products leaves out a product whose sale has not started, and keeps one whose sale ended', async () => {
+				const DAY = 24 * 3600 * 1000;
+				const soon = gadget({ name: 'Soon', sale_start: new Date(Date.now() + DAY).toISOString() });
+				const now = gadget({ name: 'Now', sale_start: new Date(Date.now() - DAY).toISOString() });
+				const over = gadget({ name: 'Over', specialevent: true, sale_end: new Date(Date.now() - DAY).toISOString() });
+				await db.collection('products').insertMany([soon, now, over]);
+				const names = (await request(app).get('/products')).body.map((x) => x.name).sort();
+				expect(names).toEqual(['Now', 'Over']);
+			});
+
+			test('an Arena Challenge requirement needs a finish of the named round (finisher-badge rule)', async () => {
+				const belt = gadget({ name: 'Hold Strong Belt', requirements: [{ item: 'Arena Challenge', level: 1, count: 1 }],
+					arena_requirement: { challenge_id: 'def_hold_strong' } });
+				const loose = gadget({ name: 'Loose', requirements: [{ item: 'Arena Challenge', level: 1, count: 1 }] });
+				await db.collection('products').insertMany([belt, loose]);
+				const check = async (id, user = 'alice') => (await request(app).get('/productBuyCheck/' + user + '/' + id).set('X-Forwarded-For', ip())).body;
+				await db.collection('challenges').insertOne({ id: 'def_hold_strong', scoring: { metric: 'routine_sessions', rule: 'threshold', threshold: 10 } });
+				// not resolved yet: refused as requirements, nothing to buy with
+				expect(await check(belt._id)).toMatchObject({ ok: false, reason: 'requirements' });
+				await db.collection('challenge_resolutions').insertOne({ challenge_id: 'def_hold_strong',
+					settlePayload: { standings: [{ entity: 'alice', score_verified: 10 }, { entity: 'bob', score_verified: 9 }] } });
+				expect(await check(belt._id)).toEqual({ ok: true });
+				expect(await check(belt._id, 'bob')).toMatchObject({ ok: false, reason: 'requirements' });
+				// no round named: fail closed
+				expect(await check(loose._id)).toMatchObject({ ok: false, reason: 'requirements_unavailable' });
+			});
+		});
+
 		test.each([
 			['returns false', async () => false],
 			['throws', async () => { throw new Error('refund exploded'); }],

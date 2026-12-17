@@ -201,6 +201,19 @@ per owner. `calcRank` answers a JSON STRING: read it with `gadgetRules.rankFrom`
 stored as numeric strings are enforced (and stored back as numbers on the first buy);
 user_gadgets queries match both `user` and legacy `@user`.
 
+Holiday 2026 features (`gadget_extras.js`): `/products` leaves out a product whose
+`sale_start` is still ahead (an ended one stays listed: owners activate copies from the
+market). A product with `grants_badge` gives that limited badge on delivery, only if
+badges.js marks it `granted: 'purchase'` (such a badge is never claimable). A `gift_pair`
+product switched on with a friend gives the friend their own ACTIVE copy (`source: 'gift'`,
+`gifted_by`, `gift_of` = the buyer's row, one per row) and a `gadget_gift` notice; the
+friend name must look like a Hive account (checked before the transaction is used). Gift
+copies do not count toward the friend's `max_per_user`. A requirement `{item: 'Arena
+Challenge', level: 1, count: 1}` needs a finish of `product.arena_requirement.challenge_id`
+(finisher-badge rule, `arena_spotlight.finishersOf`, false until resolved; no id = refused).
+Keep `level` on any new requirement item: Android v0.18.0 reads it on items it does not know,
+and without it the whole market list fails to load.
+
 ## Gemini (AI) — the key lives only here
 
 `ai_proxy.js` serves the apps' AI features (`/ai/chat`, `/ai/workoutPlan`,
