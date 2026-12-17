@@ -483,9 +483,9 @@ const pub = (k) => k.createPublic().toString();
 				await db.collection('user_gadgets').insertMany([r1, r2]);
 				utils.verifyGadgetTransaction.mockClear();
 				expect((await actMulti([p._id, p._id], 'trxD1', 'bob')).body).toEqual({ error: 'This gadget is already active', reason: 'already_active' });
-				expect((await act(p._id, 'trxD2')).body).toEqual({ status: 'success' });
+				expect((await act(p._id, 'trxD2', 'bob')).body).toEqual({ status: 'success' });
 				expect(utils.verifyGadgetTransaction).toHaveBeenCalledTimes(1);
-				expect((await act(p._id, 'trxD3')).body).toEqual({ error: 'This gadget is already active', reason: 'already_active' });
+				expect((await act(p._id, 'trxD3', 'carol')).body).toEqual({ error: 'This gadget is already active', reason: 'already_active' });
 				expect(utils.verifyGadgetTransaction).toHaveBeenCalledTimes(1);
 			});
 
@@ -508,6 +508,25 @@ const pub = (k) => k.createPublic().toString();
 				expect((await act(p2._id, 'trxS2')).body).toEqual({ status: 'success' });
 				expect((await db.collection('user_gadgets').findOne({ _id: gift2._id })).status).toBe('active');
 				expect((await db.collection('user_gadgets').findOne({ _id: own2._id })).status).toBe('bought');
+			});
+
+			test('a bought copy of a friend gadget needs a friend; only a received gift copy switches on alone', async () => {
+				const p = frosty();
+				await db.collection('products').insertOne(p);
+				const own = bought(p);
+				await db.collection('user_gadgets').insertOne(own);
+				utils.verifyGadgetTransaction.mockClear();
+				const refused = { error: 'Choose a friend to share this gadget with', reason: 'friend_required' };
+				expect((await act(p._id, 'trxR1')).body).toEqual(refused);
+				expect((await actMulti([p._id], 'trxR2', '')).body).toEqual(refused);
+				expect(utils.verifyGadgetTransaction).not.toHaveBeenCalled();
+				expect((await db.collection('user_gadgets').findOne({ _id: own._id })).status).toBe('bought');
+				// a received copy alongside: switched on alone, the received copy is the one used
+				const gift = { ...bought(p), source: 'gift', gifted_by: 'bob', gift_of: new ObjectId() };
+				await db.collection('user_gadgets').insertOne(gift);
+				expect((await act(p._id, 'trxR3')).body).toEqual({ status: 'success' });
+				expect((await db.collection('user_gadgets').findOne({ _id: gift._id })).status).toBe('active');
+				expect((await db.collection('user_gadgets').findOne({ _id: own._id })).status).toBe('bought');
 			});
 
 			test.each(['ALICE', ' alice', '@Alice'])('the buyer cannot gift to themselves by writing their name as %j', async (name) => {
@@ -606,7 +625,9 @@ const pub = (k) => k.createPublic().toString();
 				// a refused paid order, then a real one: only the real one is a purchase
 				expect((await buyHive([soon._id], kind + 'U2')).body).toMatchObject({ refund_pending: true });
 				expect((await buyHive([free._id], kind + 'U3')).body).toEqual({ status: 'Success' });
-				const listed = (await request(app).get('/gadgetPurchaseTrx').set('X-Forwarded-For', ip())).body.map((x) => x.trxID);
+				// an explicit start (the route's default is the server's LOCAL date, which can be a day ahead of UTC)
+				const since = new Date(Date.now() - 3 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+				const listed = (await request(app).get('/gadgetPurchaseTrx?startDate=' + since).set('X-Forwarded-For', ip())).body.map((x) => x.trxID);
 				expect(listed).toContain(kind + 'U3');
 				expect(listed).not.toContain(kind + 'U2');
 				// a retry of a refused order whose record was lost still says a refund is due

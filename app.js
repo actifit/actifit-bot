@@ -8064,7 +8064,8 @@ async function gadgetFriendPart(user, row, benefic) {
 // Checked before the signed transaction is used. Refuses: a gadget the user already has active
 // (the voter consumes one active row per gadget, so a second would boost twice) or listed twice;
 // for a gift_pair switched on with a friend, a friend name that cannot be a Hive account, or
-// holding only gift copies (a gift is not given on). An error answer, or { giftIds }: the ids
+// holding only gift copies (a gift is not given on); without a friend, a copy the user bought
+// (friend_required: only a received gift copy switches on alone). An error answer, or { giftIds }: the ids
 // that are gift_pair products, whose rows never get `benefic`.
 async function activationPlan(user, gadgetIds, benefic) {
 	if (new Set(gadgetIds).size !== gadgetIds.length) return { 'error': 'This gadget is already active', 'reason': 'already_active' };
@@ -8075,12 +8076,13 @@ async function activationPlan(user, gadgetIds, benefic) {
 	}
 	const gifts = await db.collection('products').find({ _id: { $in: ids }, gift_pair: true }, { projection: { _id: 1 } }).toArray();
 	const giftIds = new Set(gifts.map((g) => String(g._id)));
-	if (benefic && giftIds.size) {
-		if (!gadgetExtras.giftFriend(benefic)) return { 'error': 'Friend account name is not valid', 'reason': 'invalid' };
-		for (const g of gifts) {
-			if (!(await db.collection('user_gadgets').findOne({ user, gadget: g._id, status: 'bought', source: { $ne: 'gift' } }))) {
-				return { 'error': 'A gadget you were given cannot be gifted on', 'reason': 'invalid' };
-			}
+	if (benefic && giftIds.size && !gadgetExtras.giftFriend(benefic)) return { 'error': 'Friend account name is not valid', 'reason': 'invalid' };
+	// with a friend the user's own copy is shared; alone, only a copy they were given switches on
+	// (a bought copy is always shared, a received one never given on)
+	for (const g of gifts) {
+		if (!(await db.collection('user_gadgets').findOne({ user, gadget: g._id, status: 'bought', source: benefic ? { $ne: 'gift' } : 'gift' }))) {
+			return benefic ? { 'error': 'A gadget you were given cannot be gifted on', 'reason': 'invalid' }
+				: { 'error': 'Choose a friend to share this gadget with', 'reason': 'friend_required' };
 		}
 	}
 	return { giftIds };
