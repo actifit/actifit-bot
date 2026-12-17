@@ -216,7 +216,8 @@ and without it the whole market list fails to load.
 
 Activation (`activationPlan`, before the signed transaction is used) refuses a gadget the user
 already has active, or listed twice (`already_active`): the voter consumes ONE active row per
-gadget, so a second active copy would boost twice. A gift copy is never given on (no chaining),
+gadget, so a second active copy would boost twice. A copy the user BOUGHT of a gift_pair gadget needs a friend (`friend_required`); only a
+received gift copy switches on alone. A gift copy is never given on (no chaining),
 the self check ignores case/`@`/spaces, and a gift_pair row never gets `benefic` (the friend is
 `gifted_to`). The friend's copy is active only if they are under their cap and have no active
 copy of it, else it waits as bought. HIVE-paid buys (`/buyGadgetHive*`, `/buyMultiGadgetHive*`)
