@@ -11,6 +11,7 @@ const sessionToken = require('./session_token');
 const afitBalance = require('./afit_balance');
 const adReward = require('./ad_reward');
 const badges = require('./badges');
+const gadgetRules = require('./gadget_rules');
 const badgeClaims = require('./badge_claims');
 const threespeakUpload = require('./threespeak_upload');
 const aiProxy = require('./ai_proxy');
@@ -5129,11 +5130,9 @@ async function runAfitPurchase(user, label, fn) {
 }
 
 // Write one gadget's ledger row and user_gadgets row (its AFIT is already taken). Returns
-// true when delivered; on failure nothing of it is left behind and the caller refunds it.
-// Never throws. The user_gadgets row is the commit point: once it is written the gadget is
-// delivered, and anything after it (the stock count) is bookkeeping - a failure there is
-// logged and the item still counts as delivered, so it is never refunded or reported as an
-// error (a client retry would then buy it again).
+// true when delivered; on failure nothing of it is left behind and the caller refunds it
+// (and gives its reserved stock back). Never throws. The user_gadgets row is the commit
+// point: once it is written the gadget is delivered.
 async function deliverGadget(user, item) {
 	let ledgerRow, userGadgetTrans;
 	try {
@@ -5161,12 +5160,7 @@ async function deliverGadget(user, item) {
 		}
 		return false;
 	}
-	// delivered. Post-delivery bookkeeping must not turn it into a failure.
-	try {
-		await decrementProductCount(item.product._id, 1);
-	} catch (err) {
-		console.log('gadget buy: delivered to ' + user + ' but the stock count of ' + item.product_id + ' was not updated - ' + (err && err.message));
-	}
+	// delivered (its stock was reserved before the AFIT was taken)
 	return true;
 }
 
@@ -5224,13 +5218,54 @@ async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
 	if (items.length < 1) return ({'error': 'Product not found'});
 	const total = items.reduce((sum, it) => sum + it.item_price, 0);
 
+	// on sale, in stock, under the per-user limit and requirements met - checked here, not
+	// only in the website/apps. One check per product, for the quantity in this order.
+	const groups = gadgetOrderGroups(items);
+	for (const g of groups) {
+		const verdict = await gadgetRules.purchaseCheck(db, user, g.product, g.qty, gadgetRuleDeps, Date.now());
+		if (!verdict.ok) return ({'error': verdict.error, 'reason': verdict.reason, 'product_id': g.product_id});
+	}
+
 	// non-binding: the debit below is the real check
 	if ((await afitBalance.readBalance(db, user)) < total) return ({'error': 'Account does not have enough AFIT funds'});
 
 	if (!(await verifyTx())) return verifyFailed;
 
-	const debit = await afitBalance.debitAfit(db, user, total, { context: 'gadget-buy' });
-	if (!debit.ok) return ({'error': 'Account does not have enough AFIT funds'});
+	// take the stock first (atomically, only while enough is left), then the AFIT. Taken
+	// after the transaction is verified: if another buyer takes the last unit in between,
+	// this one is told sold_out (rare: the stock was checked just before)
+	const reserved = [];
+	const releaseReserved = async (qtyOf) => {
+		for (const r of reserved) await gadgetRules.releaseStock(db, r.product._id, qtyOf(r));
+	};
+	for (const g of groups) {
+		let r;
+		try {
+			r = await gadgetRules.reserveStock(db, g.product, g.qty);
+		} catch (err) {
+			console.log('gadget buy: stock reservation failed for ' + user + ' - ' + (err && err.message ? err.message : err));
+			await releaseReserved(x => x.reserved);
+			return ({'error': 'Error performing buy action'});
+		}
+		if (!r.ok) {
+			await releaseReserved(x => x.reserved);
+			return ({'error': gadgetRules.ERRORS.sold_out, 'reason': 'sold_out', 'product_id': g.product_id});
+		}
+		reserved.push({ product: g.product, product_id: g.product_id, reserved: r.reserved });
+	}
+
+	let debit;
+	try {
+		debit = await afitBalance.debitAfit(db, user, total, { context: 'gadget-buy' });
+	} catch (err) {
+		console.log('gadget buy: AFIT debit failed for ' + user + ' - ' + (err && err.message ? err.message : err));
+		await releaseReserved(x => x.reserved);
+		return ({'error': 'Error performing buy action'});
+	}
+	if (!debit.ok) {
+		await releaseReserved(x => x.reserved);
+		return ({'error': 'Account does not have enough AFIT funds'});
+	}
 
 	// From here on, every error answer carries `delivered` (the ids already delivered, possibly
 	// empty): the client drops those from its cart, so a retry does not buy them again.
@@ -5248,6 +5283,9 @@ async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
 			}
 		}
 		refund = { amount, ok };
+		// the stock of every undelivered item goes back too
+		const undelivered = items.slice(delivered.length);
+		await releaseReserved(r => Math.min(r.reserved, undelivered.filter(it => String(it.product_id) === r.product_id).length));
 		if (!ok) console.log('!!! gadget buy REFUND FAILED (manual fix needed) for ' + user + ': ' + amount + ' AFIT for ' + (items.length - delivered.length) + ' undelivered item(s); delivered [' + delivered.join(', ') + ']');
 		return ok;
 	};
@@ -5274,6 +5312,40 @@ async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
 	// the post-debit balance, as a number (what the client shows)
 	return ({'status': 'Success', 'user_tokens': debit.balance});
 }
+
+// One entry per distinct product in an order, with how many of it were asked for.
+function gadgetOrderGroups(items) {
+	const groups = new Map();
+	for (const it of items) {
+		const key = String(it.product_id);
+		if (!groups.has(key)) groups.set(key, { product_id: key, product: it.product, qty: 0 });
+		groups.get(key).qty += 1;
+	}
+	return [...groups.values()];
+}
+
+// How the purchase rules read a user's rank and AFIT balance (for product requirements)
+const gadgetRuleDeps = {
+	getRank: async (user) => gadgetRules.rankFrom(await calcRank({ params: { user: user }, query: {} }, '')),
+	getBalance: async (user) => parseFloat(await afitBalance.readBalance(db, user)),
+};
+
+/* Whether a user may buy one of a product right now, and if not why (the same rules as the
+   buy itself), so the website and apps can show it before the user signs anything. */
+const productBuyCheckRateLimit = rateLimit({ windowMs: 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
+app.get('/productBuyCheck/:user/:product_id', productBuyCheckRateLimit, async function (req, res) {
+	try {
+		const product = await grabProductInfo(req.params.product_id);
+		if (!product) return res.send({ ok: false, reason: 'not_found', error: 'Product not found' });
+		const invalid = gadgetDeliveryError(product) || (gadgetAfitPrice(product) === null ? 'Product price is not valid' : null);
+		if (invalid) return res.send({ ok: false, reason: 'invalid', error: invalid });
+		const verdict = await gadgetRules.purchaseCheck(db, String(req.params.user), product, 1, gadgetRuleDeps, Date.now());
+		res.send(verdict.ok ? { ok: true } : { ok: false, reason: verdict.reason, error: verdict.error });
+	} catch (err) {
+		console.log('productBuyCheck failed - ' + (err && err.message ? err.message : err));
+		res.send({ ok: false, reason: 'requirements_unavailable', error: gadgetRules.ERRORS.requirements_unavailable });
+	}
+});
 
 async function performMultiBuyTrx(req){
 	return runAfitPurchase(req.params.user, 'performMultiBuyTrx', async () => {
@@ -7775,7 +7847,22 @@ app.get("/gadgetBought", async function(req, res) {
   res.send(gadget_match);
 });
 
+// Activation runs one at a time per user, so the active-gadget cap cannot be raced
+async function withGadgetActivateLock(user, fn) {
+	const lock = await acquireUserLock('gadget-activate', String(user), 5000);
+	if (!lock) return ({'error': 'Another gadget action is in progress, please try again', 'reason': 'busy'});
+	try {
+		return await fn();
+	} finally {
+		await lock.release();
+	}
+}
+
 async function performActivateMultiTrx(req){
+	return withGadgetActivateLock(req.params.user, () => performActivateMultiTrxLocked(req));
+}
+
+async function performActivateMultiTrxLocked(req){
 	let user = req.params.user;
 	let gadgets = req.params.gadgets
 	
@@ -7785,6 +7872,15 @@ async function performActivateMultiTrx(req){
 		
 	}
 	
+	// every id must be a valid gadget id, checked before the signed transaction is used
+	// (an invalid one used to throw midway, after some were already switched on)
+	if (!String(gadgets).split('-').every(id => ObjectId.isValid(id))) return ({'error': 'Product not found'});
+
+	// at most gadget_max_active_per_user switched on at once (checked before the signed
+	// transaction is used, so a refusal does not burn it)
+	const cap = await gadgetRules.activeCapCheck(db, user, String(gadgets).split('-').length, parseInt(config.gadget_max_active_per_user));
+	if (!cap.ok) return ({'error': cap.error, 'reason': cap.reason});
+
 	console.log('activateGadget');
 	let ver_trx = await utils.verifyGadgetTransaction(user, gadgets, 'activate-gadget', req.params.trxID, req.params.bchain, db, req.params.benefic || '');
 	console.log(ver_trx);
@@ -7870,6 +7966,10 @@ app.get('/activateMultiGadget/:user/:gadgets/:blockNo/:trxID/:bchain/:benefic?',
 
 /* activates one bought gadget, once its activate-gadget transaction is in verified_tx */
 async function performActivateTrx(req){
+	return withGadgetActivateLock(req.params.user, () => performActivateTrxLocked(req));
+}
+
+async function performActivateTrxLocked(req){
 	let user = req.params.user;
 	let gadget = req.params.gadget;
 	
@@ -7878,6 +7978,9 @@ async function performActivateTrx(req){
 		return ({'error': 'User & friend cannot be the same account'});
 	}
 	
+	const cap = await gadgetRules.activeCapCheck(db, user, 1, parseInt(config.gadget_max_active_per_user));
+	if (!cap.ok) return ({'error': cap.error, 'reason': cap.reason});
+
 	console.log('activateGadget');
 	let ver_trx = await utils.verifyGadgetTransaction(user, gadget, 'activate-gadget', req.params.trxID, req.params.bchain, db, req.params.benefic || '');
 	console.log(ver_trx);
