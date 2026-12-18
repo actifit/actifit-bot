@@ -8709,7 +8709,10 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 		isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
 		log: (m) => utils.log(m, 'api'),
 	}),
-	delegate: (name) => utils.delegateToAccount(name, 10, 'HIVE'),
+	// the signup RC delegation (what utils.delegateToAccount(name, 10, 'HIVE') does), called
+	// directly: delegateRC answers an Error instead of throwing, so judge the result here
+	delegate: async (name) => promoCampaigns.broadcastOk(
+		await utils.delegateRC(config.pay_account, config.pay_account_posting_key, [name], config.rc_delegation_new_signup)),
 	// promo submits need a reCAPTCHA v3 token (signup_with_keys.js judges the score)
 	verifyCaptcha: verifyCaptchaToken,
 	// Meta Conversions API CompleteRegistration; off without meta_capi_token + meta_pixel_id
@@ -8776,7 +8779,7 @@ if (process.env.BOT_THREAD == 'SECOND_API' && config.promo_undelegate_enabled ==
 		// same account and key as the signup delegation (utils.delegateToAccount -> delegateRC)
 		undelegate: async (names) => {
 			const r = await utils.delegateRC(config.pay_account, config.pay_account_posting_key, names, 0);
-			if (!r || r instanceof Error || !r.id) throw new Error('RC undelegation was not broadcast');
+			if (!promoCampaigns.broadcastOk(r)) throw new Error('RC undelegation was not broadcast');
 			return r.id;
 		},
 	});

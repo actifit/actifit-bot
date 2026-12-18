@@ -193,13 +193,17 @@ Promo submits (never paid ones) pass these checks before an entry is taken (sett
   `captcha_token`, a reCAPTCHA v3 token (action 'signup') verified server-side with
   `captchaVerifyUrl`/`captchaVerifySecret` (`recaptcha.js`, shared with /verifyLoginCaptcha).
   Score must be >= `promo_captcha_min_score` (0.5) and the token's hostname in config
-  `captcha_hostnames` (default actifit.io, www.actifit.io). Fails CLOSED: no token
+  `captcha_hostnames` (default actifit.io, www.actifit.io; add staging/test hosts there, and
+  Google's test keys report `testkey.google.com`). Fails CLOSED: no token
   `captcha_required`, rejected / low score / no score / other action / other hostname /
   browser-error `captcha_failed`, Google unreachable `captcha_unavailable` (retryable). Refusals
   count in their own per-IP bucket `promo_captcha_fail:*` (20/h, then that IP's captcha-checked
   submits answer `rate_limited`), never in the wrong-code locks (`promo_fail*`), so they cannot
   stop app codes or all promo signups. An unknown code is still plain `promo_invalid` (and a
-  counted miss). Checked once per held entry. A missing captchaVerifyUrl/Secret is logged once
+  counted miss), and so is a used-up or expired code (a retired earned code answers the same but
+  is not counted as a guess): the code is looked up with the
+  same filter as the claim (lowest _id first), before any captcha or slot. Checked once per
+  held entry. A missing captchaVerifyUrl/Secret is logged once
   at startup. Moderator, earned and partner codes need
   no captcha: the Android/iOS apps cannot run reCAPTCHA and keep redeeming them; campaign
   codes are web-only by design.

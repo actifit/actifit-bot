@@ -111,6 +111,17 @@ describe('Meta CAPI', () => {
 	});
 });
 
+describe('broadcastOk (signup delegation / undelegation result)', () => {
+	it('counts only a result with a transaction id; utils.delegateRC answers an Error on failure', () => {
+		expect(pc.broadcastOk({ id: 'abc', block_num: 1 })).toBe(true);
+		expect(pc.broadcastOk(new Error('missing required posting authority'))).toBe(false);
+		const withId = Object.assign(new Error('x'), { id: 'abc' });
+		expect(pc.broadcastOk(withId)).toBe(false);
+		expect(pc.broadcastOk(undefined)).toBe(false);
+		expect(pc.broadcastOk({})).toBe(false);
+	});
+});
+
 describe('findClusters', () => {
 	it('groups same IP, same /24 with different IPs, and numbered names; never shows an IP', () => {
 		const out = pc.findClusters([

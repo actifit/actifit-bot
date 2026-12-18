@@ -979,14 +979,14 @@ describe('POST /app/signupWithKeys (promo)', () => {
 			expect(recorded[0]).toMatchObject({ referrer: 'promoowner', earned_code_owner: 'promoowner', referrer_reward: true });
 		});
 
-		it('give the cap slots back when nothing was broadcast, or the code was not there', async () => {
+		it('give the cap slots back when nothing was broadcast, and take none for a used-up code', async () => {
 			build({ promo: true }); addEarned(); withGuard();
 			createOutcomes.push('username_taken');
 			expect((await submit(promoBody())).body.reason).toBe('username_taken');
 			expect(guard.released).toEqual(['day:x', 'owner:promoowner:x']);
 			build({ promo: true }); addEarned({ entries: 0 }); withGuard();
 			expect((await submit(promoBody())).body.reason).toBe('promo_invalid');
-			expect(guard.released).toEqual(['day:x', 'owner:promoowner:x']);
+			expect(guard.reserved).toEqual([]);
 		});
 	});
 
@@ -1244,6 +1244,37 @@ describe('POST /app/signupWithKeys (promo)', () => {
 			expect((await submit(promoBody())).body.reason).toBe('promo_invalid');
 			expect(dayUsed()).toBe(0);
 			expect(ipUsed()).toBe(0);
+		});
+
+		it('charges the day slot to the doc it claims: an expired or used-up twin is skipped, an expired code takes no slot', async () => {
+			build({ promo: true }); addCamp({ _id: 'a', daily_cap: 1, entries: 0 });
+			db.cols.signup_promo_codes.docs.push({ ...promo(), _id: 'b', entries: 3 });
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			expect(db.cols.signup_rate_limits.docs.find((d) => d._id.startsWith('promo_code_day:'))._id).toMatch(/^promo_code_day:b:/);
+			build({ promo: true }); addCamp({ daily_cap: 1, expires_at: new Date(NOW - 1000) });
+			expect((await submit(promoBody())).body.reason).toBe('promo_invalid');
+			expect(dayUsed()).toBe(0);
+			expect(captchaCalls).toHaveLength(0);
+			expect(db.cols.signup_rate_limits.docs.find((d) => d._id.startsWith('promo_fail:1.2.3.4:')).n).toBe(1);
+		});
+
+		it('keeps what it took when the held entry was saved before the error, and a retry finishes with it', async () => {
+			build({ promo: true }); addCamp({ daily_cap: 3 });
+			const real = db.cols.signup_claims.updateOne;
+			db.cols.signup_claims.updateOne = async (q, u, o) => {
+				const r = await real(q, u, o);
+				if (u && u.$set && u.$set.promo_id !== undefined) throw new Error('lost reply');
+				return r;
+			};
+			expect((await submit(promoBody())).status).toBe(500);
+			db.cols.signup_claims.updateOne = real;
+			expect(promo().entries).toBe(1);
+			expect(dayUsed()).toBe(1);
+			expect(ipUsed()).toBe(1);
+			later();
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			expect(promo().entries).toBe(1);
+			expect(dayUsed()).toBe(1);
 		});
 
 		it('leaks nothing when saving the held entry on the claim throws', async () => {

@@ -740,15 +740,26 @@ function createSignupWithKeys(deps) {
 			promo = await promos.findOne({ _id: claim.promo_id });
 		} else {
 			// what kind of code this is decides which checks and caps apply (codes never change kind)
-			const kind = await promos.findOne({ code: f.promo_code },
-				{ projection: { source: 1, assigned_user: 1, captcha_required: 1, daily_cap: 1 } });
+			// The doc looked at here is the doc claimed below (same filter, by _id), so its checks
+			// and its day slot belong to the entry taken. Two docs sharing a code: lowest _id.
+			const claimable = () => ({ code: f.promo_code, entries: { $gt: 0 }, $and: [promoNotExpired(now()), notLegacyAssigned] });
+			const kind = await promos.findOne(claimable(),
+				{ sort: { _id: 1 }, projection: { source: 1, assigned_user: 1, captcha_required: 1, daily_cap: 1 } });
+			if (!kind) {
+				// unknown, used up, expired or retired: a wrong code must not lock these details, so
+				// drop the claim and count the miss (a retired earned code is not a guess)
+				const any = await promos.findOne({ code: f.promo_code }, { projection: { source: 1, assigned_user: 1 } });
+				if (!(any && any.assigned_user && any.source === undefined)) await countPromoMiss(ip);
+				await dropClaim();
+				return reply('promo_invalid');
+			}
 			// Campaign codes (web, ad traffic) and codes marked captcha_required need a person
 			// proven by reCAPTCHA before any counter moves; other codes are redeemed from the
 			// apps, which cannot run it. An unknown code goes on to promo_invalid as before. A
 			// refusal drops the claim (a fresh token can retry at once). Refusals have their own
 			// per-IP bucket: they never feed the wrong-code locks, which stop every promo signup.
-			const isCampaign = !!(kind && kind.source === 'campaign');
-			if (s.promo_captcha_required && (isCampaign || (kind && kind.captcha_required === true))) {
+			const isCampaign = kind.source === 'campaign';
+			if (s.promo_captcha_required && (isCampaign || kind.captcha_required === true)) {
 				if (await captchaLocked(ip)) {
 					await dropClaim();
 					return reply('rate_limited', { retryable: true, retry_after: 3600 });
@@ -761,7 +772,7 @@ function createSignupWithKeys(deps) {
 				}
 			}
 			let reservation = null;
-			if (kind && kind.source === 'earned') {
+			if (kind.source === 'earned') {
 				const why = deps.earned ? await deps.earned.check(kind) : 'earned_unavailable';
 				if (why) {
 					log('signup: earned code refused (' + why + ')');
@@ -779,8 +790,11 @@ function createSignupWithKeys(deps) {
 				return reply('signup_disabled', { retryable: true, retry_after: 3600 });
 			}
 			const slots = [];
-			// give back everything this request took, whatever stopped it
+			// give back everything this request took, whatever stopped it; once only
+			let given = false;
 			const giveBack = async () => {
+				if (given) return;
+				given = true;
 				if (promo) await promos.updateOne({ _id: promo._id }, { $inc: { entries: 1 } });
 				if (reservation) await deps.earned.release(reservation.keys);
 				await releaseSlots(slots);
@@ -791,6 +805,7 @@ function createSignupWithKeys(deps) {
 				return reply(reason, extra);
 			};
 			let held;
+			let savingHeld = false;
 			try {
 				// per-IP cap for campaign codes only: app users often share a carrier IP
 				if (isCampaign) {
@@ -798,21 +813,17 @@ function createSignupWithKeys(deps) {
 					if (!ipSlot) return await refuse('promo_ip_limit', { retryable: true, retry_after: 3600 });
 					slots.push(ipSlot);
 				}
-				if (kind && Number.isInteger(kind.daily_cap) && kind.daily_cap >= 0) {
+				if (Number.isInteger(kind.daily_cap) && kind.daily_cap >= 0) {
 					const daySlot = await reserveCodeDaySlot(kind);
 					if (!daySlot) return await refuse('promo_daily_limit', { retryable: true, retry_after: Math.ceil((DAY_MS - now() % DAY_MS) / 1000) });
 					slots.push(daySlot);
 				}
-				promo = await promos.findOneAndUpdate(
-					// the kind checked above is the kind claimed (two codes could share a string)
-					{ code: f.promo_code, source: kind && kind.source !== undefined ? kind.source : { $exists: false }, entries: { $gt: 0 }, $and: [promoNotExpired(now()), notLegacyAssigned] },
+				promo = await promos.findOneAndUpdate(Object.assign(claimable(), { _id: kind._id }),
 					{ $inc: { entries: -1 } },
 					{ includeResultMetadata: false });
 				if (!promo) {
+					// a real code whose last entry went to someone else meanwhile: not a guess
 					await giveBack();
-					// a wrong code must not lock these details: drop the claim, count the miss
-					// (a retired earned code is not a guess, so it is not counted)
-					if (!(kind && kind.assigned_user && kind.source === undefined)) await countPromoMiss(ip);
 					await dropClaim();
 					return reply('promo_invalid');
 				}
@@ -821,13 +832,16 @@ function createSignupWithKeys(deps) {
 					promo_slots: slots, promo_ip: String(ip || 'unknown') };
 				if (promo.source === 'campaign' && typeof promo.campaign === 'string') held.promo_campaign = promo.campaign;
 				if (reservation) held.earned_slots = reservation.keys;
+				savingHeld = true;
 				if (!(await guarded(claim, { $set: held, $unset: { expires_at: '' } }))) {
 					await giveBack();
 					return pending();
 				}
 			} catch (err) {
-				// the caller releases the claim; nothing taken here may stay taken
-				await giveBack().catch((e) => log('signup promo give-back failed: ' + (e && e.message)));
+				// the caller releases the claim; nothing taken here may stay taken, unless the claim
+				// does hold it (the write landed before the error): then a retry finishes with it
+				const saved = savingHeld && !!(await claimsCol().findOne({ _id: claim._id, promo_id: promo._id }).catch(() => null));
+				if (!saved) await giveBack().catch((e) => log('signup promo give-back failed: ' + (e && e.message)));
 				throw err;
 			}
 			Object.assign(claim, held);

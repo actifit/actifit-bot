@@ -33,6 +33,14 @@ const UNDELEGATE_BATCH = 25;
 const FBP_RE = /^fb\.[0-9]\.[0-9]{10,16}\.[0-9]{1,20}$/;
 const FBC_RE = /^fb\.[0-9]\.[0-9]{10,16}\.[A-Za-z0-9_-]{1,500}$/;
 
+/**
+ * Did a hive-js broadcast go out? utils.delegateRC answers the Error object instead of
+ * throwing, so only a result with a transaction id counts.
+ */
+function broadcastOk(r) {
+	return !!(r && !(r instanceof Error) && r.id);
+}
+
 // ---- Meta Conversions API ------------------------------------------------------------------
 
 /** The CAPI request body (without the access token). */
@@ -232,6 +240,6 @@ async function buildPromoReport(db, { days = 7, now = Date.now, campaign } = {})
 }
 
 module.exports = {
-	createMetaCapi, capiPayload, createCampaignUndelegator, buildPromoReport, findClusters,
+	broadcastOk, createMetaCapi, capiPayload, createCampaignUndelegator, buildPromoReport, findClusters,
 	META_GRAPH_VERSION,
 };
