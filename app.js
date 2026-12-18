@@ -8796,6 +8796,13 @@ if (process.env.BOT_THREAD == 'SECOND_API' && config.promo_undelegate_enabled ==
 	}
 }
 
+// Meta browser ids kept for JoinChallenge are dropped once the 30-day window is over (always on, api2)
+if (process.env.BOT_THREAD == 'SECOND_API') {
+	schedule.scheduleJob('41 3 * * *', () => promoCampaigns.purgeExpiredCapi(db)
+		.then((n) => { if (n) utils.log('promo capi: removed browser ids from ' + n + ' old signup(s)', 'api'); })
+		.catch((e) => utils.log('promo capi purge failed: ' + (e && e.message), 'api')));
+}
+
 // Per code / campaign / UTC day report of promo signups (admin token only). IPs never leave
 // the server: clusters name them ip-1, net-1. Same data as scripts/promo_report.js.
 app.get('/admin/promoReport', async function (req, res) {

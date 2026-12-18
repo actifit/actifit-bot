@@ -8,7 +8,7 @@
  * (signup_with_keys.js) records `promo_code`, `promo_campaign` and `promo_ip` on the claim.
  *
  * - createMetaCapi: server-side `CompleteRegistration` (Meta Conversions API) for a
- *   campaign-code signup, `event_id` = the claim id so the browser pixel event (same id) is deduplicated.
+ *   campaign-code signup, `event_id` = the claim id (the site's pixel sends no signup event).
  *   Off unless config.meta_capi_token and config.meta_pixel_id are set. No email or IP is
  *   sent. Never throws, never logs the token.
  * - createCampaignUndelegator: removes the signup RC delegation from campaign accounts
@@ -22,6 +22,8 @@
  */
 
 'use strict';
+
+const crypto = require('crypto');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const META_GRAPH_VERSION = 'v24.0';
@@ -122,33 +124,35 @@ function capiBrowserIds({ user_agent, fbp, fbc }) {
  * Arena tailer hook (indexArenaOp opts.onJoined): a `JoinChallenge` CAPI event when an
  * account made with a CAMPAIGN code, whose signup consented to Meta cookies (the claim holds
  * `promo_capi`), joins a challenge within 30 days of signing up. Once per account and
- * challenge (unique marker in promo_capi_events), event_id = the join trx_id. Nothing at all
+ * challenge (unique marker in promo_capi_events), event_id random (never the public trx id). Nothing at all
  * (no DB read) while CAPI is off; one indexed lookup per join otherwise.
  */
 function createJoinConversions({ getDb, send, log = () => {}, now = Date.now }) {
 	return async function onJoined({ entity, challenge_id, trx_id, at }) {
 		try {
 			if (!send.enabled() || !entity || !challenge_id || !trx_id) return { sent: false, reason: 'off' };
+			const t = at instanceof Date ? at : new Date(String(at).endsWith('Z') ? at : at + 'Z');
+			// before any DB read: a tailer catching up on old blocks costs nothing
+			if (!(now() - t.getTime() <= CAPI_MAX_EVENT_AGE_MS)) return { sent: false, reason: 'out_of_window' };
 			const db = getDb();
 			const claim = await db.collection('signup_claims').findOne(
 				{ new_account: entity, promo_capi: { $exists: true } },
 				{ projection: { promo_campaign: 1, promo_capi: 1, finalized_at: 1 } });
 			if (!claim || !claim.promo_campaign) return { sent: false, reason: 'not_campaign' };
-			const t = at instanceof Date ? at : new Date(String(at).endsWith('Z') ? at : at + 'Z');
 			const signedUp = claim.finalized_at instanceof Date ? claim.finalized_at.getTime() : NaN;
-			if (!(t.getTime() - signedUp <= JOIN_WINDOW_DAYS * DAY_MS) || now() - t.getTime() > CAPI_MAX_EVENT_AGE_MS) {
-				return { sent: false, reason: 'out_of_window' };
-			}
+			if (!(t.getTime() - signedUp <= JOIN_WINDOW_DAYS * DAY_MS)) return { sent: false, reason: 'out_of_window' };
+			// an opaque event id: a Hive trx id is public and would name the account to Meta
+			const eventId = crypto.randomBytes(16).toString('hex');
 			// claim the event first: a replay or restart never sends it twice
 			try {
 				await db.collection('promo_capi_events').insertOne({ _id: 'JoinChallenge:' + entity + ':' + challenge_id,
-					trx_id, at: new Date(now()) });
+					event_id: eventId, at: new Date(now()) });
 			} catch (err) {
 				if (err && err.code === 11000) return { sent: false, reason: 'already_sent' };
 				throw err;
 			}
 			return await send(Object.assign({}, claim.promo_capi, {
-				event_name: 'JoinChallenge', event_id: trx_id, event_time: Math.floor(t.getTime() / 1000),
+				event_name: 'JoinChallenge', event_id: eventId, event_time: Math.floor(t.getTime() / 1000),
 				event_source_url: 'https://actifit.io/arena', custom_data: { challenge_id, campaign: claim.promo_campaign },
 			}));
 		} catch (err) {
@@ -156,6 +160,20 @@ function createJoinConversions({ getDb, send, log = () => {}, now = Date.now }) 
 			return { sent: false, reason: 'error' };
 		}
 	};
+}
+
+// kept one day past the 30-day JoinChallenge window, then dropped
+const CAPI_RETENTION_DAYS = JOIN_WINDOW_DAYS + 1;
+
+/**
+ * Data minimisation: removes the Meta browser ids (`promo_capi`) from claims whose signup is
+ * older than the JoinChallenge window; they are never used after it. Resolves the count.
+ */
+async function purgeExpiredCapi(db, now = Date.now) {
+	const r = await db.collection('signup_claims').updateMany(
+		{ promo_capi: { $exists: true }, finalized_at: { $lt: new Date(now() - CAPI_RETENTION_DAYS * DAY_MS) } },
+		{ $unset: { promo_capi: '' } });
+	return (r && r.modifiedCount) || 0;
 }
 
 // ---- inactivity undelegation ---------------------------------------------------------------
@@ -309,6 +327,6 @@ async function buildPromoReport(db, { days = 7, now = Date.now, campaign } = {})
 }
 
 module.exports = {
-	broadcastOk, createMetaCapi, capiPayload, capiBrowserIds, createJoinConversions, createCampaignUndelegator, buildPromoReport, findClusters,
-	META_GRAPH_VERSION,
+	broadcastOk, createMetaCapi, capiPayload, capiBrowserIds, createJoinConversions, purgeExpiredCapi, createCampaignUndelegator,
+	buildPromoReport, findClusters, META_GRAPH_VERSION, CAPI_RETENTION_DAYS,
 };

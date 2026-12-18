@@ -841,8 +841,10 @@ function createSignupWithKeys(deps) {
 			} catch (err) {
 				// the caller releases the claim; nothing taken here may stay taken, unless the claim
 				// does hold it (the write landed before the error): then a retry finishes with it
-				const saved = savingHeld && !!(await claimsCol().findOne({ _id: claim._id, promo_id: promo._id }).catch(() => null));
-				if (!saved) await giveBack().catch((e) => log('signup promo give-back failed: ' + (e && e.message)));
+				// a failed re-read is an unknown state: give nothing back (the lease expires instead)
+				const saved = savingHeld && await claimsCol().findOne({ _id: claim._id, promo_id: promo._id })
+					.then((d) => !!d, () => 'unknown');
+				if (saved === false) await giveBack().catch((e) => log('signup promo give-back failed: ' + (e && e.message)));
 				throw err;
 			}
 			Object.assign(claim, held);
@@ -925,6 +927,8 @@ async function ensureSignupIndexes(db, log = () => {}) {
 		// the arena tailer's JoinChallenge lookup: only consented campaign signups are in it
 		await claims.createIndex({ new_account: 1 }, { name: 'signup_capi_account',
 			partialFilterExpression: { promo_capi: { $exists: true } } });
+		// JoinChallenge markers outlive the 30-day window by a day, then go
+		await db.collection('promo_capi_events').createIndex({ at: 1 }, { expireAfterSeconds: 31 * 24 * 3600, name: 'promo_capi_events_ttl' });
 	} catch (err) {
 		log('signup index setup failed: ' + (err && err.message));
 	}

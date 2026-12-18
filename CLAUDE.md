@@ -227,7 +227,7 @@ referrer). `promo_campaign` is stored on the claim and in `signup_transactions` 
 internal signup path, never from a client query). Success replies carry `event_id` (= claim id).
 - Meta CAPI (campaign codes only, and only when the submit body carries `meta_consent: '1'`,
   which the site sends when the visitor accepted cookies): `CompleteRegistration` with that
-  `event_id` (the site fires the pixel with the same id), custom_data promo_code/campaign, user agent and `fbp`/`fbc` from the body, no
+  `event_id` (server-side only: the site's pixel sends no signup event), custom_data promo_code/campaign, user agent and `fbp`/`fbc` from the body, no
   email/IP. OFF unless `meta_capi_token` and `meta_pixel_id` are in config.json (optional
   `meta_capi_graph_version`, `meta_capi_test_event_code`). Fire and forget, 5s timeout, the
   token is never logged.
@@ -236,11 +236,16 @@ internal signup path, never from a client query). Success replies carry `event_i
   on the claim (no IP, no email). When the arena tailer indexes a NEW `join` op
   (`indexArenaOp` opts.`onJoined`, fire and forget) by such an account within 30 days of its
   signup (and the block time is under 7 days old, Meta's limit), one `JoinChallenge` goes out:
-  event_id = the join trx_id, event_time = block time, custom_data {challenge_id, campaign}.
+  event_id = a random id (never the trx_id: it is public and names the account), event_time =
+  block time, custom_data {challenge_id, campaign}.
   Once per account+challenge (marker `promo_capi_events`, _id `JoinChallenge:<account>:<id>`,
   written before sending), so replays and restarts never resend. No DB read while CAPI is off;
   otherwise one lookup per join on the partial index `signup_capi_account` (created by
-  `ensureSignupIndexes`, only consented campaign claims in it).
+  `ensureSignupIndexes`, only consented campaign claims in it). Retention: a daily api2 job
+  (`purgeExpiredCapi`, 03:41 UTC, always on) removes `promo_capi` from claims older than 31 days,
+  and the markers expire after 31 days (TTL index). Known limit: consent is taken once at signup;
+  withdrawing it later on the site does not reach the server, so joins in the remaining window
+  may still be reported (the privacy policy says so).
 - Inactivity undelegation: campaign accounts created more than N days ago
   (`promo_undelegate_inactive_days`, 30) that have had no rewarded report, arena join or
   check-in in the last N days lose the signup RC delegation

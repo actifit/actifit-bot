@@ -238,15 +238,20 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			]);
 		});
 
-		it('sends one event for a consented campaign account, event_id = the join trx id, and never again on replay', async () => {
+		it('sends one event for a consented campaign account, a random event_id (never the trx id), and never again on replay', async () => {
 			const onJoined = make();
 			expect(await onJoined({ entity: 'fan', challenge_id: 'c1', trx_id: 'tx1', at: joinAt })).toEqual({ sent: true });
-			expect(sent).toEqual([{ fbp: 'fb.1.1700000000000.1', user_agent: 'UA', event_name: 'JoinChallenge', event_id: 'tx1',
+			const marker = await db.collection('promo_capi_events').findOne({ _id: 'JoinChallenge:fan:c1' });
+			expect(marker.event_id).toMatch(/^[0-9a-f]{32}$/);
+			expect(sent).toEqual([{ fbp: 'fb.1.1700000000000.1', user_agent: 'UA', event_name: 'JoinChallenge', event_id: marker.event_id,
 				event_time: Math.floor(Date.parse(joinAt + 'Z') / 1000), event_source_url: 'https://actifit.io/arena',
 				custom_data: { challenge_id: 'c1', campaign: 'hs_meta_jan' } }]);
 			expect(await onJoined({ entity: 'fan', challenge_id: 'c1', trx_id: 'tx1', at: joinAt })).toMatchObject({ reason: 'already_sent' });
 			await onJoined({ entity: 'fan', challenge_id: 'c2', trx_id: 'tx2', at: joinAt });
-			expect(sent.map((e) => e.event_id)).toEqual(['tx1', 'tx2']);
+			expect(sent).toHaveLength(2);
+			// never the public trx id: it would name the Hive account to Meta
+			expect(sent.map((e) => e.event_id)).not.toContain('tx1');
+			expect(sent[1].event_id).not.toBe(sent[0].event_id);
 		});
 
 		it('sends nothing for non-consented, non-campaign, unknown or old signups, or a join too old for Meta', async () => {
@@ -265,6 +270,20 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			const broken = pc.createJoinConversions({ getDb: () => { throw new Error('no db'); },
 				send: Object.assign(async () => ({ sent: true }), { enabled: () => true }), log: () => {} });
 			expect(await broken({ entity: 'fan', challenge_id: 'c1', trx_id: 'tx1', at: joinAt })).toEqual({ sent: false, reason: 'error' });
+		});
+
+		it('drops a join too old for Meta before any DB read', async () => {
+			const onJoined = pc.createJoinConversions({ getDb: () => { throw new Error('no db'); }, now: () => NOW,
+				send: Object.assign(async () => ({ sent: true }), { enabled: () => true }), log: () => {} });
+			expect(await onJoined({ entity: 'fan', challenge_id: 'c1', trx_id: 'tx1', at: chainTs(NOW - 8 * DAY) }))
+				.toEqual({ sent: false, reason: 'out_of_window' });
+		});
+
+		it('removes the browser ids from signups past the window, and keeps them on younger ones', async () => {
+			expect(await pc.purgeExpiredCapi(db, () => NOW)).toBe(1);
+			const left = await db.collection('signup_claims').find({ promo_capi: { $exists: true } }).toArray();
+			expect(left.map((c) => c.new_account).sort()).toEqual(['fan', 'modcode']);
+			expect(await pc.purgeExpiredCapi(db, () => NOW)).toBe(0);
 		});
 
 		it('is off in the real sender without the CAPI config', () => {
