@@ -25,6 +25,7 @@ function loginMessage(username, nonce) {
 // The multi-line message issued before the switch. Still verified, so a challenge handed
 // out just before a deploy can complete. Both formats are our own login text, bound to
 // the same user and single-use nonce.
+// TODO: remove a few days after this deploy; challenges live 2 minutes.
 function legacyLoginMessage(username, nonce) {
 	return 'Log in to actifit.io\nuser: ' + username + '\nnonce: ' + nonce;
 }
