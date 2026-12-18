@@ -11,9 +11,9 @@
  *   campaign-code signup, `event_id` = the claim id so the browser pixel event (same id) is deduplicated.
  *   Off unless config.meta_capi_token and config.meta_pixel_id are set. No email or IP is
  *   sent. Never throws, never logs the token.
- * - createCampaignUndelegator: removes @actifit's signup RC delegation from campaign
- *   accounts that stay inactive (no rewarded report, arena join or check-in) for
- *   `promo_undelegate_inactive_days` (30) after signup. Dry run unless
+ * - createCampaignUndelegator: removes the signup RC delegation from campaign accounts
+ *   created more than N days ago (`promo_undelegate_inactive_days`, 30) that have had no
+ *   rewarded report, arena join or check-in in the last N days. Dry run unless
  *   config.promo_undelegate_live === true. Recorded on the claim (`undelegated_at`), once.
  * - buildPromoReport: per code/campaign per UTC day signups, arena joins and check-ins, plus
  *   suspicious clusters (same IP, same /24, numbered names). IPs are never in the output.
@@ -128,7 +128,8 @@ function createCampaignUndelegator({ getDb, getConfig, stillDelegated, undelegat
 		}
 		if (!live) {
 			log('promo undelegate (dry run): ' + out.candidates + ' campaign signup(s) past ' + days + ' days, '
-				+ out.inactive + ' inactive, ' + batch.length + ' would be undelegated');
+				+ out.inactive + ' inactive, ' + batch.length + ' would be undelegated'
+				+ (batch.length ? ': ' + batch.map((r) => r.new_account).join(', ') : ''));
 			return Object.assign(out, { would_undelegate: batch.map((r) => r.new_account) });
 		}
 		for (let i = 0; i < batch.length; i += UNDELEGATE_BATCH) {

@@ -7186,9 +7186,10 @@ const storeSignupTransaction = async function (req){
 	if (typeof req.query.earned_code_owner === 'string' && req.query.earned_code_owner) {
 		new_transaction['earned_code_owner'] = req.query.earned_code_owner;
 	}
-	// the ad campaign of a campaign promo code, for reporting
-	if (typeof req.query.promo_campaign === 'string' && req.query.promo_campaign) {
-		new_transaction['promo_campaign'] = req.query.promo_campaign;
+	// the ad campaign of a campaign promo code, for reporting. Only the internal recordSignup
+	// path sets req.promoCampaign; a client query on the legacy routes cannot.
+	if (typeof req.promoCampaign === 'string' && req.promoCampaign) {
+		new_transaction['promo_campaign'] = req.promoCampaign;
 	}
 	
 	
@@ -8676,6 +8677,10 @@ app.post('/app/confirmPayment', appSignupRateLimit, async function(req,res){
  * Off until the `settings` doc {_id: 'signup_with_keys', enabled: true} exists; the old
  * confirmPayment routes above stay disabled.
  */
+// every campaign-code signup answers captcha_unavailable without these (never log the values)
+if (!config.captchaVerifyUrl || !config.captchaVerifySecret) {
+	utils.log('signup: captchaVerifyUrl or captchaVerifySecret missing in config; captcha-checked promo codes will be refused', 'api');
+}
 const signupCostUsd = () => (parseFloat(config.signupCostUsd) > 0 ? parseFloat(config.signupCostUsd) : 2.0);
 signupWithKeys.registerSignupWithKeysRoutes(app, {
 	getDb: () => db,
@@ -8714,7 +8719,7 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 		log: (m) => utils.log(m, 'api'),
 	}),
 	recordSignup: async (s) => {
-		const req = { params: {}, query: {
+		const req = { params: {}, promoCampaign: s.promo_campaign || undefined, query: {
 			new_account: s.new_account,
 			memo: s.memo,
 			referrer: s.referrer || undefined,
@@ -8726,7 +8731,6 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 			promo_code: s.promo ? s.promo.code : undefined,
 			promo_proceed: !!s.promo,
 			earned_code_owner: s.earned_code_owner || undefined,
-			promo_campaign: s.promo_campaign || undefined,
 			signup_reward: s.signup_reward,
 			referrer_reward: s.referrer_reward,
 		} };
@@ -8785,7 +8789,8 @@ if (process.env.BOT_THREAD == 'SECOND_API' && config.promo_undelegate_enabled ==
 // Per code / campaign / UTC day report of promo signups (admin token only). IPs never leave
 // the server: clusters name them ip-1, net-1. Same data as scripts/promo_report.js.
 app.get('/admin/promoReport', async function (req, res) {
-	if (!adminOpsTokenOk(req)) { return res.status(403).send({ error: 'forbidden' }); }
+	// header only: a token in the URL ends up in access logs
+	if (!adminSecretOk(req.headers['x-admin-token'], config.admin_ops_token)) { return res.status(403).send({ error: 'forbidden' }); }
 	const days = Math.min(Math.max(parseInt(req.query.days, 10) || 7, 1), 90);
 	const campaign = typeof req.query.campaign === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(req.query.campaign) ? req.query.campaign : undefined;
 	try {

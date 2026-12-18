@@ -41,7 +41,7 @@ describe('recaptcha', () => {
 	});
 
 	it('judges a promo signup: score >= min, action signup, fail closed otherwise', () => {
-		const ok = (data) => ({ ok: true, data, codes: [] });
+		const ok = (data) => ({ ok: true, data: { hostname: 'actifit.io', ...data }, codes: [] });
 		expect(judgeSignupCaptcha(ok({ score: 0.5, action: 'signup' }), { minScore: 0.5 })).toBeNull();
 		expect(judgeSignupCaptcha(ok({ score: 0.9 }), { minScore: 0.5 })).toBeNull(); // no action reported
 		expect(judgeSignupCaptcha(ok({ score: 0.49, action: 'signup' }), { minScore: 0.5 })).toBe('captcha_failed');
@@ -50,6 +50,10 @@ describe('recaptcha', () => {
 		expect(judgeSignupCaptcha({ ok: false, codes: ['browser-error'] }, { minScore: 0.5 })).toBe('captcha_failed');
 		expect(judgeSignupCaptcha({ ok: false, unreachable: true, codes: [] }, { minScore: 0.5 })).toBe('captcha_unavailable');
 		expect(judgeSignupCaptcha(null, { minScore: 0.5 })).toBe('captcha_unavailable');
+		expect(judgeSignupCaptcha(ok({ score: 0.9, hostname: 'www.actifit.io' }), { minScore: 0.5 })).toBeNull();
+		expect(judgeSignupCaptcha(ok({ score: 0.9, hostname: 'evil.example' }), { minScore: 0.5 })).toBe('captcha_failed');
+		expect(judgeSignupCaptcha(ok({ score: 0.9, hostname: undefined }), { minScore: 0.5 })).toBe('captcha_failed');
+		expect(judgeSignupCaptcha(ok({ score: 0.9, hostname: 'dev.local' }), { minScore: 0.5, hostnames: ['dev.local'] })).toBeNull();
 	});
 });
 
@@ -177,7 +181,7 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			expect(out).toMatchObject({ live: false, candidates: 5, inactive: 2, would_undelegate: ['idle'], none_on_chain: 1 });
 			expect(broadcasts).toEqual([]);
 			expect(await db.collection('signup_claims').countDocuments({ undelegated_at: { $exists: true } })).toBe(0);
-			expect(logs.join('\n')).toMatch(/dry run/);
+			expect(logs.join('\n')).toMatch(/dry run.*would be undelegated: idle/);
 		});
 
 		it('undelegates once when live, records it, and is a no-op on the next run', async () => {

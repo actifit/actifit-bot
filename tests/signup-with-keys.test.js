@@ -37,6 +37,7 @@ function matches(doc, q) {
 				if (op === '$exists' && (val !== undefined) !== arg) return false;
 				if (op === '$ne' && val === arg) return false;
 				if (op === '$in' && !arg.includes(val)) return false;
+				if (op === '$nin' && arg.includes(val)) return false;
 			}
 		} else if (val !== v) return false;
 	}
@@ -146,7 +147,7 @@ const fakeKeys = (n) => Object.fromEntries(Object.entries(KEYS).map(([role, k]) 
 	[role, k.slice(0, -2) + B58[Math.floor(n / B58.length) % B58.length] + B58[n % B58.length]]));
 
 let db, chain, created, recorded, delegated, createOutcomes, app, svcNow, deps, historyCalls, nextIdx, svc;
-let captchaCalls, captchaResult, conversions, clientIp;
+let captchaCalls, captchaResult, conversions, clientIp, delegateOk, config;
 
 /** Append a transfer to the signup account's history (indices only grow, like on chain). */
 function pay({ memo, amount = '40.000 HIVE', to = 'actifit.signup', ageMs = 60 * 1000, from = 'payer' }) {
@@ -171,12 +172,13 @@ function build({ enabled = true, promo = false, cap, promoCap, extra = {} } = {}
 	}
 	chain = { accounts: new Set(['referrer1', 'promoowner']), history: [] };
 	created = []; recorded = []; delegated = []; createOutcomes = []; historyCalls = [];
-	captchaCalls = []; conversions = []; clientIp = '1.2.3.4';
-	captchaResult = { ok: true, data: { success: true, score: 0.9, action: 'signup' }, codes: [] };
+	captchaCalls = []; conversions = []; clientIp = '1.2.3.4'; delegateOk = true;
+	config = { signup_account: 'actifit.signup', account: 'actifit' };
+	captchaResult = { ok: true, data: { success: true, score: 0.9, action: 'signup', hostname: 'actifit.io' }, codes: [] };
 	svcNow = NOW; nextIdx = 0;
 	deps = {
 		getDb: () => db,
-		getConfig: () => ({ signup_account: 'actifit.signup', account: 'actifit' }),
+		getConfig: () => config,
 		now: () => svcNow,
 		hiveCall: async (method, params) => {
 			if (method === 'get_accounts') return params[0].filter((n) => chain.accounts.has(n)).map((name) => ({ name }));
@@ -201,7 +203,7 @@ function build({ enabled = true, promo = false, cap, promoCap, extra = {} } = {}
 		requiredAmount: async (cur) => (cur === 'HIVE' ? { amount: 36, live: true } : { amount: 1.8, live: true }),
 		paidAfitReward: () => 50,
 		promoAfitReward: (p) => p.reward || 0,
-		delegate: async (name) => { delegated.push(name); },
+		delegate: async (name) => { delegated.push(name); return delegateOk; },
 		recordSignup: async (s) => { recorded.push(s); return true; },
 		verifyCaptcha: async (token) => { captchaCalls.push(token); return captchaResult; },
 		onPromoCreated: async (ev) => { conversions.push(ev); },
@@ -1056,7 +1058,9 @@ describe('POST /app/signupWithKeys (promo)', () => {
 			['a rejected token', { ok: false, data: { success: false, 'error-codes': ['timeout-or-duplicate'] }, codes: ['timeout-or-duplicate'] }],
 			['a low score', { ok: true, data: { success: true, score: 0.3, action: 'signup' }, codes: [] }],
 			['no score', { ok: true, data: { success: true, action: 'signup' }, codes: [] }],
-			['another action', { ok: true, data: { success: true, score: 0.9, action: 'login' }, codes: [] }],
+			['another action', { ok: true, data: { success: true, score: 0.9, action: 'login', hostname: 'actifit.io' }, codes: [] }],
+			['a token from another site', { ok: true, data: { success: true, score: 0.9, action: 'signup', hostname: 'evil.example' }, codes: [] }],
+			['no hostname', { ok: true, data: { success: true, score: 0.9, action: 'signup' }, codes: [] }],
 			['browser-error (captcha could not run)', { ok: false, data: { success: false, 'error-codes': ['browser-error'] }, codes: ['browser-error'] }],
 		])('answers captcha_failed for %s, without using an entry or a slot', async (_l, result) => {
 			build({ promo: true }); addCamp(); captchaResult = result;
@@ -1078,7 +1082,7 @@ describe('POST /app/signupWithKeys (promo)', () => {
 
 		it('uses promo_captcha_min_score from the settings doc', async () => {
 			build({ promo: true, extra: { promo_captcha_min_score: 0.2 } }); addCamp();
-			captchaResult = { ok: true, data: { success: true, score: 0.3, action: 'signup' }, codes: [] };
+			captchaResult = { ok: true, data: { success: true, score: 0.3, action: 'signup', hostname: 'actifit.io' }, codes: [] };
 			expect((await submit(promoBody())).body.reason).toBe('created');
 		});
 
@@ -1117,14 +1121,37 @@ describe('POST /app/signupWithKeys (promo)', () => {
 			expect(db.cols.signup_rate_limits.docs.find((d) => d._id.startsWith('promo_fail:1.2.3.4:')).n).toBe(1);
 		});
 
-		it('counts a refusal as a wrong guess (no faster code discovery), but not an unreachable Google', async () => {
+		it('takes captcha_hostnames from config', async () => {
 			build({ promo: true }); addCamp();
-			await submit(promoBody({ captcha_token: undefined }));
+			config.captcha_hostnames = ['staging.actifit.io'];
+			expect((await submit(promoBody())).body.reason).toBe('captcha_failed');
+			captchaResult.data.hostname = 'staging.actifit.io';
+			expect((await submit(promoBody())).body.reason).toBe('created');
+		});
+
+		it('counts refusals in their own per-IP bucket: never the wrong-code locks, and other codes still work', async () => {
+			build({ promo: true }); addCamp();
+			db.cols.signup_promo_codes.docs.push({ _id: 'p2', code: 'MOD1', entries: 5, source: 'moderator', signup_reward: true, reward: 5 });
 			captchaResult = { ok: false, codes: ['invalid-input-response'] };
+			for (let i = 0; i < 20; i++) expect((await submit(promoBody())).body.reason).toBe('captcha_failed');
+			expect(db.cols.signup_rate_limits.docs.find((d) => d._id.startsWith('promo_fail'))).toBeUndefined();
+			expect(db.cols.signup_rate_limits.docs.find((d) => d._id.startsWith('promo_captcha_fail:1.2.3.4:')).n).toBe(20);
+			// (new-claim limit is 20/h per IP too; reset it to look at the captcha bucket alone)
+			const dropClaimCounts = () => { const d = db.cols.signup_rate_limits.docs; for (let i = d.length - 1; i >= 0; i--) if (d[i]._id.startsWith('claim:')) d.splice(i, 1); };
+			dropClaimCounts();
+			// the 21st campaign submit from this IP is refused without asking Google
+			expect((await submit(promoBody())).body).toMatchObject({ reason: 'rate_limited', retryable: true });
+			expect(captchaCalls).toHaveLength(20);
+			// app codes from the same IP are untouched, and other IPs are not locked
+			expect((await submit(promoBody({ promo_code: 'MOD1', new_account: 'newgal' }))).body.reason).toBe('created');
+			clientIp = '5.6.7.8'; captchaResult = { ok: true, data: { success: true, score: 0.9, action: 'signup', hostname: 'actifit.io' }, codes: [] };
+			expect((await submit(promoBody())).body.reason).toBe('created');
+		});
+
+		it('does not count an unreachable Google as a refusal', async () => {
+			build({ promo: true }); addCamp(); captchaResult = { ok: false, unreachable: true, codes: [] };
 			await submit(promoBody());
-			captchaResult = { ok: false, unreachable: true, codes: [] };
-			await submit(promoBody());
-			expect(db.cols.signup_rate_limits.docs.find((d) => d._id.startsWith('promo_fail:1.2.3.4:')).n).toBe(2);
+			expect(db.cols.signup_rate_limits.docs.filter((d) => d._id.startsWith('promo_'))).toHaveLength(0);
 		});
 
 		it('is never asked of paid signups', async () => {
@@ -1212,6 +1239,31 @@ describe('POST /app/signupWithKeys (promo)', () => {
 			expect((await submit(nth(2))).body.reason).toBe('created');
 		});
 
+		it('is reserved before the entry, and given back when the code has no entry left', async () => {
+			build({ promo: true }); addCamp({ daily_cap: 1, entries: 0 });
+			expect((await submit(promoBody())).body.reason).toBe('promo_invalid');
+			expect(dayUsed()).toBe(0);
+			expect(ipUsed()).toBe(0);
+		});
+
+		it('leaks nothing when saving the held entry on the claim throws', async () => {
+			build({ promo: true }); addCamp({ daily_cap: 3 });
+			const real = db.cols.signup_claims.updateOne;
+			db.cols.signup_claims.updateOne = async (q, u, o) => {
+				if (u && u.$set && u.$set.promo_id !== undefined) throw new Error('db hiccup');
+				return real(q, u, o);
+			};
+			const res = await submit(promoBody());
+			expect(res.status).toBe(500);
+			expect(res.body).toMatchObject({ reason: 'server_error', retryable: true });
+			expect(promo().entries).toBe(2);
+			expect(dayUsed()).toBe(0);
+			expect(ipUsed()).toBe(0);
+			db.cols.signup_claims.updateOne = real;
+			later();
+			expect((await submit(promoBody())).body.reason).toBe('created');
+		});
+
 		it('gives the day slot back when nothing was broadcast', async () => {
 			build({ promo: true }); addCamp({ daily_cap: 1 });
 			createOutcomes.push('no_account_token');
@@ -1256,25 +1308,47 @@ describe('POST /app/signupWithKeys (promo)', () => {
 			expect(claimOf(promoBody()).reward_amount).toBe(0);
 		});
 
-		it('count against the global promo_daily_cap', async () => {
-			build({ promo: true, promoCap: 1 }); addCampaign(); delete promo().assigned_user;
+		it('are counted apart from the moderators\' promo_daily_cap, and are bounded by entries without a daily_cap', async () => {
+			build({ promo: true, promoCap: 1, extra: { promo_per_ip_daily: 10 } }); addCampaign({ daily_cap: undefined, entries: 2 }); delete promo().assigned_user;
 			db.cols.signup_claims.docs.push({ _id: 'x', path: 'promo', status: 'created', finalized_at: new Date(NOW - 1000) });
-			expect((await submit(promoBody())).body.reason).toBe('signup_disabled');
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			expect((await submit(promoBody({ new_account: 'newguy2' }))).body.reason).toBe('created');
+			expect((await submit(promoBody({ new_account: 'newguy3' }))).body.reason).toBe('promo_invalid');
+			// and they do not use up the moderators' cap
+			db.cols.signup_claims.docs.splice(db.cols.signup_claims.docs.findIndex((d) => d._id === 'x'), 1);
+			db.cols.signup_promo_codes.docs.push({ _id: 'p2', code: 'MOD1', entries: 1, source: 'moderator', signup_reward: true, reward: 5 });
+			expect((await submit(promoBody({ promo_code: 'MOD1', new_account: 'newgal' }))).body.reason).toBe('created');
+		});
+
+		it('record delegated only when the delegation reports success', async () => {
+			build({ promo: true }); addCampaign(); delete promo().assigned_user;
+			delegateOk = false;
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			expect(delegated).toEqual(['newguy']);
+			expect(claimOf(promoBody()).delegated).toBeUndefined();
 		});
 	});
 
 	describe('conversion hook (Meta CAPI)', () => {
 		it('gets the claim id as event_id, the code and campaign, and the browser ids, after the account exists', async () => {
 			build({ promo: true }); addPromo({ source: 'campaign', campaign: 'hs_meta_jan' });
-			await submit(promoBody({ fbp: 'fb.1.1700000000000.123', fbc: 'fb.1.1700000000000.abc' }));
+			await submit(promoBody({ fbp: 'fb.1.1700000000000.123', fbc: 'fb.1.1700000000000.abc', meta_consent: '1' }));
 			await new Promise((r) => setImmediate(r));
 			expect(conversions).toEqual([expect.objectContaining({ event_id: memoOf(promoBody()), promo_code: 'CODE1',
 				campaign: 'hs_meta_jan', fbp: 'fb.1.1700000000000.123', fbc: 'fb.1.1700000000000.abc' })]);
 		});
 
+		it('is not called without the visitor\'s consent (meta_consent \'1\')', async () => {
+			build({ promo: true }); addPromo({ source: 'campaign', campaign: 'hs_meta_jan', entries: 5 });
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			expect((await submit(promoBody({ new_account: 'newguy2', meta_consent: 'yes' }))).body.reason).toBe('created');
+			await new Promise((r) => setImmediate(r));
+			expect(conversions).toHaveLength(0);
+		});
+
 		it('is only called for campaign codes', async () => {
 			build({ promo: true }); addPromo();
-			expect((await submit(promoBody())).body.reason).toBe('created');
+			expect((await submit(promoBody({ meta_consent: '1' }))).body.reason).toBe('created');
 			await new Promise((r) => setImmediate(r));
 			expect(conversions).toHaveLength(0);
 		});
@@ -1282,9 +1356,9 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		it('never fails or holds up the signup', async () => {
 			build({ promo: true }); addPromo({ source: 'campaign', campaign: 'hs_meta_jan' });
 			deps.onPromoCreated = () => { throw new Error('meta down'); };
-			expect((await submit(promoBody())).body.reason).toBe('created');
+			expect((await submit(promoBody({ meta_consent: '1' }))).body.reason).toBe('created');
 			deps.onPromoCreated = () => new Promise(() => {}); // never settles
-			expect((await submit(promoBody({ new_account: 'newguy2' }))).body.reason).toBe('created');
+			expect((await submit(promoBody({ new_account: 'newguy2', meta_consent: '1' }))).body.reason).toBe('created');
 		});
 
 		it('is not called when the account was not created', async () => {

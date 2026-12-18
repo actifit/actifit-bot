@@ -86,6 +86,8 @@ const QUOTES_PER_IP = 30;
 const NEW_CLAIMS_PER_IP = 20;
 const FAILED_PROMOS_PER_IP = 10;
 const FAILED_PROMOS_GLOBAL = 300;
+// refused captchas per IP and hour before that IP's captcha-checked submits are refused
+const CAPTCHA_FAILS_PER_IP = 20;
 const MEMO_PREFIX = 'signup:';
 const MEMO_RE = /^signup:[0-9a-f]{24}$/;
 const CURRENCIES = ['HIVE', 'HBD'];
@@ -395,6 +397,14 @@ function createSignupWithKeys(deps) {
 		for (const key of keys || []) await addSlot(key, -1);
 	}
 
+	/** Too many refused captchas from this IP this hour (their own bucket, not the wrong-code one). */
+	async function captchaLocked(ip) {
+		try {
+			const mine = await rateCol().findOne({ _id: 'promo_captcha_fail:' + String(ip || 'unknown') + ':' + Math.floor(now() / RATE_WINDOW_MS) });
+			return !!(mine && mine.n >= CAPTCHA_FAILS_PER_IP);
+		} catch (_) { return false; }
+	}
+
 	/** null when the promo captcha passes, else the reason to answer. */
 	async function captchaRefusal(token, s) {
 		if (!token) return 'captcha_required';
@@ -402,11 +412,13 @@ function createSignupWithKeys(deps) {
 		try {
 			result = typeof deps.verifyCaptcha === 'function' ? await deps.verifyCaptcha(token) : null;
 		} catch (err) { log('signup captcha check failed: ' + (err && err.message)); }
-		const why = judgeSignupCaptcha(result, { minScore: s.promo_captcha_min_score });
+		const hosts = (deps.getConfig() || {}).captcha_hostnames;
+		const why = judgeSignupCaptcha(result, { minScore: s.promo_captcha_min_score,
+			hostnames: Array.isArray(hosts) && hosts.length ? hosts : undefined });
 		if (why) {
 			const d = (result && result.data) || {};
 			log('signup promo captcha refused (' + why + '): codes=' + JSON.stringify((result && result.codes) || [])
-				+ ' score=' + (d.score !== undefined ? d.score : 'n/a') + ' action=' + (d.action || 'n/a'));
+				+ ' score=' + (d.score !== undefined ? d.score : 'n/a') + ' action=' + (d.action || 'n/a') + ' hostname=' + (d.hostname || 'n/a'));
 		}
 		return why;
 	}
@@ -582,8 +594,9 @@ function createSignupWithKeys(deps) {
 		if (!rewardRecorded) log('signup reward pending for ' + f.new_account + ' (claim ' + claim._id + ')');
 		if (extra.delegate && claim.delegated !== true) {
 			try {
-				await deps.delegate(f.new_account);
-				await guarded(claim, { $set: { delegated: true } });
+				// utils.delegateToAccount answers false instead of throwing
+				if ((await deps.delegate(f.new_account)) === true) await guarded(claim, { $set: { delegated: true } });
+				else log('signup delegation not done (account created): ' + f.new_account);
 			} catch (err) { log('signup delegation failed (account created): ' + (err && err.message)); }
 		}
 		await guarded(claim, {
@@ -642,7 +655,7 @@ function createSignupWithKeys(deps) {
 			if (path === 'paid') return await submitPaid(claim, f);
 			const token = typeof body.captcha_token === 'string' && body.captcha_token.length <= MAX_CAPTCHA_TOKEN_LEN ? body.captcha_token : '';
 			return await submitPromo(claim, f, s, ip, Object.assign({}, ctx, { captchaToken: token,
-				fbp: body.fbp, fbc: body.fbc }));
+				fbp: body.fbp, fbc: body.fbc, metaConsent: body.meta_consent === '1' }));
 		} catch (err) {
 			log('signup submit error for ' + f.new_account + ': ' + (err && err.message));
 			try { await release(claim); } catch (_) { /* the lease expires on its own */ }
@@ -727,17 +740,22 @@ function createSignupWithKeys(deps) {
 			promo = await promos.findOne({ _id: claim.promo_id });
 		} else {
 			// what kind of code this is decides which checks and caps apply (codes never change kind)
-			const kind = await promos.findOne({ code: f.promo_code }, { projection: { source: 1, assigned_user: 1, captcha_required: 1 } });
+			const kind = await promos.findOne({ code: f.promo_code },
+				{ projection: { source: 1, assigned_user: 1, captcha_required: 1, daily_cap: 1 } });
 			// Campaign codes (web, ad traffic) and codes marked captcha_required need a person
 			// proven by reCAPTCHA before any counter moves; other codes are redeemed from the
 			// apps, which cannot run it. An unknown code goes on to promo_invalid as before. A
-			// refusal drops the claim (a fresh token can retry at once) and counts as a wrong
-			// guess, so the captcha answer cannot be used to find codes faster than guessing.
+			// refusal drops the claim (a fresh token can retry at once). Refusals have their own
+			// per-IP bucket: they never feed the wrong-code locks, which stop every promo signup.
 			const isCampaign = !!(kind && kind.source === 'campaign');
 			if (s.promo_captcha_required && (isCampaign || (kind && kind.captcha_required === true))) {
+				if (await captchaLocked(ip)) {
+					await dropClaim();
+					return reply('rate_limited', { retryable: true, retry_after: 3600 });
+				}
 				const why = await captchaRefusal(ctx.captchaToken, s);
 				if (why) {
-					if (why !== 'captcha_unavailable') await countPromoMiss(ip);
+					if (why !== 'captcha_unavailable') await overLimit('promo_captcha_fail:' + String(ip || 'unknown'), Infinity);
 					await dropClaim();
 					return reply(why, why === 'captcha_unavailable' ? { retryable: true, retry_after: RETRY_AFTER_S } : {});
 				}
@@ -755,25 +773,35 @@ function createSignupWithKeys(deps) {
 					await release(claim);
 					return reply('signup_disabled', { retryable: true, retry_after: 3600 });
 				}
-			} else if ((await createdToday('promo', { promo_source: { $ne: 'earned' } })) >= s.promo_daily_cap) {
+			} else if (!isCampaign && (await createdToday('promo', { promo_source: { $nin: ['earned', 'campaign'] } })) >= s.promo_daily_cap) {
+				// the moderators' cap; earned and campaign codes have their own limits
 				await release(claim);
 				return reply('signup_disabled', { retryable: true, retry_after: 3600 });
 			}
 			const slots = [];
-			const giveBackSlots = async () => {
+			// give back everything this request took, whatever stopped it
+			const giveBack = async () => {
+				if (promo) await promos.updateOne({ _id: promo._id }, { $inc: { entries: 1 } });
 				if (reservation) await deps.earned.release(reservation.keys);
 				await releaseSlots(slots);
 			};
+			const refuse = async (reason, extra) => {
+				await giveBack();
+				await release(claim);
+				return reply(reason, extra);
+			};
+			let held;
 			try {
 				// per-IP cap for campaign codes only: app users often share a carrier IP
 				if (isCampaign) {
 					const ipSlot = await reserveIpSlot(ip, s.promo_per_ip_daily);
-					if (!ipSlot) {
-						await giveBackSlots();
-						await release(claim);
-						return reply('promo_ip_limit', { retryable: true, retry_after: 3600 });
-					}
+					if (!ipSlot) return await refuse('promo_ip_limit', { retryable: true, retry_after: 3600 });
 					slots.push(ipSlot);
+				}
+				if (kind && Number.isInteger(kind.daily_cap) && kind.daily_cap >= 0) {
+					const daySlot = await reserveCodeDaySlot(kind);
+					if (!daySlot) return await refuse('promo_daily_limit', { retryable: true, retry_after: Math.ceil((DAY_MS - now() % DAY_MS) / 1000) });
+					slots.push(daySlot);
 				}
 				promo = await promos.findOneAndUpdate(
 					// the kind checked above is the kind claimed (two codes could share a string)
@@ -781,38 +809,26 @@ function createSignupWithKeys(deps) {
 					{ $inc: { entries: -1 } },
 					{ includeResultMetadata: false });
 				if (!promo) {
-					await giveBackSlots();
+					await giveBack();
 					// a wrong code must not lock these details: drop the claim, count the miss
 					// (a retired earned code is not a guess, so it is not counted)
 					if (!(kind && kind.assigned_user && kind.source === undefined)) await countPromoMiss(ip);
 					await dropClaim();
 					return reply('promo_invalid');
 				}
-				if (Number.isInteger(promo.daily_cap) && promo.daily_cap >= 0) {
-					const daySlot = await reserveCodeDaySlot(promo);
-					if (!daySlot) {
-						await promos.updateOne({ _id: promo._id }, { $inc: { entries: 1 } });
-						await giveBackSlots();
-						await release(claim);
-						return reply('promo_daily_limit', { retryable: true, retry_after: Math.ceil((DAY_MS - now() % DAY_MS) / 1000) });
-					}
-					slots.push(daySlot);
+				// what the report and the inactivity job need; the IP stays server-side (abuse checks only)
+				held = { promo_id: promo._id, promo_source: promo.source || null, promo_code: f.promo_code,
+					promo_slots: slots, promo_ip: String(ip || 'unknown') };
+				if (promo.source === 'campaign' && typeof promo.campaign === 'string') held.promo_campaign = promo.campaign;
+				if (reservation) held.earned_slots = reservation.keys;
+				if (!(await guarded(claim, { $set: held, $unset: { expires_at: '' } }))) {
+					await giveBack();
+					return pending();
 				}
 			} catch (err) {
-				// the caller releases the claim; give back what this request took
-				if (promo) await promos.updateOne({ _id: promo._id }, { $inc: { entries: 1 } }).catch(() => {});
-				await giveBackSlots().catch(() => {});
+				// the caller releases the claim; nothing taken here may stay taken
+				await giveBack().catch((e) => log('signup promo give-back failed: ' + (e && e.message)));
 				throw err;
-			}
-			// what the report and the inactivity job need; the IP stays server-side (abuse checks only)
-			const held = { promo_id: promo._id, promo_source: promo.source || null, promo_code: f.promo_code,
-				promo_slots: slots, promo_ip: String(ip || 'unknown') };
-			if (promo.source === 'campaign' && typeof promo.campaign === 'string') held.promo_campaign = promo.campaign;
-			if (reservation) held.earned_slots = reservation.keys;
-			if (!(await guarded(claim, { $set: held, $unset: { expires_at: '' } }))) {
-				await promos.updateOne({ _id: promo._id }, { $inc: { entries: 1 } });
-				await giveBackSlots();
-				return pending();
 			}
 			Object.assign(claim, held);
 		}
@@ -849,7 +865,8 @@ function createSignupWithKeys(deps) {
 				promo, delegate: !!promo.delegation, promo_campaign: claim.promo_campaign,
 			});
 			// conversion report (Meta CAPI): fire and forget, never holds up or fails the signup
-			if (promo.source === 'campaign' && typeof deps.onPromoCreated === 'function') {
+			// only with the visitor's consent to Meta cookies (the site sends meta_consent '1')
+			if (promo.source === 'campaign' && ctx.metaConsent === true && typeof deps.onPromoCreated === 'function') {
 				Promise.resolve().then(() => deps.onPromoCreated({ event_id: claim._id, promo_code: f.promo_code,
 					campaign: claim.promo_campaign, user_agent: ctx.userAgent, fbp: ctx.fbp, fbc: ctx.fbc }))
 					.catch((err) => log('signup promo conversion hook failed: ' + (err && err.message)));

@@ -12,6 +12,8 @@
 'use strict';
 
 const VERIFY_TIMEOUT_MS = 10000;
+// sites a signup token may come from (config captcha_hostnames overrides)
+const DEFAULT_SIGNUP_HOSTNAMES = ['actifit.io', 'www.actifit.io'];
 
 /**
  * @returns {Promise<{ok: boolean, unreachable?: boolean, data?: object, codes: string[]}>}
@@ -37,14 +39,16 @@ async function verifyRecaptcha({ token, url, secret, post, timeoutMs = VERIFY_TI
 
 /**
  * Judge a reCAPTCHA v3 result for a free (promo) signup. Fails closed: a missing score, a
- * different action or a score under `minScore` is refused, and so is Google being unreachable.
+ * different action, a token from another site or a score under `minScore` is refused, and so
+ * is Google being unreachable.
  * @returns {null | 'captcha_failed' | 'captcha_unavailable'}
  */
-function judgeSignupCaptcha(result, { minScore, action = 'signup' }) {
+function judgeSignupCaptcha(result, { minScore, action = 'signup', hostnames = DEFAULT_SIGNUP_HOSTNAMES }) {
 	if (!result || result.unreachable) return 'captcha_unavailable';
 	if (!result.ok) return 'captcha_failed';
 	const d = result.data || {};
 	if (d.action !== undefined && d.action !== action) return 'captcha_failed';
+	if (!hostnames.includes(d.hostname)) return 'captcha_failed';
 	if (typeof d.score !== 'number' || !(d.score >= minScore)) return 'captcha_failed';
 	return null;
 }
