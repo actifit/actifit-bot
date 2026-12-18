@@ -15,7 +15,17 @@ const CHALLENGE_TTL_MS = 2 * 60 * 1000;
 const USERNAME_RE = /^[a-z][a-z0-9.-]{2,15}$/;
 
 // Names the site and purpose, so the signature cannot be passed off as a login elsewhere.
+// ONE LINE on purpose: Hive Keychain Mobile signs by pasting the message into a quoted
+// JavaScript string and does not escape line breaks, so a multi-line message never gets
+// signed there (its prompt spins forever), in its in-app browser and through HiveAuth.
 function loginMessage(username, nonce) {
+	return 'Log in to actifit.io | user: ' + username + ' | nonce: ' + nonce;
+}
+
+// The multi-line message issued before the switch. Still verified, so a challenge handed
+// out just before a deploy can complete. Both formats are our own login text, bound to
+// the same user and single-use nonce.
+function legacyLoginMessage(username, nonce) {
 	return 'Log in to actifit.io\nuser: ' + username + '\nnonce: ' + nonce;
 }
 
@@ -126,7 +136,8 @@ function createHandlers({ getDb, getAccount, isDeleted, completeLogin, log = con
 			if (!account || !account.posting) {
 				return fail(503, 'account lookup failed', 'Please try again shortly.');
 			}
-			if (!verifyPostingSignature(account, loginMessage(username, body.nonce), body.signature)) {
+			if (!verifyPostingSignature(account, loginMessage(username, body.nonce), body.signature) &&
+				!verifyPostingSignature(account, legacyLoginMessage(username, body.nonce), body.signature)) {
 				return fail(403, 'signature does not match a current posting key', 'Login failed');
 			}
 			const method = LOGIN_METHODS.includes(body.method) ? body.method : 'unknown';
@@ -142,5 +153,5 @@ function createHandlers({ getDb, getAccount, isDeleted, completeLogin, log = con
 
 module.exports = {
 	createHandlers,
-	CHALLENGE_TTL_MS, loginMessage, validUsername, createChallenge, consumeChallenge, verifyPostingSignature,
+	CHALLENGE_TTL_MS, loginMessage, legacyLoginMessage, validUsername, createChallenge, consumeChallenge, verifyPostingSignature,
 };
