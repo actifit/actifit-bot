@@ -44,6 +44,7 @@
 
 const crypto = require('crypto');
 const { judgeSignupCaptcha } = require('./recaptcha');
+const { capiBrowserIds } = require('./promo_campaigns');
 
 const SETTINGS_ID = 'signup_with_keys';
 const SETTINGS_CACHE_MS = 60 * 1000;
@@ -879,8 +880,14 @@ function createSignupWithKeys(deps) {
 				promo, delegate: !!promo.delegation, promo_campaign: claim.promo_campaign,
 			});
 			// conversion report (Meta CAPI): fire and forget, never holds up or fails the signup
-			// only with the visitor's consent to Meta cookies (the site sends meta_consent '1')
-			if (promo.source === 'campaign' && ctx.metaConsent === true && typeof deps.onPromoCreated === 'function') {
+			// only with the visitor's consent to Meta cookies (the site sends meta_consent '1'). The
+			// browser ids are kept on the claim for the later JoinChallenge event (no IP, no email).
+			const consented = promo.source === 'campaign' && ctx.metaConsent === true;
+			if (consented) {
+				await claimsCol().updateOne({ _id: claim._id }, { $set: { promo_capi: capiBrowserIds({ user_agent: ctx.userAgent, fbp: ctx.fbp, fbc: ctx.fbc }) } })
+					.catch((err) => log('signup: could not keep the consent ids: ' + (err && err.message)));
+			}
+			if (consented && typeof deps.onPromoCreated === 'function') {
 				Promise.resolve().then(() => deps.onPromoCreated({ event_id: claim._id, promo_code: f.promo_code,
 					campaign: claim.promo_campaign, user_agent: ctx.userAgent, fbp: ctx.fbp, fbc: ctx.fbc }))
 					.catch((err) => log('signup promo conversion hook failed: ' + (err && err.message)));
@@ -915,6 +922,9 @@ async function ensureSignupIndexes(db, log = () => {}) {
 		// pending claims with nothing paid or held; the field is removed once there is
 		await claims.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0, name: 'signup_pending_ttl' });
 		await db.collection('signup_rate_limits').createIndex({ expires_at: 1 }, { expireAfterSeconds: 0, name: 'signup_rate_ttl' });
+		// the arena tailer's JoinChallenge lookup: only consented campaign signups are in it
+		await claims.createIndex({ new_account: 1 }, { name: 'signup_capi_account',
+			partialFilterExpression: { promo_capi: { $exists: true } } });
 	} catch (err) {
 		log('signup index setup failed: ' + (err && err.message));
 	}

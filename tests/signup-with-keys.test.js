@@ -1377,6 +1377,19 @@ describe('POST /app/signupWithKeys (promo)', () => {
 			expect(conversions).toHaveLength(0);
 		});
 
+		it('keeps the browser ids (no IP) on the claim for JoinChallenge only with consent on a campaign code', async () => {
+			build({ promo: true }); addPromo({ source: 'campaign', campaign: 'hs_meta_jan', entries: 5 });
+			await request(app).post('/app/signupWithKeys').set('User-Agent', 'UA-test')
+				.send({ memo: memoOf(promoBody()), ...promoBody({ fbp: 'fb.1.1700000000000.123', fbc: 'bad', meta_consent: '1' }) });
+			expect(claimOf(promoBody()).promo_capi).toEqual({ user_agent: 'UA-test', fbp: 'fb.1.1700000000000.123' });
+			const other = promoBody({ new_account: 'newguy2' });
+			await submit({ ...other, fbp: 'fb.1.1700000000000.123' });
+			expect(claimOf(other).promo_capi).toBeUndefined();
+			build({ promo: true }); addPromo();
+			await submit(promoBody({ meta_consent: '1' }));
+			expect(claimOf(promoBody()).promo_capi).toBeUndefined();
+		});
+
 		it('is only called for campaign codes', async () => {
 			build({ promo: true }); addPromo();
 			expect((await submit(promoBody({ meta_consent: '1' }))).body.reason).toBe('created');

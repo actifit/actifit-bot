@@ -219,6 +219,60 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		});
 	});
 
+	describe('JoinChallenge (arena tailer hook)', () => {
+		let sent;
+		const make = (enabled = true) => {
+			const send = async (ev) => { sent.push(ev); return { sent: true }; };
+			send.enabled = () => enabled;
+			return pc.createJoinConversions({ getDb: () => db, send, now: () => NOW, log: () => {} });
+		};
+		const joinAt = chainTs(NOW - 2 * DAY);
+		beforeEach(async () => {
+			sent = [];
+			await db.collection('promo_capi_events').deleteMany({});
+			await db.collection('signup_claims').insertMany([
+				claim('fan', { finalized_at: new Date(NOW - 5 * DAY), promo_capi: { fbp: 'fb.1.1700000000000.1', user_agent: 'UA' } }),
+				claim('noconsent', { finalized_at: new Date(NOW - 5 * DAY) }),
+				claim('modcode', { finalized_at: new Date(NOW - 5 * DAY), promo_campaign: undefined, promo_capi: { user_agent: 'UA' } }),
+				claim('oldfan', { finalized_at: new Date(NOW - 40 * DAY), promo_capi: { user_agent: 'UA' } }),
+			]);
+		});
+
+		it('sends one event for a consented campaign account, event_id = the join trx id, and never again on replay', async () => {
+			const onJoined = make();
+			expect(await onJoined({ entity: 'fan', challenge_id: 'c1', trx_id: 'tx1', at: joinAt })).toEqual({ sent: true });
+			expect(sent).toEqual([{ fbp: 'fb.1.1700000000000.1', user_agent: 'UA', event_name: 'JoinChallenge', event_id: 'tx1',
+				event_time: Math.floor(Date.parse(joinAt + 'Z') / 1000), event_source_url: 'https://actifit.io/arena',
+				custom_data: { challenge_id: 'c1', campaign: 'hs_meta_jan' } }]);
+			expect(await onJoined({ entity: 'fan', challenge_id: 'c1', trx_id: 'tx1', at: joinAt })).toMatchObject({ reason: 'already_sent' });
+			await onJoined({ entity: 'fan', challenge_id: 'c2', trx_id: 'tx2', at: joinAt });
+			expect(sent.map((e) => e.event_id)).toEqual(['tx1', 'tx2']);
+		});
+
+		it('sends nothing for non-consented, non-campaign, unknown or old signups, or a join too old for Meta', async () => {
+			const onJoined = make();
+			for (const entity of ['noconsent', 'modcode', 'oldfan', 'stranger']) {
+				expect((await onJoined({ entity, challenge_id: 'c1', trx_id: 't-' + entity, at: joinAt })).sent).toBe(false);
+			}
+			expect((await onJoined({ entity: 'fan', challenge_id: 'c1', trx_id: 't', at: chainTs(NOW - 8 * DAY) })).sent).toBe(false);
+			expect(sent).toEqual([]);
+		});
+
+		it('does nothing (no DB read) while CAPI is off, and never throws', async () => {
+			const onJoined = pc.createJoinConversions({ getDb: () => { throw new Error('no db'); },
+				send: Object.assign(async () => ({ sent: true }), { enabled: () => false }) });
+			expect(await onJoined({ entity: 'fan', challenge_id: 'c1', trx_id: 'tx1', at: joinAt })).toEqual({ sent: false, reason: 'off' });
+			const broken = pc.createJoinConversions({ getDb: () => { throw new Error('no db'); },
+				send: Object.assign(async () => ({ sent: true }), { enabled: () => true }), log: () => {} });
+			expect(await broken({ entity: 'fan', challenge_id: 'c1', trx_id: 'tx1', at: joinAt })).toEqual({ sent: false, reason: 'error' });
+		});
+
+		it('is off in the real sender without the CAPI config', () => {
+			expect(pc.createMetaCapi({ getConfig: () => ({}), post: jest.fn() }).enabled()).toBe(false);
+			expect(pc.createMetaCapi({ getConfig: () => ({ meta_capi_token: 't', meta_pixel_id: '1003110165851596' }), post: jest.fn() }).enabled()).toBe(true);
+		});
+	});
+
 	describe('report', () => {
 		it('counts signups, arena joins and check-ins per campaign, code and UTC day, and flags clusters', async () => {
 			const day1 = new Date(NOW - DAY);

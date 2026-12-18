@@ -231,6 +231,16 @@ internal signup path, never from a client query). Success replies carry `event_i
   email/IP. OFF unless `meta_capi_token` and `meta_pixel_id` are in config.json (optional
   `meta_capi_graph_version`, `meta_capi_test_event_code`). Fire and forget, 5s timeout, the
   token is never logged.
+- JoinChallenge (CAPI custom event, server-side because the site's pixel runs only for
+  logged-out visitors): with that consent, the signup keeps `promo_capi` {user_agent, fbp, fbc}
+  on the claim (no IP, no email). When the arena tailer indexes a NEW `join` op
+  (`indexArenaOp` opts.`onJoined`, fire and forget) by such an account within 30 days of its
+  signup (and the block time is under 7 days old, Meta's limit), one `JoinChallenge` goes out:
+  event_id = the join trx_id, event_time = block time, custom_data {challenge_id, campaign}.
+  Once per account+challenge (marker `promo_capi_events`, _id `JoinChallenge:<account>:<id>`,
+  written before sending), so replays and restarts never resend. No DB read while CAPI is off;
+  otherwise one lookup per join on the partial index `signup_capi_account` (created by
+  `ensureSignupIndexes`, only consented campaign claims in it).
 - Inactivity undelegation: campaign accounts created more than N days ago
   (`promo_undelegate_inactive_days`, 30) that have had no rewarded report, arena join or
   check-in in the last N days lose the signup RC delegation

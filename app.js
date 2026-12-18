@@ -317,6 +317,8 @@ client.connect()
 	        // Same posting-key rotation rule as the HTTP routes: ops signed by a flagged
 	        // account (or before a cleared account's key change) are held, not indexed.
 	        keyRotationCheck: keyRotationTracker.checkChainOp,
+	        // JoinChallenge CAPI event for consented campaign accounts (fire and forget)
+	        onJoined: (ev) => promoJoinConversions(ev),
 	        log: (m) => utils.log(m, 'arena'),
 	      });
 	      console.log('Arena tailer started');
@@ -8681,6 +8683,15 @@ app.post('/app/confirmPayment', appSignupRateLimit, async function(req,res){
 if (!config.captchaVerifyUrl || !config.captchaVerifySecret) {
 	utils.log('signup: captchaVerifyUrl or captchaVerifySecret missing in config; captcha-checked promo codes will be refused', 'api');
 }
+// Meta Conversions API (promo_campaigns.js): CompleteRegistration from the signup path and
+// JoinChallenge from the arena tailer, for consented campaign accounts only; off without
+// meta_capi_token + meta_pixel_id
+const metaCapi = promoCampaigns.createMetaCapi({
+	getConfig: () => config,
+	post: (u, body, opts) => axios.post(u, body, opts),
+	log: (m) => utils.log(m, 'api'),
+});
+const promoJoinConversions = promoCampaigns.createJoinConversions({ getDb: () => db, send: metaCapi, log: (m) => utils.log(m, 'api') });
 const signupCostUsd = () => (parseFloat(config.signupCostUsd) > 0 ? parseFloat(config.signupCostUsd) : 2.0);
 signupWithKeys.registerSignupWithKeysRoutes(app, {
 	getDb: () => db,
@@ -8716,11 +8727,7 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 	// promo submits need a reCAPTCHA v3 token (signup_with_keys.js judges the score)
 	verifyCaptcha: verifyCaptchaToken,
 	// Meta Conversions API CompleteRegistration; off without meta_capi_token + meta_pixel_id
-	onPromoCreated: promoCampaigns.createMetaCapi({
-		getConfig: () => config,
-		post: (u, body, opts) => axios.post(u, body, opts),
-		log: (m) => utils.log(m, 'api'),
-	}),
+	onPromoCreated: metaCapi,
 	recordSignup: async (s) => {
 		const req = { params: {}, promoCampaign: s.promo_campaign || undefined, query: {
 			new_account: s.new_account,

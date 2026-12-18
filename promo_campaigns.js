@@ -43,19 +43,28 @@ function broadcastOk(r) {
 
 // ---- Meta Conversions API ------------------------------------------------------------------
 
-/** The CAPI request body (without the access token). */
-function capiPayload({ event_id, promo_code, campaign, user_agent, fbp, fbc }, eventTimeSec, testEventCode) {
+/**
+ * The CAPI request body (without the access token). Without `event_name` it is the signup
+ * CompleteRegistration (custom_data from promo_code/campaign); other events bring their own
+ * custom_data, event_time (seconds) and event_source_url.
+ */
+function capiPayload(ev, eventTimeSec, testEventCode) {
+	const { event_id, promo_code, campaign, user_agent, fbp, fbc } = ev;
 	// no email, phone or IP: only what the browser already shares with the pixel
 	const user_data = {};
 	if (typeof user_agent === 'string' && user_agent) user_data.client_user_agent = user_agent.slice(0, 512);
 	if (typeof fbp === 'string' && FBP_RE.test(fbp)) user_data.fbp = fbp;
 	if (typeof fbc === 'string' && FBC_RE.test(fbc)) user_data.fbc = fbc;
-	const custom_data = { promo_code: String(promo_code || '') };
-	if (typeof campaign === 'string' && campaign) custom_data.campaign = campaign;
+	let custom_data = ev.custom_data;
+	if (!custom_data) {
+		custom_data = { promo_code: String(promo_code || '') };
+		if (typeof campaign === 'string' && campaign) custom_data.campaign = campaign;
+	}
 	const body = {
 		data: [{
-			event_name: 'CompleteRegistration', event_time: eventTimeSec, event_id: String(event_id),
-			action_source: 'website', event_source_url: 'https://actifit.io/signup', user_data, custom_data,
+			event_name: ev.event_name || 'CompleteRegistration',
+			event_time: Number.isInteger(ev.event_time) ? ev.event_time : eventTimeSec, event_id: String(event_id),
+			action_source: 'website', event_source_url: ev.event_source_url || 'https://actifit.io/signup', user_data, custom_data,
 		}],
 	};
 	if (typeof testEventCode === 'string' && testEventCode) body.test_event_code = testEventCode;
@@ -64,7 +73,7 @@ function capiPayload({ event_id, promo_code, campaign, user_agent, fbp, fbc }, e
 
 function createMetaCapi({ getConfig, post, log = () => {}, now = Date.now }) {
 	/** Resolves {sent, reason?}; never rejects. */
-	return async function sendCompleteRegistration(ev) {
+	async function send(ev) {
 		const c = (getConfig && getConfig()) || {};
 		const token = c.meta_capi_token;
 		const pixel = String(c.meta_pixel_id || '');
@@ -77,13 +86,73 @@ function createMetaCapi({ getConfig, post, log = () => {}, now = Date.now }) {
 		try {
 			const res = await post(url, body, { timeout: CAPI_TIMEOUT_MS, headers: { 'Content-Type': 'application/json' } });
 			const got = res && res.data && res.data.events_received;
-			log('meta capi: CompleteRegistration sent (events_received ' + (got !== undefined ? got : '?') + ')');
+			log('meta capi: ' + body.data[0].event_name + ' sent (events_received ' + (got !== undefined ? got : '?') + ')');
 			return { sent: true };
 		} catch (err) {
 			const status = err && err.response && err.response.status;
 			const metaErr = err && err.response && err.response.data && err.response.data.error;
 			const detail = metaErr ? (metaErr.type || '') + ' ' + (metaErr.code || '') + ' ' + (metaErr.message || '') : (err && err.code) || 'network';
-			log('meta capi: CompleteRegistration failed (' + (status || 'no response') + '): ' + String(detail).split(token).join('[redacted]').slice(0, 300));
+			log('meta capi: ' + body.data[0].event_name + ' failed (' + (status || 'no response') + '): ' + String(detail).split(token).join('[redacted]').slice(0, 300));
+			return { sent: false, reason: 'error' };
+		}
+	}
+	send.enabled = () => {
+		const c = (getConfig && getConfig()) || {};
+		return typeof c.meta_capi_token === 'string' && !!c.meta_capi_token && /^[0-9]{5,20}$/.test(String(c.meta_pixel_id || ''));
+	};
+	return send;
+}
+
+// ---- JoinChallenge for consented campaign accounts ------------------------------------------
+
+const JOIN_WINDOW_DAYS = 30;
+// Meta refuses events older than 7 days (a tailer catching up late)
+const CAPI_MAX_EVENT_AGE_MS = 7 * DAY_MS;
+
+/** What the signup keeps for later server events, only with the visitor's consent: no IP or email. */
+function capiBrowserIds({ user_agent, fbp, fbc }) {
+	const out = {};
+	if (typeof user_agent === 'string' && user_agent) out.user_agent = user_agent.slice(0, 512);
+	if (typeof fbp === 'string' && FBP_RE.test(fbp)) out.fbp = fbp;
+	if (typeof fbc === 'string' && FBC_RE.test(fbc)) out.fbc = fbc;
+	return out;
+}
+
+/**
+ * Arena tailer hook (indexArenaOp opts.onJoined): a `JoinChallenge` CAPI event when an
+ * account made with a CAMPAIGN code, whose signup consented to Meta cookies (the claim holds
+ * `promo_capi`), joins a challenge within 30 days of signing up. Once per account and
+ * challenge (unique marker in promo_capi_events), event_id = the join trx_id. Nothing at all
+ * (no DB read) while CAPI is off; one indexed lookup per join otherwise.
+ */
+function createJoinConversions({ getDb, send, log = () => {}, now = Date.now }) {
+	return async function onJoined({ entity, challenge_id, trx_id, at }) {
+		try {
+			if (!send.enabled() || !entity || !challenge_id || !trx_id) return { sent: false, reason: 'off' };
+			const db = getDb();
+			const claim = await db.collection('signup_claims').findOne(
+				{ new_account: entity, promo_capi: { $exists: true } },
+				{ projection: { promo_campaign: 1, promo_capi: 1, finalized_at: 1 } });
+			if (!claim || !claim.promo_campaign) return { sent: false, reason: 'not_campaign' };
+			const t = at instanceof Date ? at : new Date(String(at).endsWith('Z') ? at : at + 'Z');
+			const signedUp = claim.finalized_at instanceof Date ? claim.finalized_at.getTime() : NaN;
+			if (!(t.getTime() - signedUp <= JOIN_WINDOW_DAYS * DAY_MS) || now() - t.getTime() > CAPI_MAX_EVENT_AGE_MS) {
+				return { sent: false, reason: 'out_of_window' };
+			}
+			// claim the event first: a replay or restart never sends it twice
+			try {
+				await db.collection('promo_capi_events').insertOne({ _id: 'JoinChallenge:' + entity + ':' + challenge_id,
+					trx_id, at: new Date(now()) });
+			} catch (err) {
+				if (err && err.code === 11000) return { sent: false, reason: 'already_sent' };
+				throw err;
+			}
+			return await send(Object.assign({}, claim.promo_capi, {
+				event_name: 'JoinChallenge', event_id: trx_id, event_time: Math.floor(t.getTime() / 1000),
+				event_source_url: 'https://actifit.io/arena', custom_data: { challenge_id, campaign: claim.promo_campaign },
+			}));
+		} catch (err) {
+			log('meta capi: JoinChallenge skipped: ' + (err && err.message));
 			return { sent: false, reason: 'error' };
 		}
 	};
@@ -240,6 +309,6 @@ async function buildPromoReport(db, { days = 7, now = Date.now, campaign } = {})
 }
 
 module.exports = {
-	broadcastOk, createMetaCapi, capiPayload, createCampaignUndelegator, buildPromoReport, findClusters,
+	broadcastOk, createMetaCapi, capiPayload, capiBrowserIds, createJoinConversions, createCampaignUndelegator, buildPromoReport, findClusters,
 	META_GRAPH_VERSION,
 };
