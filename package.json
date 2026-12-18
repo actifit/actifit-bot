@@ -9,7 +9,7 @@
     "@hiveio/dhive": "^1.2.0",
     "@hiveio/hive-js": ">=2.0.4",
     "admob-rewarded-ads-ssv": "^1.0.1",
-    "axios": "^1.12.1",
+    "axios": "^1.20.0",
     "cheerio": "^1.0.0",
     "dayjs": "^1.11.0",
     "dblurt": "^0.1.2",
