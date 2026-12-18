@@ -1036,12 +1036,13 @@ describe('POST /app/signupWithKeys (promo)', () => {
 
 	// ---- campaign limits (captcha, per-IP cap, per-code daily cap) --------------------------
 
+	const addCamp = (over = {}) => addPromo({ source: 'campaign', campaign: 'hs_meta_jan', ...over });
 	const ipUsed = (ip = '1.2.3.4') => db.cols.signup_rate_limits.docs.filter((d) => d._id.startsWith('promo_ip:' + ip + ':')).reduce((n, d) => n + d.n, 0);
 	const dayUsed = () => db.cols.signup_rate_limits.docs.filter((d) => d._id.startsWith('promo_code_day:')).reduce((n, d) => n + d.n, 0);
 
 	describe('reCAPTCHA', () => {
 		it('refuses a promo submit without a token before anything is used, and lets a fresh try through', async () => {
-			build({ promo: true }); addPromo();
+			build({ promo: true }); addCamp();
 			expect((await submit(promoBody({ captcha_token: undefined }))).body).toMatchObject({ reason: 'captcha_required', accountCreated: false });
 			expect(captchaCalls).toHaveLength(0);
 			expect(promo().entries).toBe(2);
@@ -1058,7 +1059,7 @@ describe('POST /app/signupWithKeys (promo)', () => {
 			['another action', { ok: true, data: { success: true, score: 0.9, action: 'login' }, codes: [] }],
 			['browser-error (captcha could not run)', { ok: false, data: { success: false, 'error-codes': ['browser-error'] }, codes: ['browser-error'] }],
 		])('answers captcha_failed for %s, without using an entry or a slot', async (_l, result) => {
-			build({ promo: true }); addPromo(); captchaResult = result;
+			build({ promo: true }); addCamp(); captchaResult = result;
 			expect((await submit(promoBody())).body).toMatchObject({ reason: 'captcha_failed', retryable: false });
 			expect(promo().entries).toBe(2);
 			expect(ipUsed()).toBe(0);
@@ -1066,7 +1067,7 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		});
 
 		it('fails closed (retryable) when Google is unreachable, the check throws, or no verifier is wired', async () => {
-			build({ promo: true }); addPromo(); captchaResult = { ok: false, unreachable: true, codes: [] };
+			build({ promo: true }); addCamp(); captchaResult = { ok: false, unreachable: true, codes: [] };
 			expect((await submit(promoBody())).body).toMatchObject({ reason: 'captcha_unavailable', retryable: true });
 			deps.verifyCaptcha = async () => { throw new Error('boom'); };
 			expect((await submit(promoBody())).body.reason).toBe('captcha_unavailable');
@@ -1076,19 +1077,19 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		});
 
 		it('uses promo_captcha_min_score from the settings doc', async () => {
-			build({ promo: true, extra: { promo_captcha_min_score: 0.2 } }); addPromo();
+			build({ promo: true, extra: { promo_captcha_min_score: 0.2 } }); addCamp();
 			captchaResult = { ok: true, data: { success: true, score: 0.3, action: 'signup' }, codes: [] };
 			expect((await submit(promoBody())).body.reason).toBe('created');
 		});
 
 		it('is not asked for when promo_captcha_required is false', async () => {
-			build({ promo: true, extra: { promo_captcha_required: false } }); addPromo();
+			build({ promo: true, extra: { promo_captcha_required: false } }); addCamp();
 			expect((await submit(promoBody({ captcha_token: undefined }))).body.reason).toBe('created');
 			expect(captchaCalls).toHaveLength(0);
 		});
 
 		it('is checked once: a retry that finishes a held entry needs no new token', async () => {
-			build({ promo: true }); addPromo();
+			build({ promo: true }); addCamp();
 			createOutcomes.push(async (name) => { chain.accounts.add(name); return { reason: 'creation_failed' }; }, 'exists_with_same_keys');
 			expect((await submit(promoBody())).body.reason).toBe('creation_failed');
 			later();
@@ -1096,11 +1097,34 @@ describe('POST /app/signupWithKeys (promo)', () => {
 			expect(captchaCalls).toHaveLength(1);
 		});
 
-		it('is required for earned codes too', async () => {
-			build({ promo: true }); addPromo({ source: 'earned', referrer_reward: false });
+		it.each(['partner', 'moderator', 'earned'])('is not asked for %s codes (the apps redeem those)', async (source) => {
+			build({ promo: true }); addPromo({ source, referrer_reward: false });
 			deps.earned = { check: async () => null, reserve: async () => ({ ok: true, keys: [] }), release: async () => {} };
+			expect((await submit(promoBody({ captcha_token: undefined }))).body.reason).toBe('created');
+			expect(captchaCalls).toHaveLength(0);
+		});
+
+		it('is asked for any code marked captcha_required', async () => {
+			build({ promo: true }); addPromo({ captcha_required: true });
 			expect((await submit(promoBody({ captcha_token: undefined }))).body.reason).toBe('captcha_required');
 			expect((await submit(promoBody())).body.reason).toBe('created');
+		});
+
+		it('does not reveal whether an unknown code would need one: promo_invalid and a counted miss, as before', async () => {
+			build({ promo: true }); addCamp();
+			expect((await submit(promoBody({ promo_code: 'NOPE', captcha_token: undefined }))).body.reason).toBe('promo_invalid');
+			expect(captchaCalls).toHaveLength(0);
+			expect(db.cols.signup_rate_limits.docs.find((d) => d._id.startsWith('promo_fail:1.2.3.4:')).n).toBe(1);
+		});
+
+		it('counts a refusal as a wrong guess (no faster code discovery), but not an unreachable Google', async () => {
+			build({ promo: true }); addCamp();
+			await submit(promoBody({ captcha_token: undefined }));
+			captchaResult = { ok: false, codes: ['invalid-input-response'] };
+			await submit(promoBody());
+			captchaResult = { ok: false, unreachable: true, codes: [] };
+			await submit(promoBody());
+			expect(db.cols.signup_rate_limits.docs.find((d) => d._id.startsWith('promo_fail:1.2.3.4:')).n).toBe(2);
 		});
 
 		it('is never asked of paid signups', async () => {
@@ -1115,7 +1139,7 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		const nth = (i) => promoBody({ new_account: 'newguy' + i });
 
 		it('allows promo_per_ip_daily (3) signups per IP in a rolling 24h, then answers promo_ip_limit', async () => {
-			build({ promo: true }); addPromo({ entries: 10 });
+			build({ promo: true }); addCamp({ entries: 10 });
 			for (let i = 1; i <= 3; i++) {
 				expect((await submit(nth(i))).body.reason).toBe('created');
 				later(60 * 60 * 1000);
@@ -1132,21 +1156,27 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		});
 
 		it('records the IP on the claim, server-side only', async () => {
-			build({ promo: true }); addPromo();
+			build({ promo: true }); addCamp();
 			const res = await submit(promoBody());
 			expect(JSON.stringify(res.body)).not.toContain('1.2.3.4');
 			expect(claimOf(promoBody())).toMatchObject({ promo_ip: '1.2.3.4', promo_code: 'CODE1' });
 		});
 
 		it('follows promo_per_ip_daily from the settings doc', async () => {
-			build({ promo: true, extra: { promo_per_ip_daily: 1 } }); addPromo();
+			build({ promo: true, extra: { promo_per_ip_daily: 1 } }); addCamp();
 			expect((await submit(nth(1))).body.reason).toBe('created');
 			expect((await submit(nth(2))).body.reason).toBe('promo_ip_limit');
 			expect(promo().entries).toBe(1);
 		});
 
+		it('applies to campaign codes only (app users often share a carrier IP)', async () => {
+			build({ promo: true, extra: { promo_per_ip_daily: 1 } }); addPromo({ entries: 10 });
+			for (let i = 1; i <= 3; i++) expect((await submit(nth(i))).body.reason).toBe('created');
+			expect(ipUsed()).toBe(0);
+		});
+
 		it('gives the slot back when nothing was broadcast or the code was wrong', async () => {
-			build({ promo: true }); addPromo();
+			build({ promo: true }); addCamp();
 			createOutcomes.push('username_taken');
 			expect((await submit(promoBody())).body.reason).toBe('username_taken');
 			expect(ipUsed()).toBe(0);
@@ -1156,7 +1186,7 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		});
 
 		it('keeps the slot while an unknown broadcast is held, and does not take a second one on retry', async () => {
-			build({ promo: true }); addPromo();
+			build({ promo: true }); addCamp();
 			createOutcomes.push(async (name) => { chain.accounts.add(name); return { reason: 'creation_failed' }; }, 'exists_with_same_keys');
 			await submit(promoBody());
 			expect(ipUsed()).toBe(1);
@@ -1170,7 +1200,7 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		const nth = (i) => promoBody({ new_account: 'newguy' + i });
 
 		it('allows daily_cap signups per UTC day for that code, gives the entry back, and opens again the next day', async () => {
-			build({ promo: true }); addPromo({ entries: 10, daily_cap: 1 });
+			build({ promo: true }); addCamp({ entries: 10, daily_cap: 1 });
 			expect((await submit(nth(1))).body.reason).toBe('created');
 			const res = await submit(nth(2));
 			expect(res.body).toMatchObject({ reason: 'promo_daily_limit', retryable: true });
@@ -1183,7 +1213,7 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		});
 
 		it('gives the day slot back when nothing was broadcast', async () => {
-			build({ promo: true }); addPromo({ daily_cap: 1 });
+			build({ promo: true }); addCamp({ daily_cap: 1 });
 			createOutcomes.push('no_account_token');
 			expect((await submit(promoBody())).body.reason).toBe('creation_failed');
 			expect(dayUsed()).toBe(0);
@@ -1195,7 +1225,7 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		});
 
 		it('does not apply to codes without daily_cap', async () => {
-			build({ promo: true, extra: { promo_per_ip_daily: 10 } }); addPromo({ entries: 10 });
+			build({ promo: true, extra: { promo_per_ip_daily: 10 } }); addCamp({ entries: 10 });
 			for (let i = 1; i <= 4; i++) expect((await submit(nth(i))).body.reason).toBe('created');
 			expect(dayUsed()).toBe(0);
 		});
@@ -1242,8 +1272,15 @@ describe('POST /app/signupWithKeys (promo)', () => {
 				campaign: 'hs_meta_jan', fbp: 'fb.1.1700000000000.123', fbc: 'fb.1.1700000000000.abc' })]);
 		});
 
-		it('never fails or holds up the signup', async () => {
+		it('is only called for campaign codes', async () => {
 			build({ promo: true }); addPromo();
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			await new Promise((r) => setImmediate(r));
+			expect(conversions).toHaveLength(0);
+		});
+
+		it('never fails or holds up the signup', async () => {
+			build({ promo: true }); addPromo({ source: 'campaign', campaign: 'hs_meta_jan' });
 			deps.onPromoCreated = () => { throw new Error('meta down'); };
 			expect((await submit(promoBody())).body.reason).toBe('created');
 			deps.onPromoCreated = () => new Promise(() => {}); // never settles

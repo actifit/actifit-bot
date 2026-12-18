@@ -186,19 +186,23 @@ automatically: large collection).
 
 ## Promo-code limits and campaign codes (`signup_with_keys.js`, `promo_campaigns.js`)
 
-Every PROMO submit (moderator, earned, partner, campaign codes; never paid signups) must pass,
-before an entry is taken, these `signup_with_keys` settings-doc checks:
-- `promo_captcha_required` (default true; only `false` turns it off): body field
+Promo submits (never paid ones) pass these checks before an entry is taken (settings doc
+`signup_with_keys`):
+- reCAPTCHA, only for campaign codes (`source: 'campaign'`) and codes with
+  `captcha_required: true`; `promo_captcha_required: false` turns it off everywhere. Body field
   `captcha_token`, a reCAPTCHA v3 token (action 'signup') verified server-side with
   `captchaVerifyUrl`/`captchaVerifySecret` (`recaptcha.js`, shared with /verifyLoginCaptcha).
   Score must be >= `promo_captcha_min_score` (0.5). Fails CLOSED: no token `captcha_required`,
   rejected / low score / no score / other action / browser-error `captcha_failed`, Google
-  unreachable `captcha_unavailable` (retryable). Checked once per held entry, so a retry that
-  finishes a held entry needs no new token. Apps that cannot run reCAPTCHA (Android) cannot
-  redeem codes while it is on.
-- `promo_per_ip_daily` (3): promo signups per client IP (`clientIpKey`) in a rolling 24h,
-  hourly counters `promo_ip:*` in `signup_rate_limits` (`promo_ip_limit`).
-- a code's own optional `daily_cap`: signups per UTC day for that code, counters
+  unreachable `captcha_unavailable` (retryable). A refusal counts as a wrong guess
+  (`countPromoMiss`), so it cannot find codes faster than guessing; an unknown code is still
+  plain `promo_invalid`. Checked once per held entry. Moderator, earned and partner codes need
+  no captcha: the Android/iOS apps cannot run reCAPTCHA and keep redeeming them; campaign
+  codes are web-only by design.
+- `promo_per_ip_daily` (3), campaign codes only (app users often share a carrier IP): signups
+  per client IP (`clientIpKey`) in a rolling 24h, hourly counters `promo_ip:*` in
+  `signup_rate_limits` (`promo_ip_limit`).
+- a code's own optional `daily_cap` (any code): signups per UTC day for that code, counters
   `promo_code_day:*` (`promo_daily_limit`, retry_after = until UTC midnight).
 Slots are given back with the entry when nothing was broadcast. The claim keeps `promo_code`,
 `promo_campaign` and `promo_ip` (server-side only, abuse checks; never in a public route). The
@@ -209,7 +213,7 @@ Campaign codes: `{code, source: 'campaign', campaign: '<name>', entries, daily_c
 signup_reward: false, referrer_reward: false, delegation: true}`, no `assigned_user` (no
 referrer). `promo_campaign` is stored on the claim and in `signup_transactions`. Success
 replies carry `event_id` (= claim id).
-- Meta CAPI: `CompleteRegistration` with that `event_id` (the site fires the pixel with the
+- Meta CAPI (campaign codes only): `CompleteRegistration` with that `event_id` (the site fires the pixel with the
   same id), custom_data promo_code/campaign, user agent and `fbp`/`fbc` from the body, no
   email/IP. OFF unless `meta_capi_token` and `meta_pixel_id` are in config.json (optional
   `meta_capi_graph_version`, `meta_capi_test_event_code`). Fire and forget, 5s timeout, the

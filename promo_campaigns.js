@@ -7,8 +7,8 @@
  * expires_at, signup_reward: false, referrer_reward: false, delegation: true}. The signup path
  * (signup_with_keys.js) records `promo_code`, `promo_campaign` and `promo_ip` on the claim.
  *
- * - createMetaCapi: server-side `CompleteRegistration` (Meta Conversions API) for a promo
- *   signup, `event_id` = the claim id so the browser pixel event (same id) is deduplicated.
+ * - createMetaCapi: server-side `CompleteRegistration` (Meta Conversions API) for a
+ *   campaign-code signup, `event_id` = the claim id so the browser pixel event (same id) is deduplicated.
  *   Off unless config.meta_capi_token and config.meta_pixel_id are set. No email or IP is
  *   sent. Never throws, never logs the token.
  * - createCampaignUndelegator: removes @actifit's signup RC delegation from campaign

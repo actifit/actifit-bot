@@ -22,11 +22,13 @@
  * `enabled: true` (cached for SETTINGS_CACHE_MS, so it works on both servers without a
  * deploy). Promo codes additionally need `promo_enabled: true`.
  *
- * Promo (free) submits, earned codes included, also need, before an entry is taken: a
- * reCAPTCHA v3 token in `captcha_token` (action 'signup', score >= promo_captcha_min_score;
- * Google unreachable = refused), a free slot of `promo_per_ip_daily` for the client IP
- * (rolling 24h), and, for a code with `daily_cap`, a free slot of that code's UTC day. Slots
- * are given back with the entry when nothing was broadcast.
+ * Before an entry is taken: campaign codes (source 'campaign') and codes with
+ * `captcha_required: true` need a reCAPTCHA v3 token in `captcha_token` (action 'signup',
+ * score >= promo_captcha_min_score; Google unreachable = refused); campaign codes also need a
+ * free slot of `promo_per_ip_daily` for the client IP (rolling 24h); any code with
+ * `daily_cap` needs a free slot of that code's UTC day. Other codes (moderator, earned,
+ * partner) stay redeemable from the apps. Slots are given back with the entry when nothing
+ * was broadcast.
  *
  * Known limits (by design, handled by support / the signup watcher):
  * - top-ups are not added together: each transfer is judged on its own;
@@ -47,8 +49,8 @@ const SETTINGS_ID = 'signup_with_keys';
 const SETTINGS_CACHE_MS = 60 * 1000;
 const DEFAULT_DAILY_CAP = 20;
 const DEFAULT_PROMO_DAILY_CAP = 10;
-// promo signups per client IP in a rolling 24h (hourly buckets), and the reCAPTCHA v3 score
-// a promo submit needs; both can be changed in the settings doc
+// campaign-code signups per client IP in a rolling 24h (hourly buckets), and the reCAPTCHA
+// v3 score a captcha-checked promo submit needs; both can be changed in the settings doc
 const DEFAULT_PROMO_PER_IP_DAILY = 3;
 const DEFAULT_PROMO_CAPTCHA_MIN_SCORE = 0.5;
 const MAX_CAPTCHA_TOKEN_LEN = 4096;
@@ -724,17 +726,22 @@ function createSignupWithKeys(deps) {
 		if (claim.promo_id !== undefined && claim.promo_id !== null) {
 			promo = await promos.findOne({ _id: claim.promo_id });
 		} else {
-			// a free account: prove a person is asking before any counter moves. A refused
-			// captcha drops the claim (like a wrong code), so a fresh token can retry at once.
-			if (s.promo_captcha_required) {
+			// what kind of code this is decides which checks and caps apply (codes never change kind)
+			const kind = await promos.findOne({ code: f.promo_code }, { projection: { source: 1, assigned_user: 1, captcha_required: 1 } });
+			// Campaign codes (web, ad traffic) and codes marked captcha_required need a person
+			// proven by reCAPTCHA before any counter moves; other codes are redeemed from the
+			// apps, which cannot run it. An unknown code goes on to promo_invalid as before. A
+			// refusal drops the claim (a fresh token can retry at once) and counts as a wrong
+			// guess, so the captcha answer cannot be used to find codes faster than guessing.
+			const isCampaign = !!(kind && kind.source === 'campaign');
+			if (s.promo_captcha_required && (isCampaign || (kind && kind.captcha_required === true))) {
 				const why = await captchaRefusal(ctx.captchaToken, s);
 				if (why) {
+					if (why !== 'captcha_unavailable') await countPromoMiss(ip);
 					await dropClaim();
 					return reply(why, why === 'captcha_unavailable' ? { retryable: true, retry_after: RETRY_AFTER_S } : {});
 				}
 			}
-			// what kind of code this is decides which caps apply (codes never change kind)
-			const kind = await promos.findOne({ code: f.promo_code }, { projection: { source: 1, assigned_user: 1 } });
 			let reservation = null;
 			if (kind && kind.source === 'earned') {
 				const why = deps.earned ? await deps.earned.check(kind) : 'earned_unavailable';
@@ -758,13 +765,16 @@ function createSignupWithKeys(deps) {
 				await releaseSlots(slots);
 			};
 			try {
-				const ipSlot = await reserveIpSlot(ip, s.promo_per_ip_daily);
-				if (!ipSlot) {
-					await giveBackSlots();
-					await release(claim);
-					return reply('promo_ip_limit', { retryable: true, retry_after: 3600 });
+				// per-IP cap for campaign codes only: app users often share a carrier IP
+				if (isCampaign) {
+					const ipSlot = await reserveIpSlot(ip, s.promo_per_ip_daily);
+					if (!ipSlot) {
+						await giveBackSlots();
+						await release(claim);
+						return reply('promo_ip_limit', { retryable: true, retry_after: 3600 });
+					}
+					slots.push(ipSlot);
 				}
-				slots.push(ipSlot);
 				promo = await promos.findOneAndUpdate(
 					// the kind checked above is the kind claimed (two codes could share a string)
 					{ code: f.promo_code, source: kind && kind.source !== undefined ? kind.source : { $exists: false }, entries: { $gt: 0 }, $and: [promoNotExpired(now()), notLegacyAssigned] },
@@ -839,7 +849,7 @@ function createSignupWithKeys(deps) {
 				promo, delegate: !!promo.delegation, promo_campaign: claim.promo_campaign,
 			});
 			// conversion report (Meta CAPI): fire and forget, never holds up or fails the signup
-			if (typeof deps.onPromoCreated === 'function') {
+			if (promo.source === 'campaign' && typeof deps.onPromoCreated === 'function') {
 				Promise.resolve().then(() => deps.onPromoCreated({ event_id: claim._id, promo_code: f.promo_code,
 					campaign: claim.promo_campaign, user_agent: ctx.userAgent, fbp: ctx.fbp, fbc: ctx.fbc }))
 					.catch((err) => log('signup promo conversion hook failed: ' + (err && err.message)));
