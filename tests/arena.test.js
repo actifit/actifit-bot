@@ -155,6 +155,27 @@ describe('arena.indexArenaOp — lifecycle', () => {
     expect(p).toMatchObject({ entity: 'bob', state: 'enrolled' });
   });
 
+  test('join tells opts.onJoined once about a new join (block time, trx id), never about a replay', async () => {
+    await create();
+    const seen = [];
+    const opts = { onJoined: (ev) => { seen.push(ev); } };
+    const op = chainOp({ op: 'join', challenge_id: 'ch_1' }, 'bob', { trx_id: 'tj1', timestamp: '2026-08-25T01:00:00' });
+    await arena.indexArenaOp(db, op, opts);
+    await arena.indexArenaOp(db, op, opts); // the same broadcast re-tailed
+    await new Promise((r) => setImmediate(r));
+    expect(seen).toEqual([{ entity: 'bob', challenge_id: 'ch_1', trx_id: 'tj1', at: '2026-08-25T01:00:00' }]);
+  });
+
+  test('a failing onJoined never fails the join', async () => {
+    await create();
+    const res = await arena.indexArenaOp(db, chainOp({ op: 'join', challenge_id: 'ch_1' }, 'bob'),
+      { onJoined: () => { throw new Error('meta down'); } });
+    expect(res).toEqual(expect.objectContaining({ ok: true, action: 'joined' }));
+    const res2 = await arena.indexArenaOp(db, chainOp({ op: 'join', challenge_id: 'ch_1' }, 'carol'),
+      { onJoined: () => Promise.reject(new Error('x')) });
+    expect(res2.ok).toBe(true);
+  });
+
   test('join ignores a spoofed entity field and uses the signer', async () => {
     await create();
     await arena.indexArenaOp(db, chainOp({ op: 'join', challenge_id: 'ch_1', entity: 'victim' }, 'bob'));

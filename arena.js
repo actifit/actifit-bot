@@ -564,6 +564,11 @@ async function indexArenaOp(db, chainOp, opts = {}) {
 				if (isDuplicateKeyError(e)) return { ok: true, action: 'joined', noop: true };
 				throw e;
 			}
+			// a new join only (replays return above). Fire and forget: a listener (the campaign
+			// conversion report) must never slow down or fail indexing.
+			if (typeof opts.onJoined === 'function') {
+				Promise.resolve().then(() => opts.onJoined({ entity, challenge_id: op.challenge_id, trx_id, at })).catch(() => {});
+			}
 			return { ok: true, action: 'joined' };
 		}
 
