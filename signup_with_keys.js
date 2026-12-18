@@ -22,24 +22,39 @@
  * `enabled: true` (cached for SETTINGS_CACHE_MS, so it works on both servers without a
  * deploy). Promo codes additionally need `promo_enabled: true`.
  *
+ * Before an entry is taken: campaign codes (source 'campaign') and codes with
+ * `captcha_required: true` need a reCAPTCHA v3 token in `captcha_token` (action 'signup',
+ * score >= promo_captcha_min_score; Google unreachable = refused); campaign codes also need a
+ * free slot of `promo_per_ip_daily` for the client IP (rolling 24h); any code with
+ * `daily_cap` needs a free slot of that code's UTC day. Other codes (moderator, earned,
+ * partner) stay redeemable from the apps. Slots are given back with the entry when nothing
+ * was broadcast.
+ *
  * Known limits (by design, handled by support / the signup watcher):
  * - top-ups are not added together: each transfer is judged on its own;
  * - a claim flagged `needs_refund` (underpaid, or the name was taken after payment) is
  *   refunded by hand;
  * - the transfer index reads head (not only irreversible) history.
  *
- * Load-time safe: requires only node built-ins. Every external effect comes in via `deps`,
+ * Load-time safe: requires only node built-ins and recaptcha.js. Every external effect comes in via `deps`,
  * so the routes can be tested on a bare Express app.
  */
 
 'use strict';
 
 const crypto = require('crypto');
+const { judgeSignupCaptcha } = require('./recaptcha');
+const { capiBrowserIds, CAPI_RETENTION_DAYS } = require('./promo_campaigns');
 
 const SETTINGS_ID = 'signup_with_keys';
 const SETTINGS_CACHE_MS = 60 * 1000;
 const DEFAULT_DAILY_CAP = 20;
 const DEFAULT_PROMO_DAILY_CAP = 10;
+// campaign-code signups per client IP in a rolling 24h (hourly buckets), and the reCAPTCHA
+// v3 score a captcha-checked promo submit needs; both can be changed in the settings doc
+const DEFAULT_PROMO_PER_IP_DAILY = 3;
+const DEFAULT_PROMO_CAPTCHA_MIN_SCORE = 0.5;
+const MAX_CAPTCHA_TOKEN_LEN = 4096;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // longer than a slow account-history read + broadcast; renewed right before broadcasting
 const CLAIM_LEASE_MS = 5 * 60 * 1000;
@@ -72,6 +87,8 @@ const QUOTES_PER_IP = 30;
 const NEW_CLAIMS_PER_IP = 20;
 const FAILED_PROMOS_PER_IP = 10;
 const FAILED_PROMOS_GLOBAL = 300;
+// refused captchas per IP and hour before that IP's captcha-checked submits are refused
+const CAPTCHA_FAILS_PER_IP = 20;
 const MEMO_PREFIX = 'signup:';
 const MEMO_RE = /^signup:[0-9a-f]{24}$/;
 const CURRENCIES = ['HIVE', 'HBD'];
@@ -298,11 +315,16 @@ function createSignupWithKeys(deps) {
 			log('signup settings read failed: ' + (err && err.message));
 		}
 		const intOr = (v, d) => (Number.isInteger(v) && v >= 0 ? v : d);
+		const score = doc && doc.promo_captcha_min_score;
 		const value = {
 			enabled: !!(doc && doc.enabled === true),
 			promo_enabled: !!(doc && doc.promo_enabled === true),
 			daily_cap: intOr(doc && doc.daily_cap, DEFAULT_DAILY_CAP),
 			promo_daily_cap: intOr(doc && doc.promo_daily_cap, DEFAULT_PROMO_DAILY_CAP),
+			// only an explicit false turns the promo captcha off
+			promo_captcha_required: !(doc && doc.promo_captcha_required === false),
+			promo_captcha_min_score: typeof score === 'number' && score >= 0 && score <= 1 ? score : DEFAULT_PROMO_CAPTCHA_MIN_SCORE,
+			promo_per_ip_daily: intOr(doc && doc.promo_per_ip_daily, DEFAULT_PROMO_PER_IP_DAILY),
 		};
 		settingsCache = { at: now(), value };
 		return value;
@@ -339,6 +361,67 @@ function createSignupWithKeys(deps) {
 	async function countPromoMiss(ip) {
 		await overLimit('promo_fail:' + String(ip || 'unknown'), Infinity);
 		if (await overLimit('promo_fail_all', FAILED_PROMOS_GLOBAL - 1)) log('signup: global wrong-promo-code limit reached; promo signups locked for the hour');
+	}
+
+	// ---- promo slots: atomic counters in signup_rate_limits, reserved before an entry is
+	// taken and given back with it. A concurrent reserve can only under-admit, never over.
+
+	const rateCol = () => deps.getDb().collection('signup_rate_limits');
+	const addSlot = (key, n, expiresAt) => rateCol().updateOne({ _id: key },
+		Object.assign({ $inc: { n } }, expiresAt ? { $setOnInsert: { expires_at: expiresAt } } : {}), { upsert: !!expiresAt });
+
+	/** Take one of `max` promo signups this IP may make in a rolling 24h. Returns the slot key or null. */
+	async function reserveIpSlot(ip, max) {
+		const hour = Math.floor(now() / RATE_WINDOW_MS);
+		const prefix = 'promo_ip:' + String(ip || 'unknown') + ':';
+		await addSlot(prefix + hour, 1, new Date((hour + 25) * RATE_WINDOW_MS));
+		const ids = Array.from({ length: 24 }, (_, i) => prefix + (hour - i));
+		const used = (await rateCol().find({ _id: { $in: ids } }).toArray()).reduce((sum, r) => sum + (r.n || 0), 0);
+		if (used <= max) return prefix + hour;
+		await addSlot(prefix + hour, -1);
+		return null;
+	}
+
+	/** Take one of the code's `daily_cap` signups for this UTC day. Returns the slot key or null. */
+	async function reserveCodeDaySlot(promo) {
+		const day = Math.floor(now() / DAY_MS);
+		const key = 'promo_code_day:' + String(promo._id) + ':' + day;
+		const res = await rateCol().findOneAndUpdate({ _id: key },
+			{ $inc: { n: 1 }, $setOnInsert: { expires_at: new Date((day + 2) * DAY_MS) } },
+			{ upsert: true, returnDocument: 'after', includeResultMetadata: false });
+		if (res && res.n <= promo.daily_cap) return key;
+		await addSlot(key, -1);
+		return null;
+	}
+
+	async function releaseSlots(keys) {
+		for (const key of keys || []) await addSlot(key, -1);
+	}
+
+	/** Too many refused captchas from this IP this hour (their own bucket, not the wrong-code one). */
+	async function captchaLocked(ip) {
+		try {
+			const mine = await rateCol().findOne({ _id: 'promo_captcha_fail:' + String(ip || 'unknown') + ':' + Math.floor(now() / RATE_WINDOW_MS) });
+			return !!(mine && mine.n >= CAPTCHA_FAILS_PER_IP);
+		} catch (_) { return false; }
+	}
+
+	/** null when the promo captcha passes, else the reason to answer. */
+	async function captchaRefusal(token, s) {
+		if (!token) return 'captcha_required';
+		let result = null;
+		try {
+			result = typeof deps.verifyCaptcha === 'function' ? await deps.verifyCaptcha(token) : null;
+		} catch (err) { log('signup captcha check failed: ' + (err && err.message)); }
+		const hosts = (deps.getConfig() || {}).captcha_hostnames;
+		const why = judgeSignupCaptcha(result, { minScore: s.promo_captcha_min_score,
+			hostnames: Array.isArray(hosts) && hosts.length ? hosts : undefined });
+		if (why) {
+			const d = (result && result.data) || {};
+			log('signup promo captcha refused (' + why + '): codes=' + JSON.stringify((result && result.codes) || [])
+				+ ' score=' + (d.score !== undefined ? d.score : 'n/a') + ' action=' + (d.action || 'n/a') + ' hostname=' + (d.hostname || 'n/a'));
+		}
+		return why;
 	}
 
 	async function accountExists(name) {
@@ -512,8 +595,9 @@ function createSignupWithKeys(deps) {
 		if (!rewardRecorded) log('signup reward pending for ' + f.new_account + ' (claim ' + claim._id + ')');
 		if (extra.delegate && claim.delegated !== true) {
 			try {
-				await deps.delegate(f.new_account);
-				await guarded(claim, { $set: { delegated: true } });
+				// utils.delegateToAccount answers false instead of throwing
+				if ((await deps.delegate(f.new_account)) === true) await guarded(claim, { $set: { delegated: true } });
+				else log('signup delegation not done (account created): ' + f.new_account);
 			} catch (err) { log('signup delegation failed (account created): ' + (err && err.message)); }
 		}
 		await guarded(claim, {
@@ -522,7 +606,7 @@ function createSignupWithKeys(deps) {
 			$unset: { lease_until: '', lease_token: '', expires_at: '' } });
 	}
 
-	async function submit(body, ip) {
+	async function submit(body, ip, ctx = {}) {
 		const s = await settings();
 		if (!s.enabled) return { status: 503, body: { accountCreated: false, reason: 'signup_disabled', retryable: true } };
 		const parsed = parseSignupRequest(body, deps);
@@ -560,7 +644,7 @@ function createSignupWithKeys(deps) {
 			existing = await claims.findOne({ _id: memo });
 		}
 		if (!existing || existing.path !== path) return { status: 400, body: { accountCreated: false, reason: 'memo_mismatch', retryable: false } };
-		if (existing.status === 'created') return reply('already_created', { accountCreated: true, paymentReceivedTx: existing.payment_trx_id || '' });
+		if (existing.status === 'created') return reply('already_created', { accountCreated: true, paymentReceivedTx: existing.payment_trx_id || '', event_id: memo });
 		if (existing.status === 'failed') return reply(existing.failure_reason || 'creation_failed');
 		if (existing.status === 'pending' && existing.last_checked_at && now() - existing.last_checked_at.getTime() < CLAIM_CHECK_INTERVAL_MS) {
 			return pending({ paymentReceivedTx: existing.payment_trx_id || '' });
@@ -569,7 +653,10 @@ function createSignupWithKeys(deps) {
 		const claim = await acquire(memo);
 		if (!claim) return pending(); // another request holds the lease
 		try {
-			return path === 'paid' ? await submitPaid(claim, f) : await submitPromo(claim, f, s, ip);
+			if (path === 'paid') return await submitPaid(claim, f);
+			const token = typeof body.captcha_token === 'string' && body.captcha_token.length <= MAX_CAPTCHA_TOKEN_LEN ? body.captcha_token : '';
+			return await submitPromo(claim, f, s, ip, Object.assign({}, ctx, { captchaToken: token,
+				fbp: body.fbp, fbc: body.fbc, metaConsent: body.meta_consent === '1' }));
 		} catch (err) {
 			log('signup submit error for ' + f.new_account + ': ' + (err && err.message));
 			try { await release(claim); } catch (_) { /* the lease expires on its own */ }
@@ -634,7 +721,7 @@ function createSignupWithKeys(deps) {
 				verified_amount: payment.amount, verified_currency: payment.currency,
 				signup_reward: true, referrer_reward: true, promo: null, delegate: true,
 			});
-			return reply('created', { accountCreated: true, paymentReceivedTx: payment.trx_id });
+			return reply('created', { accountCreated: true, paymentReceivedTx: payment.trx_id, event_id: claim._id });
 		}
 		if (outcome === 'lease_lost') return pending();
 		if (outcome === 'username_taken') return fail(claim, 'username_taken', { needs_refund: true });
@@ -646,17 +733,47 @@ function createSignupWithKeys(deps) {
 			{ retryable: true, retry_after: RETRY_AFTER_S, paymentReceivedTx: payment.trx_id });
 	}
 
-	async function submitPromo(claim, f, s, ip) {
+	async function submitPromo(claim, f, s, ip, ctx) {
 		const promos = deps.getDb().collection('signup_promo_codes');
 		let promo = null;
 		const dropClaim = () => claimsCol().deleteOne({ _id: claim._id, status: 'processing', lease_token: claim.lease_token });
 		if (claim.promo_id !== undefined && claim.promo_id !== null) {
 			promo = await promos.findOne({ _id: claim.promo_id });
 		} else {
-			// what kind of code this is decides which caps apply (codes never change kind)
-			const kind = await promos.findOne({ code: f.promo_code }, { projection: { source: 1, assigned_user: 1 } });
+			// what kind of code this is decides which checks and caps apply (codes never change kind)
+			// The doc looked at here is the doc claimed below (same filter, by _id), so its checks
+			// and its day slot belong to the entry taken. Two docs sharing a code: lowest _id.
+			const claimable = () => ({ code: f.promo_code, entries: { $gt: 0 }, $and: [promoNotExpired(now()), notLegacyAssigned] });
+			const kind = await promos.findOne(claimable(),
+				{ sort: { _id: 1 }, projection: { source: 1, assigned_user: 1, captcha_required: 1, daily_cap: 1 } });
+			if (!kind) {
+				// unknown, used up, expired or retired: a wrong code must not lock these details, so
+				// drop the claim and count the miss (a retired earned code is not a guess)
+				const any = await promos.findOne({ code: f.promo_code }, { projection: { source: 1, assigned_user: 1 } });
+				if (!(any && any.assigned_user && any.source === undefined)) await countPromoMiss(ip);
+				await dropClaim();
+				return reply('promo_invalid');
+			}
+			// Campaign codes (web, ad traffic) and codes marked captcha_required need a person
+			// proven by reCAPTCHA before any counter moves; other codes are redeemed from the
+			// apps, which cannot run it. An unknown code goes on to promo_invalid as before. A
+			// refusal drops the claim (a fresh token can retry at once). Refusals have their own
+			// per-IP bucket: they never feed the wrong-code locks, which stop every promo signup.
+			const isCampaign = kind.source === 'campaign';
+			if (s.promo_captcha_required && (isCampaign || kind.captcha_required === true)) {
+				if (await captchaLocked(ip)) {
+					await dropClaim();
+					return reply('rate_limited', { retryable: true, retry_after: 3600 });
+				}
+				const why = await captchaRefusal(ctx.captchaToken, s);
+				if (why) {
+					if (why !== 'captcha_unavailable') await overLimit('promo_captcha_fail:' + String(ip || 'unknown'), Infinity);
+					await dropClaim();
+					return reply(why, why === 'captcha_unavailable' ? { retryable: true, retry_after: RETRY_AFTER_S } : {});
+				}
+			}
 			let reservation = null;
-			if (kind && kind.source === 'earned') {
+			if (kind.source === 'earned') {
 				const why = deps.earned ? await deps.earned.check(kind) : 'earned_unavailable';
 				if (why) {
 					log('signup: earned code refused (' + why + ')');
@@ -668,30 +785,69 @@ function createSignupWithKeys(deps) {
 					await release(claim);
 					return reply('signup_disabled', { retryable: true, retry_after: 3600 });
 				}
-			} else if ((await createdToday('promo', { promo_source: { $ne: 'earned' } })) >= s.promo_daily_cap) {
+			} else if (!isCampaign && (await createdToday('promo', { promo_source: { $nin: ['earned', 'campaign'] } })) >= s.promo_daily_cap) {
+				// the moderators' cap; earned and campaign codes have their own limits
 				await release(claim);
 				return reply('signup_disabled', { retryable: true, retry_after: 3600 });
 			}
-			const giveBackSlots = () => (reservation ? deps.earned.release(reservation.keys) : null);
-			promo = await promos.findOneAndUpdate(
-				// the kind checked above is the kind claimed (two codes could share a string)
-				{ code: f.promo_code, source: kind && kind.source !== undefined ? kind.source : { $exists: false }, entries: { $gt: 0 }, $and: [promoNotExpired(now()), notLegacyAssigned] },
-				{ $inc: { entries: -1 } },
-				{ includeResultMetadata: false });
-			if (!promo) {
-				await giveBackSlots();
-				// a wrong code must not lock these details: drop the claim, count the miss
-				// (a retired earned code is not a guess, so it is not counted)
-				if (!(kind && kind.assigned_user && kind.source === undefined)) await countPromoMiss(ip);
-				await dropClaim();
-				return reply('promo_invalid');
-			}
-			const held = { promo_id: promo._id, promo_source: promo.source || null };
-			if (reservation) held.earned_slots = reservation.keys;
-			if (!(await guarded(claim, { $set: held, $unset: { expires_at: '' } }))) {
-				await promos.updateOne({ _id: promo._id }, { $inc: { entries: 1 } });
-				await giveBackSlots();
-				return pending();
+			const slots = [];
+			// give back everything this request took, whatever stopped it; once only
+			let given = false;
+			const giveBack = async () => {
+				if (given) return;
+				given = true;
+				if (promo) await promos.updateOne({ _id: promo._id }, { $inc: { entries: 1 } });
+				if (reservation) await deps.earned.release(reservation.keys);
+				await releaseSlots(slots);
+			};
+			const refuse = async (reason, extra) => {
+				await giveBack();
+				await release(claim);
+				return reply(reason, extra);
+			};
+			let held;
+			let savingHeld = false;
+			try {
+				// per-IP cap for campaign codes only: app users often share a carrier IP
+				if (isCampaign) {
+					const ipSlot = await reserveIpSlot(ip, s.promo_per_ip_daily);
+					if (!ipSlot) return await refuse('promo_ip_limit', { retryable: true, retry_after: 3600 });
+					slots.push(ipSlot);
+				}
+				if (Number.isInteger(kind.daily_cap) && kind.daily_cap >= 0) {
+					const daySlot = await reserveCodeDaySlot(kind);
+					if (!daySlot) return await refuse('promo_daily_limit', { retryable: true, retry_after: Math.ceil((DAY_MS - now() % DAY_MS) / 1000) });
+					slots.push(daySlot);
+				}
+				promo = await promos.findOneAndUpdate(Object.assign(claimable(), { _id: kind._id }),
+					{ $inc: { entries: -1 } },
+					{ includeResultMetadata: false });
+				if (!promo) {
+					// a real code whose last entry went to someone else meanwhile: not a guess
+					await giveBack();
+					await dropClaim();
+					return reply('promo_invalid');
+				}
+				// what the report and the inactivity job need; the IP stays server-side (abuse checks only)
+				held = { promo_id: promo._id, promo_source: promo.source || null, promo_code: f.promo_code,
+					promo_slots: slots, promo_ip: String(ip || 'unknown') };
+				if (promo.source === 'campaign' && typeof promo.campaign === 'string') held.promo_campaign = promo.campaign;
+				if (reservation) held.earned_slots = reservation.keys;
+				savingHeld = true;
+				if (!(await guarded(claim, { $set: held, $unset: { expires_at: '' } }))) {
+					await giveBack();
+					return pending();
+				}
+			} catch (err) {
+				// the caller releases the claim; nothing taken here may stay taken, unless the claim
+				// does hold it (the write landed before the error): then a retry finishes with it
+				// a failed re-read is an unknown state: give nothing back (a lost entry, never a double
+				// one); the code's entries counter may then be one short, so it is logged for a hand fix
+				const saved = savingHeld && await claimsCol().findOne({ _id: claim._id, promo_id: promo._id })
+					.then((d) => !!d, () => 'unknown');
+				if (saved === 'unknown') log('signup promo: claim ' + claim._id + ' may not hold promo ' + promo._id + ' (re-read failed); entries may be one short');
+				if (saved === false) await giveBack().catch((e) => log('signup promo give-back failed: ' + (e && e.message)));
+				throw err;
 			}
 			Object.assign(claim, held);
 		}
@@ -702,10 +858,12 @@ function createSignupWithKeys(deps) {
 			try {
 				const res = await claimsCol().updateOne(
 					{ _id: claim._id, status: 'processing', lease_token: claim.lease_token, promo_id: { $exists: true } },
-					{ $unset: { promo_id: '', promo_source: '', earned_slots: '' }, $set: { expires_at: new Date(now() + PENDING_CLAIM_TTL_MS) } });
+					{ $unset: { promo_id: '', promo_source: '', earned_slots: '', promo_slots: '', promo_code: '', promo_campaign: '' },
+						$set: { expires_at: new Date(now() + PENDING_CLAIM_TTL_MS) } });
 				if (res && res.modifiedCount) {
 					await promos.updateOne({ _id: claim.promo_id }, { $inc: { entries: 1 } });
 					if (claim.earned_slots && deps.earned) await deps.earned.release(claim.earned_slots);
+					await releaseSlots(claim.promo_slots);
 				}
 			} catch (err) { log('signup promo entry restore failed: ' + (err && err.message)); }
 		};
@@ -719,12 +877,26 @@ function createSignupWithKeys(deps) {
 			const earnedNoRef = promo.source === 'earned' && !promo.referrer_reward;
 			await finalize(claim, f, {
 				referrer: earnedNoRef ? '' : assigned, earned_code_owner: promo.source === 'earned' ? assigned : undefined,
-				afit_reward: deps.promoAfitReward(promo), reward_expected: !!promo.signup_reward,
+				// no signup reward = 0 AFIT on record too (promoAfitReward falls back to the maximum)
+				afit_reward: promo.signup_reward ? deps.promoAfitReward(promo) : 0, reward_expected: !!promo.signup_reward,
 				confirming_tx: 'promo', verified_amount: 0, verified_currency: f.sent_cur,
 				signup_reward: !!promo.signup_reward, referrer_reward: !!promo.referrer_reward,
-				promo, delegate: !!promo.delegation,
+				promo, delegate: !!promo.delegation, promo_campaign: claim.promo_campaign,
 			});
-			return reply('created', { accountCreated: true });
+			// conversion report (Meta CAPI): fire and forget, never holds up or fails the signup
+			// only with the visitor's consent to Meta cookies (the site sends meta_consent '1'). The
+			// browser ids are kept on the claim for the later JoinChallenge event (no IP, no email).
+			const consented = promo.source === 'campaign' && ctx.metaConsent === true;
+			if (consented) {
+				await claimsCol().updateOne({ _id: claim._id }, { $set: { promo_capi: capiBrowserIds({ user_agent: ctx.userAgent, fbp: ctx.fbp, fbc: ctx.fbc }) } })
+					.catch((err) => log('signup: could not keep the consent ids: ' + (err && err.message)));
+			}
+			if (consented && typeof deps.onPromoCreated === 'function') {
+				Promise.resolve().then(() => deps.onPromoCreated({ event_id: claim._id, promo_code: f.promo_code,
+					campaign: claim.promo_campaign, user_agent: ctx.userAgent, fbp: ctx.fbp, fbc: ctx.fbc }))
+					.catch((err) => log('signup promo conversion hook failed: ' + (err && err.message)));
+			}
+			return reply('created', { accountCreated: true, event_id: claim._id });
 		}
 		if (outcome === 'lease_lost') return pending();
 		if (outcome === 'creation_failed') {
@@ -754,6 +926,11 @@ async function ensureSignupIndexes(db, log = () => {}) {
 		// pending claims with nothing paid or held; the field is removed once there is
 		await claims.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0, name: 'signup_pending_ttl' });
 		await db.collection('signup_rate_limits').createIndex({ expires_at: 1 }, { expireAfterSeconds: 0, name: 'signup_rate_ttl' });
+		// the arena tailer's JoinChallenge lookup: only consented campaign signups are in it
+		await claims.createIndex({ new_account: 1 }, { name: 'signup_capi_account',
+			partialFilterExpression: { promo_capi: { $exists: true } } });
+		// JoinChallenge markers go with the browser ids (promo_campaigns CAPI_RETENTION_DAYS)
+		await db.collection('promo_capi_events').createIndex({ at: 1 }, { expireAfterSeconds: CAPI_RETENTION_DAYS * 24 * 3600, name: 'promo_capi_events_ttl' });
 	} catch (err) {
 		log('signup index setup failed: ' + (err && err.message));
 	}
@@ -771,7 +948,7 @@ function registerSignupWithKeysRoutes(app, deps, opts = {}) {
 	const log = typeof deps.log === 'function' ? deps.log : () => {};
 	const handle = (fn) => async (req, res) => {
 		try {
-			const out = await fn(req.body, ipOf(req));
+			const out = await fn(req.body, ipOf(req), { userAgent: req.get('user-agent') });
 			res.status(out.status).send(out.body);
 		} catch (err) {
 			log('signup route error: ' + (err && err.message));
