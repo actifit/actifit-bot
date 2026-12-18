@@ -2830,6 +2830,8 @@ const finiteAmount = afitBalance.finiteAmount;
    createHiveAccountWithKeys: createHiveAccountWithKeys,
    // read-only Hive database call on the shared client (signup_with_keys looks up accounts and payments)
    hiveDatabaseCall: (method, params) => hiveClient.database.call(method, params),
+   // other Hive APIs, e.g. hiveApiCall('rc_api', 'list_rc_direct_delegations', {...})
+   hiveApiCall: (api, method, params) => hiveClient.call(api, method, params),
    parseSignupPublicKeys: parseSignupPublicKeys,
    isValidHiveAccountName: isValidHiveAccountName,
    delegateToAccount: delegateToAccount,

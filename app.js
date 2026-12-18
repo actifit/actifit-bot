@@ -30,6 +30,8 @@ var arenaRoutes = require('./arena_routes');
 var arenaSpotlight = require('./arena_spotlight');
 const earnedSignups = require('./earned_signups');
 var signupWithKeys = require('./signup_with_keys');
+const recaptcha = require('./recaptcha');
+const promoCampaigns = require('./promo_campaigns');
 var featured = require('./featured');
 const phishingAccounts = require('./phishing_accounts');
 const userPrefs = require('./user_prefs');
@@ -2258,32 +2260,30 @@ const getAFITPCSPrice = async function (token, api){
 	
 }
 
+// reCAPTCHA siteverify with the configured secret (recaptcha.js): /verifyLoginCaptcha and
+// the promo signup path. Returns what Google said; each caller judges it.
+function verifyCaptchaToken(token) {
+	return recaptcha.verifyRecaptcha({ token, url: config.captchaVerifyUrl, secret: config.captchaVerifySecret,
+		post: (u, body, opts) => axios.post(u, body, opts) });
+}
+
 app.get('/verifyLoginCaptcha', async function (req, res){
 	// NOTE the missing `return` below used to be a bug in waiting: without a token
 	// this responded AND then carried on to call Google with response:undefined.
 	if (!req.query.token){
 		return res.send({error:'error', reason:'missing-token'})
 	}
-	let recaptchaToken = req.query.token;
-	let data;
-	try {
-		const response = await axios.post(config.captchaVerifyUrl,
-			new URLSearchParams({
-				secret: config.captchaVerifySecret,
-				response: recaptchaToken,
-			}).toString(),
-			{ headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 10000 }
-		);
-		data = response.data;
-	} catch (err) {
+	const verdict = await verifyCaptchaToken(req.query.token);
+	const data = verdict.data;
+	if (verdict.unreachable) {
 		// A failed call to Google is NOT the same as a rejected token, and the old
 		// code could not tell them apart: the throw escaped the handler, so the
 		// client saw a 500 with no explanation and the server logged nothing.
-		utils.log('verifyLoginCaptcha: siteverify call failed - ' + (err && err.message), 'api');
+		utils.log('verifyLoginCaptcha: siteverify call failed - ' + (verdict.error || verdict.codes.join(',')), 'api');
 		return res.status(502).send({error:'error', reason:'verify-unreachable'});
 	}
 
-	if (data && data.success) {
+	if (verdict.ok) {
 		return res.send({success: true});
 	}
 
@@ -7186,6 +7186,10 @@ const storeSignupTransaction = async function (req){
 	if (typeof req.query.earned_code_owner === 'string' && req.query.earned_code_owner) {
 		new_transaction['earned_code_owner'] = req.query.earned_code_owner;
 	}
+	// the ad campaign of a campaign promo code, for reporting
+	if (typeof req.query.promo_campaign === 'string' && req.query.promo_campaign) {
+		new_transaction['promo_campaign'] = req.query.promo_campaign;
+	}
 	
 	
 	
@@ -8701,6 +8705,14 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 		log: (m) => utils.log(m, 'api'),
 	}),
 	delegate: (name) => utils.delegateToAccount(name, 10, 'HIVE'),
+	// promo submits need a reCAPTCHA v3 token (signup_with_keys.js judges the score)
+	verifyCaptcha: verifyCaptchaToken,
+	// Meta Conversions API CompleteRegistration; off without meta_capi_token + meta_pixel_id
+	onPromoCreated: promoCampaigns.createMetaCapi({
+		getConfig: () => config,
+		post: (u, body, opts) => axios.post(u, body, opts),
+		log: (m) => utils.log(m, 'api'),
+	}),
 	recordSignup: async (s) => {
 		const req = { params: {}, query: {
 			new_account: s.new_account,
@@ -8714,6 +8726,7 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 			promo_code: s.promo ? s.promo.code : undefined,
 			promo_proceed: !!s.promo,
 			earned_code_owner: s.earned_code_owner || undefined,
+			promo_campaign: s.promo_campaign || undefined,
 			signup_reward: s.signup_reward,
 			referrer_reward: s.referrer_reward,
 		} };
@@ -8742,6 +8755,46 @@ if (process.env.BOT_THREAD == 'SECOND_API' && !(config.signup_watch_enabled === 
 		utils.log('signup watch NOT scheduled: invalid signup_watch_cron ' + JSON.stringify(signupWatchCron), 'api');
 	}
 }
+
+// Campaign promo signups (promo_campaigns.js): take the signup RC delegation back from
+// campaign accounts inactive for promo_undelegate_inactive_days (30). SECOND_API only and OFF
+// unless promo_undelegate_enabled: true; a dry run (logs only) until promo_undelegate_live: true.
+if (process.env.BOT_THREAD == 'SECOND_API' && config.promo_undelegate_enabled === true) {
+	const promoUndelegator = promoCampaigns.createCampaignUndelegator({
+		getDb: () => db,
+		getConfig: () => config,
+		log: (m) => utils.log(m, 'api'),
+		stillDelegated: async (name) => {
+			const r = await utils.hiveApiCall('rc_api', 'list_rc_direct_delegations', { start: [config.pay_account, name], limit: 1 });
+			const row = r && Array.isArray(r.rc_direct_delegations) ? r.rc_direct_delegations[0] : null;
+			return !!(row && row.from === config.pay_account && row.to === name && Number(row.delegated_rc) > 0);
+		},
+		// same account and key as the signup delegation (utils.delegateToAccount -> delegateRC)
+		undelegate: async (names) => {
+			const r = await utils.delegateRC(config.pay_account, config.pay_account_posting_key, names, 0);
+			if (!r || r instanceof Error || !r.id) throw new Error('RC undelegation was not broadcast');
+			return r.id;
+		},
+	});
+	const promoUndelegateCron = config.promo_undelegate_cron || '17 3 * * *';
+	if (!schedule.scheduleJob(promoUndelegateCron, () => promoUndelegator.run().catch((e) => utils.log('promo undelegate failed: ' + (e && e.message), 'api')))) {
+		utils.log('promo undelegate NOT scheduled: invalid promo_undelegate_cron ' + JSON.stringify(promoUndelegateCron), 'api');
+	}
+}
+
+// Per code / campaign / UTC day report of promo signups (admin token only). IPs never leave
+// the server: clusters name them ip-1, net-1. Same data as scripts/promo_report.js.
+app.get('/admin/promoReport', async function (req, res) {
+	if (!adminOpsTokenOk(req)) { return res.status(403).send({ error: 'forbidden' }); }
+	const days = Math.min(Math.max(parseInt(req.query.days, 10) || 7, 1), 90);
+	const campaign = typeof req.query.campaign === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(req.query.campaign) ? req.query.campaign : undefined;
+	try {
+		res.send(await promoCampaigns.buildPromoReport(db, { days, campaign }));
+	} catch (err) {
+		utils.log('promo report failed: ' + (err && err.message), 'api');
+		res.status(500).send({ error: 'report_failed' });
+	}
+});
 
 /* core function for discounted account claims and creation */
 const claimAndCreateAccount = async function (req){

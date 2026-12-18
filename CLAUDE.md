@@ -184,6 +184,47 @@ settings doc) and `pm2 restart app`. For the per-user report count, an index
 `token_transactions {user: 1, reward_activity: 1, date: 1}` should exist (not created
 automatically: large collection).
 
+## Promo-code limits and campaign codes (`signup_with_keys.js`, `promo_campaigns.js`)
+
+Every PROMO submit (moderator, earned, partner, campaign codes; never paid signups) must pass,
+before an entry is taken, these `signup_with_keys` settings-doc checks:
+- `promo_captcha_required` (default true; only `false` turns it off): body field
+  `captcha_token`, a reCAPTCHA v3 token (action 'signup') verified server-side with
+  `captchaVerifyUrl`/`captchaVerifySecret` (`recaptcha.js`, shared with /verifyLoginCaptcha).
+  Score must be >= `promo_captcha_min_score` (0.5). Fails CLOSED: no token `captcha_required`,
+  rejected / low score / no score / other action / browser-error `captcha_failed`, Google
+  unreachable `captcha_unavailable` (retryable). Checked once per held entry, so a retry that
+  finishes a held entry needs no new token. Apps that cannot run reCAPTCHA (Android) cannot
+  redeem codes while it is on.
+- `promo_per_ip_daily` (3): promo signups per client IP (`clientIpKey`) in a rolling 24h,
+  hourly counters `promo_ip:*` in `signup_rate_limits` (`promo_ip_limit`).
+- a code's own optional `daily_cap`: signups per UTC day for that code, counters
+  `promo_code_day:*` (`promo_daily_limit`, retry_after = until UTC midnight).
+Slots are given back with the entry when nothing was broadcast. The claim keeps `promo_code`,
+`promo_campaign` and `promo_ip` (server-side only, abuse checks; never in a public route). The
+global `promo_daily_cap` (10) still applies to every non-earned code: raise it in the settings
+doc before a campaign. A promo code with `signup_reward: false` records 0 AFIT.
+
+Campaign codes: `{code, source: 'campaign', campaign: '<name>', entries, daily_cap, expires_at,
+signup_reward: false, referrer_reward: false, delegation: true}`, no `assigned_user` (no
+referrer). `promo_campaign` is stored on the claim and in `signup_transactions`. Success
+replies carry `event_id` (= claim id).
+- Meta CAPI: `CompleteRegistration` with that `event_id` (the site fires the pixel with the
+  same id), custom_data promo_code/campaign, user agent and `fbp`/`fbc` from the body, no
+  email/IP. OFF unless `meta_capi_token` and `meta_pixel_id` are in config.json (optional
+  `meta_capi_graph_version`, `meta_capi_test_event_code`). Fire and forget, 5s timeout, the
+  token is never logged.
+- Inactivity undelegation: campaign accounts with no rewarded report, arena join or check-in
+  for `promo_undelegate_inactive_days` (30) after signup lose the signup RC delegation
+  (`delegateRC` from `pay_account`, max_rc 0), once (`undelegated_at` on the claim). OFF:
+  set `promo_undelegate_enabled: true` on **api2** (SECOND_API) and `pm2 restart app`; it only
+  logs (dry run) until `promo_undelegate_live: true` too. Cron `promo_undelegate_cron`
+  (default `17 3 * * *`).
+- Report: `node scripts/promo_report.js [--days N] [--campaign X] [--json]` or
+  `GET /admin/promoReport?days=N&campaign=X` (x-admin-token): per campaign/code/UTC day
+  signups, arena joiners/joins, check-ins, plus clusters (same IP, same /24, numbered names),
+  IPs shown only as labels.
+
 ## Gadget purchase rules (`gadget_rules.js`)
 
 Gadget buys (`/buyGadget*`, `/buyMultiGadget*`) check on the SERVER, before the signed

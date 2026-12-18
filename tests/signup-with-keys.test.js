@@ -36,6 +36,7 @@ function matches(doc, q) {
 				if (op === '$type' && typeof val !== arg) return false;
 				if (op === '$exists' && (val !== undefined) !== arg) return false;
 				if (op === '$ne' && val === arg) return false;
+				if (op === '$in' && !arg.includes(val)) return false;
 			}
 		} else if (val !== v) return false;
 	}
@@ -96,6 +97,7 @@ function makeCollection(name, uniqueFields = []) {
 			return opts.returnDocument === 'after' ? { ...next } : { ...before };
 		},
 		async countDocuments(q) { return docs.filter((x) => matches(x, q)).length; },
+		find(q) { return { toArray: async () => docs.filter((x) => matches(x, q)).map((d) => ({ ...d })) }; },
 	};
 }
 
@@ -119,6 +121,7 @@ const keysFor = (user, pass) => {
 };
 const KEYS = keysFor('newguy', 'P5Ksignuptestpassword');
 const NOW = Date.parse('2026-11-01T12:00:00Z');
+const DAY_MS_T = 24 * 60 * 60 * 1000;
 const chainTs = (ms) => new Date(ms).toISOString().slice(0, 19); // Hive style, no Z
 
 function isValidName(name) {
@@ -143,6 +146,7 @@ const fakeKeys = (n) => Object.fromEntries(Object.entries(KEYS).map(([role, k]) 
 	[role, k.slice(0, -2) + B58[Math.floor(n / B58.length) % B58.length] + B58[n % B58.length]]));
 
 let db, chain, created, recorded, delegated, createOutcomes, app, svcNow, deps, historyCalls, nextIdx, svc;
+let captchaCalls, captchaResult, conversions, clientIp;
 
 /** Append a transfer to the signup account's history (indices only grow, like on chain). */
 function pay({ memo, amount = '40.000 HIVE', to = 'actifit.signup', ageMs = 60 * 1000, from = 'payer' }) {
@@ -159,14 +163,16 @@ function dust(n, { memo = 'spam', amount = '0.001 HBD', ageMs = 1000, distinct =
 }
 const VALID_FLOOD_MEMO = 'signup:' + 'f'.repeat(24);
 
-function build({ enabled = true, promo = false, cap, promoCap } = {}) {
+function build({ enabled = true, promo = false, cap, promoCap, extra = {} } = {}) {
 	db = makeDb();
 	if (enabled !== null) {
-		db.cols.settings.docs.push({ _id: 'signup_with_keys', enabled, promo_enabled: promo,
+		db.cols.settings.docs.push({ _id: 'signup_with_keys', enabled, promo_enabled: promo, ...extra,
 			...(cap !== undefined ? { daily_cap: cap } : {}), ...(promoCap !== undefined ? { promo_daily_cap: promoCap } : {}) });
 	}
 	chain = { accounts: new Set(['referrer1', 'promoowner']), history: [] };
 	created = []; recorded = []; delegated = []; createOutcomes = []; historyCalls = [];
+	captchaCalls = []; conversions = []; clientIp = '1.2.3.4';
+	captchaResult = { ok: true, data: { success: true, score: 0.9, action: 'signup' }, codes: [] };
 	svcNow = NOW; nextIdx = 0;
 	deps = {
 		getDb: () => db,
@@ -197,11 +203,13 @@ function build({ enabled = true, promo = false, cap, promoCap } = {}) {
 		promoAfitReward: (p) => p.reward || 0,
 		delegate: async (name) => { delegated.push(name); },
 		recordSignup: async (s) => { recorded.push(s); return true; },
+		verifyCaptcha: async (token) => { captchaCalls.push(token); return captchaResult; },
+		onPromoCreated: async (ev) => { conversions.push(ev); },
 	};
 	app = express();
 	app.use(express.json());
 	// the routes read deps through this object, so tests can swap a dependency after build
-	svc = swk.registerSignupWithKeysRoutes(app, new Proxy({}, { get: (_t, k) => deps[k] }), { ipOf: () => '1.2.3.4' });
+	svc = swk.registerSignupWithKeysRoutes(app, new Proxy({}, { get: (_t, k) => deps[k] }), { ipOf: () => clientIp });
 }
 
 const base = (over = {}) => ({ new_account: 'newguy', keys: KEYS, referrer: 'referrer1', email: 'New@Example.com', sent_cur: 'HIVE', ...over });
@@ -354,7 +362,7 @@ describe('POST /app/signupWithKeys (paid)', () => {
 	it('creates the account with exactly the submitted keys once the payment is found', async () => {
 		const trx = pay({ memo: memoOf(base()) });
 		const res = await submit(base());
-		expect(res.body).toEqual({ accountCreated: true, paymentReceivedTx: trx, reason: 'created', retryable: false });
+		expect(res.body).toEqual({ accountCreated: true, paymentReceivedTx: trx, reason: 'created', retryable: false, event_id: memoOf(base()) });
 		expect(created).toEqual([{ name: 'newguy', keys: KEYS }]);
 		expect(recorded).toHaveLength(1);
 		expect(recorded[0]).toMatchObject({
@@ -817,7 +825,7 @@ describe('POST /app/signupWithKeys (paid)', () => {
 // ---- promo submit --------------------------------------------------------------------------
 
 describe('POST /app/signupWithKeys (promo)', () => {
-	const promoBody = (over = {}) => base({ promo_code: 'CODE1', referrer: 'referrer1', ...over });
+	const promoBody = (over = {}) => base({ promo_code: 'CODE1', referrer: 'referrer1', captcha_token: 'tok', ...over });
 	const addPromo = (over = {}) => db.cols.signup_promo_codes.docs.push({ _id: 'p1', code: 'CODE1', entries: 2,
 		assigned_user: 'promoowner', source: 'partner', signup_reward: true, referrer_reward: true, delegation: false, reward: 25, ...over });
 	const promo = () => db.cols.signup_promo_codes.docs[0];
@@ -1024,6 +1032,231 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		db.cols.signup_claims.docs.push({ _id: 'x', path: 'promo', status: 'created', finalized_at: new Date(NOW - 1000) });
 		expect((await submit(promoBody())).body).toMatchObject({ reason: 'signup_disabled', retryable: true });
 		expect(promo().entries).toBe(2);
+	});
+
+	// ---- campaign limits (captcha, per-IP cap, per-code daily cap) --------------------------
+
+	const ipUsed = (ip = '1.2.3.4') => db.cols.signup_rate_limits.docs.filter((d) => d._id.startsWith('promo_ip:' + ip + ':')).reduce((n, d) => n + d.n, 0);
+	const dayUsed = () => db.cols.signup_rate_limits.docs.filter((d) => d._id.startsWith('promo_code_day:')).reduce((n, d) => n + d.n, 0);
+
+	describe('reCAPTCHA', () => {
+		it('refuses a promo submit without a token before anything is used, and lets a fresh try through', async () => {
+			build({ promo: true }); addPromo();
+			expect((await submit(promoBody({ captcha_token: undefined }))).body).toMatchObject({ reason: 'captcha_required', accountCreated: false });
+			expect(captchaCalls).toHaveLength(0);
+			expect(promo().entries).toBe(2);
+			expect(ipUsed()).toBe(0);
+			expect(db.cols.signup_claims.docs).toHaveLength(0);
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			expect(captchaCalls).toEqual(['tok']);
+		});
+
+		it.each([
+			['a rejected token', { ok: false, data: { success: false, 'error-codes': ['timeout-or-duplicate'] }, codes: ['timeout-or-duplicate'] }],
+			['a low score', { ok: true, data: { success: true, score: 0.3, action: 'signup' }, codes: [] }],
+			['no score', { ok: true, data: { success: true, action: 'signup' }, codes: [] }],
+			['another action', { ok: true, data: { success: true, score: 0.9, action: 'login' }, codes: [] }],
+			['browser-error (captcha could not run)', { ok: false, data: { success: false, 'error-codes': ['browser-error'] }, codes: ['browser-error'] }],
+		])('answers captcha_failed for %s, without using an entry or a slot', async (_l, result) => {
+			build({ promo: true }); addPromo(); captchaResult = result;
+			expect((await submit(promoBody())).body).toMatchObject({ reason: 'captcha_failed', retryable: false });
+			expect(promo().entries).toBe(2);
+			expect(ipUsed()).toBe(0);
+			expect(created).toHaveLength(0);
+		});
+
+		it('fails closed (retryable) when Google is unreachable, the check throws, or no verifier is wired', async () => {
+			build({ promo: true }); addPromo(); captchaResult = { ok: false, unreachable: true, codes: [] };
+			expect((await submit(promoBody())).body).toMatchObject({ reason: 'captcha_unavailable', retryable: true });
+			deps.verifyCaptcha = async () => { throw new Error('boom'); };
+			expect((await submit(promoBody())).body.reason).toBe('captcha_unavailable');
+			deps.verifyCaptcha = undefined;
+			expect((await submit(promoBody())).body.reason).toBe('captcha_unavailable');
+			expect(promo().entries).toBe(2);
+		});
+
+		it('uses promo_captcha_min_score from the settings doc', async () => {
+			build({ promo: true, extra: { promo_captcha_min_score: 0.2 } }); addPromo();
+			captchaResult = { ok: true, data: { success: true, score: 0.3, action: 'signup' }, codes: [] };
+			expect((await submit(promoBody())).body.reason).toBe('created');
+		});
+
+		it('is not asked for when promo_captcha_required is false', async () => {
+			build({ promo: true, extra: { promo_captcha_required: false } }); addPromo();
+			expect((await submit(promoBody({ captcha_token: undefined }))).body.reason).toBe('created');
+			expect(captchaCalls).toHaveLength(0);
+		});
+
+		it('is checked once: a retry that finishes a held entry needs no new token', async () => {
+			build({ promo: true }); addPromo();
+			createOutcomes.push(async (name) => { chain.accounts.add(name); return { reason: 'creation_failed' }; }, 'exists_with_same_keys');
+			expect((await submit(promoBody())).body.reason).toBe('creation_failed');
+			later();
+			expect((await submit(promoBody({ captcha_token: undefined }))).body.reason).toBe('created');
+			expect(captchaCalls).toHaveLength(1);
+		});
+
+		it('is required for earned codes too', async () => {
+			build({ promo: true }); addPromo({ source: 'earned', referrer_reward: false });
+			deps.earned = { check: async () => null, reserve: async () => ({ ok: true, keys: [] }), release: async () => {} };
+			expect((await submit(promoBody({ captcha_token: undefined }))).body.reason).toBe('captcha_required');
+			expect((await submit(promoBody())).body.reason).toBe('created');
+		});
+
+		it('is never asked of paid signups', async () => {
+			build({ promo: true });
+			pay({ memo: memoOf(base()) });
+			expect((await submit(base())).body.reason).toBe('created');
+			expect(captchaCalls).toHaveLength(0);
+		});
+	});
+
+	describe('per-IP cap', () => {
+		const nth = (i) => promoBody({ new_account: 'newguy' + i });
+
+		it('allows promo_per_ip_daily (3) signups per IP in a rolling 24h, then answers promo_ip_limit', async () => {
+			build({ promo: true }); addPromo({ entries: 10 });
+			for (let i = 1; i <= 3; i++) {
+				expect((await submit(nth(i))).body.reason).toBe('created');
+				later(60 * 60 * 1000);
+			}
+			expect((await submit(nth(4))).body).toMatchObject({ reason: 'promo_ip_limit', retryable: true });
+			expect(promo().entries).toBe(7);
+			expect(ipUsed()).toBe(3);
+			clientIp = '5.6.7.8';
+			expect((await submit(nth(5))).body.reason).toBe('created');
+			// the first signup leaves the window 24h after it was made
+			clientIp = '1.2.3.4';
+			later(21 * 60 * 60 * 1000);
+			expect((await submit(nth(4))).body.reason).toBe('created');
+		});
+
+		it('records the IP on the claim, server-side only', async () => {
+			build({ promo: true }); addPromo();
+			const res = await submit(promoBody());
+			expect(JSON.stringify(res.body)).not.toContain('1.2.3.4');
+			expect(claimOf(promoBody())).toMatchObject({ promo_ip: '1.2.3.4', promo_code: 'CODE1' });
+		});
+
+		it('follows promo_per_ip_daily from the settings doc', async () => {
+			build({ promo: true, extra: { promo_per_ip_daily: 1 } }); addPromo();
+			expect((await submit(nth(1))).body.reason).toBe('created');
+			expect((await submit(nth(2))).body.reason).toBe('promo_ip_limit');
+			expect(promo().entries).toBe(1);
+		});
+
+		it('gives the slot back when nothing was broadcast or the code was wrong', async () => {
+			build({ promo: true }); addPromo();
+			createOutcomes.push('username_taken');
+			expect((await submit(promoBody())).body.reason).toBe('username_taken');
+			expect(ipUsed()).toBe(0);
+			expect((await submit(nth(2))).body.reason).toBe('created');
+			expect((await submit(promoBody({ new_account: 'newguy3', promo_code: 'TYPO' }))).body.reason).toBe('promo_invalid');
+			expect(ipUsed()).toBe(1);
+		});
+
+		it('keeps the slot while an unknown broadcast is held, and does not take a second one on retry', async () => {
+			build({ promo: true }); addPromo();
+			createOutcomes.push(async (name) => { chain.accounts.add(name); return { reason: 'creation_failed' }; }, 'exists_with_same_keys');
+			await submit(promoBody());
+			expect(ipUsed()).toBe(1);
+			later();
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			expect(ipUsed()).toBe(1);
+		});
+	});
+
+	describe('per-code daily_cap', () => {
+		const nth = (i) => promoBody({ new_account: 'newguy' + i });
+
+		it('allows daily_cap signups per UTC day for that code, gives the entry back, and opens again the next day', async () => {
+			build({ promo: true }); addPromo({ entries: 10, daily_cap: 1 });
+			expect((await submit(nth(1))).body.reason).toBe('created');
+			const res = await submit(nth(2));
+			expect(res.body).toMatchObject({ reason: 'promo_daily_limit', retryable: true });
+			expect(res.body.retry_after).toBe(12 * 60 * 60); // NOW is 12:00 UTC
+			expect(promo().entries).toBe(9);
+			expect(ipUsed()).toBe(1);
+			expect(dayUsed()).toBe(1);
+			later(DAY_MS_T);
+			expect((await submit(nth(2))).body.reason).toBe('created');
+		});
+
+		it('gives the day slot back when nothing was broadcast', async () => {
+			build({ promo: true }); addPromo({ daily_cap: 1 });
+			createOutcomes.push('no_account_token');
+			expect((await submit(promoBody())).body.reason).toBe('creation_failed');
+			expect(dayUsed()).toBe(0);
+			expect(ipUsed()).toBe(0);
+			expect(claimOf(promoBody()).promo_slots).toBeUndefined();
+			later();
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			expect(dayUsed()).toBe(1);
+		});
+
+		it('does not apply to codes without daily_cap', async () => {
+			build({ promo: true, extra: { promo_per_ip_daily: 10 } }); addPromo({ entries: 10 });
+			for (let i = 1; i <= 4; i++) expect((await submit(nth(i))).body.reason).toBe('created');
+			expect(dayUsed()).toBe(0);
+		});
+	});
+
+	describe('campaign codes', () => {
+		const addCampaign = (over = {}) => addPromo({ assigned_user: undefined, source: 'campaign', campaign: 'hs_meta_jan',
+			entries: 100, daily_cap: 30, expires_at: new Date(NOW + 30 * DAY_MS_T), signup_reward: false, referrer_reward: false,
+			delegation: true, reward: undefined, ...over });
+
+		it('give 0 AFIT, no referrer (not even the client one), the delegation, and record the campaign', async () => {
+			build({ promo: true }); addCampaign(); delete promo().assigned_user;
+			const res = await submit(promoBody({ referrer: 'referrer1', fbp: 'fb.1.1700000000000.123' }));
+			expect(res.body).toMatchObject({ reason: 'created', accountCreated: true, event_id: memoOf(promoBody()) });
+			expect(recorded[0]).toMatchObject({ afit_reward: 0, referrer: '', signup_reward: false, referrer_reward: false,
+				promo_campaign: 'hs_meta_jan', earned_code_owner: undefined });
+			expect(delegated).toEqual(['newguy']);
+			expect(claimOf(promoBody())).toMatchObject({ status: 'created', reward_amount: 0, reward_pending: false, delegated: true,
+				promo_source: 'campaign', promo_campaign: 'hs_meta_jan', promo_code: 'CODE1' });
+			expect(promo().entries).toBe(99);
+		});
+
+		it('give 0 AFIT even though promoAfitReward would fall back to the maximum', async () => {
+			build({ promo: true }); addCampaign(); delete promo().assigned_user;
+			deps.promoAfitReward = () => 100;
+			await submit(promoBody());
+			expect(recorded[0].afit_reward).toBe(0);
+			expect(claimOf(promoBody()).reward_amount).toBe(0);
+		});
+
+		it('count against the global promo_daily_cap', async () => {
+			build({ promo: true, promoCap: 1 }); addCampaign(); delete promo().assigned_user;
+			db.cols.signup_claims.docs.push({ _id: 'x', path: 'promo', status: 'created', finalized_at: new Date(NOW - 1000) });
+			expect((await submit(promoBody())).body.reason).toBe('signup_disabled');
+		});
+	});
+
+	describe('conversion hook (Meta CAPI)', () => {
+		it('gets the claim id as event_id, the code and campaign, and the browser ids, after the account exists', async () => {
+			build({ promo: true }); addPromo({ source: 'campaign', campaign: 'hs_meta_jan' });
+			await submit(promoBody({ fbp: 'fb.1.1700000000000.123', fbc: 'fb.1.1700000000000.abc' }));
+			await new Promise((r) => setImmediate(r));
+			expect(conversions).toEqual([expect.objectContaining({ event_id: memoOf(promoBody()), promo_code: 'CODE1',
+				campaign: 'hs_meta_jan', fbp: 'fb.1.1700000000000.123', fbc: 'fb.1.1700000000000.abc' })]);
+		});
+
+		it('never fails or holds up the signup', async () => {
+			build({ promo: true }); addPromo();
+			deps.onPromoCreated = () => { throw new Error('meta down'); };
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			deps.onPromoCreated = () => new Promise(() => {}); // never settles
+			expect((await submit(promoBody({ new_account: 'newguy2' }))).body.reason).toBe('created');
+		});
+
+		it('is not called when the account was not created', async () => {
+			build({ promo: true }); addPromo();
+			createOutcomes.push('username_taken');
+			await submit(promoBody());
+			await new Promise((r) => setImmediate(r));
+			expect(conversions).toHaveLength(0);
+		});
 	});
 });
 
