@@ -242,8 +242,9 @@ internal signup path, never from a client query). Success replies carry `event_i
   written before sending), so replays and restarts never resend. No DB read while CAPI is off;
   otherwise one lookup per join on the partial index `signup_capi_account` (created by
   `ensureSignupIndexes`, only consented campaign claims in it). Retention: a daily api2 job
-  (`purgeExpiredCapi`, 03:41 UTC, always on) removes `promo_capi` from claims older than 31 days,
-  and the markers expire after 31 days (TTL index). Known limit: consent is taken once at signup;
+  (`purgeExpiredCapi`, 03:41 UTC, always on) removes `promo_capi` from claims older than 37 days
+  (30-day window + Meta's 7-day event age, `CAPI_RETENTION_DAYS`), and the markers expire after
+  the same time (TTL index). Known limit: consent is taken once at signup;
   withdrawing it later on the site does not reach the server, so joins in the remaining window
   may still be reported (the privacy policy says so).
 - Inactivity undelegation: campaign accounts created more than N days ago

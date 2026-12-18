@@ -162,8 +162,8 @@ function createJoinConversions({ getDb, send, log = () => {}, now = Date.now }) 
 	};
 }
 
-// kept one day past the 30-day JoinChallenge window, then dropped
-const CAPI_RETENTION_DAYS = JOIN_WINDOW_DAYS + 1;
+// kept until a join on day 30 can no longer be sent (Meta takes events up to 7 days old), then dropped
+const CAPI_RETENTION_DAYS = JOIN_WINDOW_DAYS + 7;
 
 /**
  * Data minimisation: removes the Meta browser ids (`promo_capi`) from claims whose signup is
@@ -171,7 +171,9 @@ const CAPI_RETENTION_DAYS = JOIN_WINDOW_DAYS + 1;
  */
 async function purgeExpiredCapi(db, now = Date.now) {
 	const r = await db.collection('signup_claims').updateMany(
-		{ promo_capi: { $exists: true }, finalized_at: { $lt: new Date(now() - CAPI_RETENTION_DAYS * DAY_MS) } },
+		// promo_capi is only written on created promo claims; status+path use signup_status_path_finalized
+		{ status: 'created', path: 'promo', finalized_at: { $lt: new Date(now() - CAPI_RETENTION_DAYS * DAY_MS) },
+			promo_capi: { $exists: true } },
 		{ $unset: { promo_capi: '' } });
 	return (r && r.modifiedCount) || 0;
 }

@@ -8796,7 +8796,7 @@ if (process.env.BOT_THREAD == 'SECOND_API' && config.promo_undelegate_enabled ==
 	}
 }
 
-// Meta browser ids kept for JoinChallenge are dropped once the 30-day window is over (always on, api2)
+// data minimisation: Meta browser ids kept for JoinChallenge go after CAPI_RETENTION_DAYS (always on, api2)
 if (process.env.BOT_THREAD == 'SECOND_API') {
 	schedule.scheduleJob('41 3 * * *', () => promoCampaigns.purgeExpiredCapi(db)
 		.then((n) => { if (n) utils.log('promo capi: removed browser ids from ' + n + ' old signup(s)', 'api'); })
