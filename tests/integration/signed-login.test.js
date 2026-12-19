@@ -173,9 +173,20 @@ const upd = (ts, keys, block) => [0, Object.assign({ timestamp: ts, op: ['accoun
 		}
 	});
 
-	test('the challenge message names actifit.io and the user', async () => {
+	test('the challenge message names actifit.io and the user, on one line', async () => {
 		const ch = await request(app).post('/loginChallenge').send({ username: 'alice' });
-		expect(ch.body.message).toBe('Log in to actifit.io\nuser: alice\nnonce: ' + ch.body.nonce);
+		// one line: Hive Keychain Mobile cannot sign a message with line breaks
+		expect(ch.body.message).toBe('Log in to actifit.io | user: alice | nonce: ' + ch.body.nonce);
+	});
+
+	test('a signature over the old multi-line message still logs in', async () => {
+		chain.alice = acct([OLD]);
+		history = [];
+		await db.collection('key_rotation_required').deleteMany({});
+		const ch = await request(app).post('/loginChallenge').send({ username: 'alice' });
+		const legacy = 'Log in to actifit.io\nuser: alice\nnonce: ' + ch.body.nonce;
+		const r = await request(app).post('/loginVerify').send({ username: 'alice', nonce: ch.body.nonce, signature: sign(OLD, legacy), method: 'keychain' });
+		expect(r.status).toBe(200);
 	});
 
 	test('flagged, key not changed: login works with a notice, flag kept', async () => {

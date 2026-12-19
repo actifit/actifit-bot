@@ -24,6 +24,21 @@ const signHivejs = (key, message) => hivejsEcc.Signature.signBufferSha256(
 
 const MSG = lc.loginMessage('alice', 'ab'.repeat(32));
 
+describe('loginMessage', () => {
+	const nonce = 'ab'.repeat(32);
+	test('is one line, so Hive Keychain Mobile can sign it', () => {
+		expect(lc.loginMessage('alice', nonce)).toBe('Log in to actifit.io | user: alice | nonce: ' + nonce);
+		expect(lc.loginMessage('alice', nonce)).not.toMatch(/[\r\n]/);
+	});
+	test('the legacy format is the old three-line message', () => {
+		expect(lc.legacyLoginMessage('alice', nonce)).toBe('Log in to actifit.io\nuser: alice\nnonce: ' + nonce);
+	});
+	test('a signature over one format does not verify as the other', () => {
+		const legacy = lc.legacyLoginMessage('alice', nonce);
+		expect(lc.verifyPostingSignature(account([[pub(keyA), 1]]), MSG, signDhive(keyA, legacy))).toBeNull();
+	});
+});
+
 describe('verifyPostingSignature', () => {
 	test('a signature by a current posting key is accepted (Keychain-style signing)', () => {
 		expect(lc.verifyPostingSignature(account([[pub(keyA), 1]]), MSG, signDhive(keyA, MSG))).toBe(pub(keyA));
