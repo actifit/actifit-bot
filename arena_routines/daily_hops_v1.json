@@ -3,7 +3,7 @@
   "version": 1,
   "title": "Daily Hops routine",
   "minutes": 5,
-  "safety": "Hop on a firm, non-slip floor, in supportive shoes or barefoot on a mat. Stop if you feel sharp pain in your feet, shins, knees or Achilles tendon. If you have a joint, bone or balance problem, or are pregnant, check with your doctor first and stay on the Easy level.",
+  "safety": "Hop on a firm, non-slip floor. Stop if you feel sharp pain in your feet, shins, knees or Achilles tendon. If your calves or Achilles are still sore the next day, do the Easy level or rest: you only need 20 of the 28 days. If you have a joint, bone or balance problem, a past Achilles or shin injury, or are pregnant, check with your doctor first and stay on the Easy level.",
   "default_level": "standard",
   "art": {
     "base": "https://actifit.io/img/arena/moves/"
@@ -46,7 +46,7 @@
             "Hop on the balls of your feet with springy ankles and only slightly bent knees",
             "Keep the hops small and quick, just a few centimetres off the floor",
             "Land quietly; your heels barely touch the floor",
-            "Rest 30 seconds between sets. Easier: go back to the heel raises"
+            "Do 3 sets of 10, resting 30 seconds between sets. Easier: go back to the heel raises"
           ]
         }
       ]
@@ -65,10 +65,10 @@
             "rest_s": 30
           },
           "cues": [
-            "Stand on one leg with a soft knee, a wall within reach",
+            "Move up to Hard only once Standard feels easy. Stand on one leg with a soft knee, a wall within reach",
             "Make small, quick hops on the ball of your foot",
             "Land quietly with your knee over your toes, not falling inward",
-            "Do 10 hops on one leg, then 10 on the other: that is one set",
+            "Do 10 hops on one leg, then 10 on the other: that is one set. Do 5 sets",
             "Rest 30 seconds between sets. Easier: go back to two-leg pogo hops"
           ]
         }
@@ -78,7 +78,7 @@
   "i18n": {
     "ar": {
       "title": "روتين Daily Hops",
-      "safety": "اقفز على أرضية ثابتة غير زلقة، بحذاء داعم أو حافي القدمين على حصيرة. توقّف إذا شعرت بألم حاد في القدمين أو الساقين أو الركبتين أو وتر أخيل. إذا كانت لديك مشكلة في المفاصل أو العظام أو التوازن، أو كنتِ حاملًا، فاستشر طبيبك أولًا والتزم بمستوى سهل.",
+      "safety": "اقفز على أرضية ثابتة غير زلقة. توقّف إذا شعرت بألم حاد في القدمين أو الساقين أو الركبتين أو وتر أخيل. إذا بقيت السمانة أو وتر أخيل مؤلمة في اليوم التالي، فنفّذ المستوى «سهل» أو استرح: تحتاج إلى 20 يومًا فقط من 28. إذا كانت لديك مشكلة في المفاصل أو العظام أو التوازن، أو إصابة سابقة في وتر أخيل أو الساق، أو كنتِ حاملًا، فاستشر طبيبك أولًا والتزم بالمستوى «سهل».",
       "moves": {
         "heel-raise-drop": {
           "name": "رفع الكعبين وإسقاطهما",
@@ -99,17 +99,17 @@
             "اقفز على مقدمة قدميك بكاحلين مرنين وركبتين منثنيتين قليلًا فقط",
             "اجعل القفزات صغيرة وسريعة، بضعة سنتيمترات فقط عن الأرض",
             "اهبط بهدوء؛ يكاد كعباك لا يلمسان الأرض",
-            "استرح 30 ثانية بين المجموعات. أسهل: عُد إلى رفع الكعبين"
+            "نفّذ 3 مجموعات من 10، مع راحة 30 ثانية بين المجموعات. أسهل: عُد إلى رفع الكعبين"
           ]
         },
         "single-leg-hop": {
           "name": "قفزات على ساق واحدة",
           "focus": "السمانة والكاحلان والتوازن",
           "cues": [
-            "قف على ساق واحدة والركبة مرنة، والجدار في متناول يدك",
+            "لا تنتقل إلى «صعب» إلا عندما يصبح «عادي» سهلًا عليك. قف على ساق واحدة والركبة مرنة، والجدار في متناول يدك",
             "اقفز قفزات صغيرة وسريعة على مقدمة القدم",
             "اهبط بهدوء والركبة فوق أصابع القدم، دون أن تميل إلى الداخل",
-            "نفّذ 10 قفزات على ساق ثم 10 على الأخرى: هذه مجموعة واحدة",
+            "نفّذ 10 قفزات على ساق ثم 10 على الأخرى: هذه مجموعة واحدة. نفّذ 5 مجموعات",
             "استرح 30 ثانية بين المجموعات. أسهل: عُد إلى قفزات بوغو على الساقين"
           ]
         }
@@ -117,7 +117,7 @@
     },
     "de": {
       "title": "Daily Hops Routine",
-      "safety": "Spring auf festem, rutschfestem Boden, in stützenden Schuhen oder barfuß auf einer Matte. Hör auf, wenn du einen stechenden Schmerz in Füßen, Schienbeinen, Knien oder der Achillessehne spürst. Bei Gelenk-, Knochen- oder Gleichgewichtsproblemen oder in der Schwangerschaft sprich vorher mit deiner Ärztin oder deinem Arzt und bleib auf der Stufe Leicht.",
+      "safety": "Spring auf festem, rutschfestem Boden. Hör auf, wenn du einen stechenden Schmerz in Füßen, Schienbeinen, Knien oder der Achillessehne spürst. Sind Waden oder Achillessehne am nächsten Tag noch wund, mach die Stufe Leicht oder leg einen Ruhetag ein: Du brauchst nur 20 der 28 Tage. Bei Gelenk-, Knochen- oder Gleichgewichtsproblemen, einer früheren Achillessehnen- oder Schienbeinverletzung oder in der Schwangerschaft sprich vorher mit deiner Ärztin oder deinem Arzt und bleib auf der Stufe Leicht.",
       "moves": {
         "heel-raise-drop": {
           "name": "Fersen heben und fallen lassen",
@@ -138,17 +138,17 @@
             "Spring auf den Fußballen, Sprunggelenke federnd, Knie nur leicht gebeugt",
             "Kleine, schnelle Sprünge, nur ein paar Zentimeter über dem Boden",
             "Leise landen; die Fersen berühren den Boden kaum",
-            "30 Sekunden Pause zwischen den Sätzen. Leichter: zurück zum Fersenheben"
+            "Mach 3 Sätze à 10, mit 30 Sekunden Pause zwischen den Sätzen. Leichter: zurück zum Fersenheben"
           ]
         },
         "single-leg-hop": {
           "name": "Einbeinige Sprünge",
           "focus": "Waden, Sprunggelenke und Gleichgewicht",
           "cues": [
-            "Auf einem Bein stehen, Knie locker, eine Wand in Reichweite",
+            "Geh erst auf Schwer, wenn sich Standard leicht anfühlt. Auf einem Bein stehen, Knie locker, eine Wand in Reichweite",
             "Mach kleine, schnelle Sprünge auf dem Fußballen",
             "Leise landen, Knie über den Zehen, nicht nach innen knicken",
-            "10 Sprünge auf einem Bein, dann 10 auf dem anderen: das ist ein Satz",
+            "10 Sprünge auf einem Bein, dann 10 auf dem anderen: das ist ein Satz. Mach 5 Sätze",
             "30 Sekunden Pause zwischen den Sätzen. Leichter: zurück zu den Pogo-Sprüngen auf beiden Beinen"
           ]
         }
@@ -156,7 +156,7 @@
     },
     "es": {
       "title": "Rutina Daily Hops",
-      "safety": "Salta sobre un suelo firme y antideslizante, con calzado que sujete o descalzo sobre una esterilla. Para si sientes un dolor agudo en los pies, las espinillas, las rodillas o el tendón de Aquiles. Si tienes un problema de articulaciones, huesos o equilibrio, o estás embarazada, consulta antes a tu médico y quédate en el nivel Fácil.",
+      "safety": "Salta sobre un suelo firme y antideslizante. Para si sientes un dolor agudo en los pies, las espinillas, las rodillas o el tendón de Aquiles. Si al día siguiente los gemelos o el Aquiles siguen doloridos, haz el nivel Fácil o descansa: solo necesitas 20 de los 28 días. Si tienes un problema de articulaciones, huesos o equilibrio, una lesión previa del Aquiles o de la espinilla, o estás embarazada, consulta antes a tu médico y quédate en el nivel Fácil.",
       "moves": {
         "heel-raise-drop": {
           "name": "Elevación y caída de talones",
@@ -177,17 +177,17 @@
             "Salta sobre la parte delantera de los pies, tobillos elásticos y rodillas apenas flexionadas",
             "Saltos pequeños y rápidos, solo unos centímetros del suelo",
             "Aterriza en silencio; los talones apenas tocan el suelo",
-            "Descansa 30 segundos entre series. Más fácil: vuelve a las elevaciones de talones"
+            "Haz 3 series de 10, con 30 segundos de descanso entre series. Más fácil: vuelve a las elevaciones de talones"
           ]
         },
         "single-leg-hop": {
           "name": "Saltos a una pierna",
           "focus": "Gemelos, tobillos y equilibrio",
           "cues": [
-            "De pie sobre una pierna, rodilla suelta, con una pared al alcance",
+            "Pasa a Difícil solo cuando Estándar te resulte fácil. De pie sobre una pierna, rodilla suelta, con una pared al alcance",
             "Haz saltos pequeños y rápidos sobre la parte delantera del pie",
             "Aterriza en silencio con la rodilla sobre los dedos, sin que se vaya hacia dentro",
-            "Haz 10 saltos con una pierna y luego 10 con la otra: eso es una serie",
+            "Haz 10 saltos con una pierna y luego 10 con la otra: eso es una serie. Haz 5 series",
             "Descansa 30 segundos entre series. Más fácil: vuelve a los saltos pogo con las dos piernas"
           ]
         }
@@ -195,7 +195,7 @@
     },
     "fr": {
       "title": "Routine Daily Hops",
-      "safety": "Saute sur un sol ferme et antidérapant, avec des chaussures qui maintiennent ou pieds nus sur un tapis. Arrête si tu ressens une douleur vive aux pieds, aux tibias, aux genoux ou au tendon d'Achille. En cas de problème d'articulations, d'os ou d'équilibre, ou si tu es enceinte, demande d'abord l'avis de ton médecin et reste au niveau Facile.",
+      "safety": "Saute sur un sol ferme et antidérapant. Arrête si tu ressens une douleur vive aux pieds, aux tibias, aux genoux ou au tendon d'Achille. Si tes mollets ou ton tendon d'Achille sont encore douloureux le lendemain, fais le niveau Facile ou repose-toi : il te suffit de 20 jours sur 28. En cas de problème d'articulations, d'os ou d'équilibre, d'ancienne blessure au tendon d'Achille ou au tibia, ou si tu es enceinte, demande d'abord l'avis de ton médecin et reste au niveau Facile.",
       "moves": {
         "heel-raise-drop": {
           "name": "Montée et chute des talons",
@@ -216,17 +216,17 @@
             "Saute sur l’avant des pieds, chevilles toniques et genoux à peine fléchis",
             "Des petits sauts rapides, à quelques centimètres du sol seulement",
             "Réception silencieuse ; les talons touchent à peine le sol",
-            "Repos de 30 secondes entre les séries. Plus facile : reviens aux montées de talons"
+            "Fais 3 séries de 10, avec 30 secondes de repos entre les séries. Plus facile : reviens aux montées de talons"
           ]
         },
         "single-leg-hop": {
           "name": "Sauts sur une jambe",
           "focus": "Mollets, chevilles et équilibre",
           "cues": [
-            "Debout sur une jambe, genou souple, un mur à portée de main",
+            "Ne passe au niveau Difficile que lorsque Standard te semble facile. Debout sur une jambe, genou souple, un mur à portée de main",
             "Fais de petits sauts rapides sur l’avant du pied",
             "Réception silencieuse, genou au-dessus des orteils, sans rentrer vers l’intérieur",
-            "Fais 10 sauts sur une jambe, puis 10 sur l’autre : c’est une série",
+            "Fais 10 sauts sur une jambe, puis 10 sur l’autre : c’est une série. Fais 5 séries",
             "Repos de 30 secondes entre les séries. Plus facile : reviens aux sauts pogo sur deux jambes"
           ]
         }
@@ -234,7 +234,7 @@
     },
     "hi": {
       "title": "Daily Hops रूटीन",
-      "safety": "मज़बूत, न फिसलने वाले फ़र्श पर कूदें, सहारा देने वाले जूतों में या मैट पर नंगे पैर। पैरों, पिंडलियों, घुटनों या एड़ी की नस (अकिलीज़) में तेज़ दर्द हो तो रुक जाएँ। अगर जोड़ों, हड्डियों या संतुलन की कोई समस्या है, या आप गर्भवती हैं, तो पहले अपने डॉक्टर से पूछें और आसान स्तर पर ही रहें।",
+      "safety": "मज़बूत, न फिसलने वाले फ़र्श पर कूदें। पैरों, पिंडलियों, घुटनों या एड़ी की नस (अकिलीज़) में तेज़ दर्द हो तो रुक जाएँ। अगर अगले दिन भी पिंडलियाँ या अकिलीज़ दुख रही हों, तो आसान स्तर करें या आराम करें: 28 में से सिर्फ़ 20 दिन चाहिए। अगर जोड़ों, हड्डियों या संतुलन की कोई समस्या है, पहले अकिलीज़ या पिंडली में चोट लगी है, या आप गर्भवती हैं, तो पहले अपने डॉक्टर से पूछें और आसान स्तर पर ही रहें।",
       "moves": {
         "heel-raise-drop": {
           "name": "एड़ी उठाना और गिराना",
@@ -255,17 +255,17 @@
             "पंजों पर कूदें, टखने लचीले और घुटने बस थोड़े मुड़े हुए",
             "कूद छोटी और तेज़ रखें, फ़र्श से बस कुछ सेंटीमीटर ऊपर",
             "धीरे से उतरें; एड़ियाँ मुश्किल से फ़र्श को छुएँ",
-            "सेट के बीच 30 सेकंड आराम करें। आसान: एड़ी उठाने पर लौट जाएँ"
+            "10-10 के 3 सेट करें, सेट के बीच 30 सेकंड आराम। आसान: एड़ी उठाने पर लौट जाएँ"
           ]
         },
         "single-leg-hop": {
           "name": "एक पैर पर कूद",
           "focus": "पिंडलियाँ, टखने और संतुलन",
           "cues": [
-            "एक पैर पर खड़े हों, घुटना ढीला, दीवार पहुँच में हो",
+            "कठिन स्तर पर तभी जाएँ जब सामान्य आसान लगने लगे। एक पैर पर खड़े हों, घुटना ढीला, दीवार पहुँच में हो",
             "पंजे पर छोटी, तेज़ कूद लगाएँ",
             "धीरे से उतरें, घुटना उँगलियों के ऊपर रहे, अंदर न गिरे",
-            "एक पैर पर 10 कूद, फिर दूसरे पर 10: यह एक सेट है",
+            "एक पैर पर 10 कूद, फिर दूसरे पर 10: यह एक सेट है। 5 सेट करें",
             "सेट के बीच 30 सेकंड आराम करें। आसान: दोनों पैरों वाली पोगो कूद पर लौट जाएँ"
           ]
         }
@@ -273,7 +273,7 @@
     },
     "it": {
       "title": "Routine Daily Hops",
-      "safety": "Salta su un pavimento solido e antiscivolo, con scarpe che sostengano o a piedi nudi su un tappetino. Fermati se senti un dolore acuto a piedi, tibie, ginocchia o tendine d'Achille. Se hai problemi di articolazioni, ossa o equilibrio, o sei incinta, chiedi prima al tuo medico e resta al livello Facile.",
+      "safety": "Salta su un pavimento solido e antiscivolo. Fermati se senti un dolore acuto a piedi, tibie, ginocchia o tendine d'Achille. Se il giorno dopo polpacci o tendine d'Achille sono ancora doloranti, fai il livello Facile o riposa: ti bastano 20 giorni su 28. Se hai problemi di articolazioni, ossa o equilibrio, un vecchio infortunio al tendine d'Achille o alla tibia, o sei incinta, chiedi prima al tuo medico e resta al livello Facile.",
       "moves": {
         "heel-raise-drop": {
           "name": "Sollevamento e caduta dei talloni",
@@ -294,17 +294,17 @@
             "Saltella sugli avampiedi con caviglie elastiche e ginocchia appena piegate",
             "Saltelli piccoli e rapidi, solo pochi centimetri da terra",
             "Atterra in silenzio; i talloni sfiorano appena il pavimento",
-            "Riposa 30 secondi tra le serie. Più facile: torna ai sollevamenti dei talloni"
+            "Fai 3 serie da 10, con 30 secondi di riposo tra le serie. Più facile: torna ai sollevamenti dei talloni"
           ]
         },
         "single-leg-hop": {
           "name": "Saltelli su una gamba",
           "focus": "Polpacci, caviglie ed equilibrio",
           "cues": [
-            "In piedi su una gamba, ginocchio morbido, un muro a portata di mano",
+            "Passa a Difficile solo quando Standard ti sembra facile. In piedi su una gamba, ginocchio morbido, un muro a portata di mano",
             "Fai saltelli piccoli e rapidi sull’avampiede",
             "Atterra in silenzio con il ginocchio sopra le dita, senza farlo cadere verso l’interno",
-            "Fai 10 saltelli su una gamba, poi 10 sull’altra: questa è una serie",
+            "Fai 10 saltelli su una gamba, poi 10 sull’altra: questa è una serie. Fai 5 serie",
             "Riposa 30 secondi tra le serie. Più facile: torna ai saltelli pogo a due gambe"
           ]
         }
@@ -312,7 +312,7 @@
     },
     "ja": {
       "title": "Daily Hops ルーティン",
-      "safety": "しっかりした滑りにくい床の上で、サポート力のある靴か、マットの上で裸足で跳びましょう。足、すね、ひざ、アキレス腱に鋭い痛みを感じたら中止してください。関節・骨・バランスに問題がある方や妊娠中の方は、先に医師に相談し、「かんたん」レベルにとどめてください。",
+      "safety": "しっかりした滑りにくい床の上で跳びましょう。足、すね、ひざ、アキレス腱に鋭い痛みを感じたら中止してください。翌日もふくらはぎやアキレス腱が痛むときは、「やさしい」レベルにするか休みましょう。28日のうち20日で達成です。関節・骨・バランスに問題がある方、アキレス腱やすねのけがをしたことがある方、妊娠中の方は、先に医師に相談し、「やさしい」レベルにとどめてください。",
       "moves": {
         "heel-raise-drop": {
           "name": "かかと上げと落とし",
@@ -333,17 +333,17 @@
             "足首をバネのようにして母指球で跳ぶ。ひざは少し曲げるだけ",
             "小さく速く、床から数センチだけ跳ぶ",
             "静かに着地し、かかとはほとんど床につけない",
-            "セット間は30秒休む。かんたんにするなら：かかと上げに戻る"
+            "10回を3セット、セット間は30秒休む。かんたんにするなら：かかと上げに戻る"
           ]
         },
         "single-leg-hop": {
           "name": "片足ジャンプ",
           "focus": "ふくらはぎ、足首、バランス",
           "cues": [
-            "片足で立ち、ひざは軽くゆるめ、手の届くところに壁を",
+            "「きつい」に進むのは「標準」が楽になってからにしてください。片足で立ち、ひざは軽くゆるめ、手の届くところに壁を",
             "母指球で小さく速く跳ぶ",
             "ひざをつま先の上に保ち、内側に入れずに静かに着地する",
-            "片足で10回、反対の足で10回：これで1セット",
+            "片足で10回、反対の足で10回：これで1セット。5セット行う",
             "セット間は30秒休む。かんたんにするなら：両足のポゴジャンプに戻る"
           ]
         }
@@ -351,7 +351,7 @@
     },
     "ko": {
       "title": "Daily Hops 루틴",
-      "safety": "단단하고 미끄럽지 않은 바닥에서, 발을 잘 받쳐 주는 신발을 신거나 매트 위에서 맨발로 뛰세요. 발, 정강이, 무릎, 아킬레스건에 날카로운 통증이 느껴지면 멈추세요. 관절·뼈·균형에 문제가 있거나 임신 중이라면 먼저 의사와 상의하고 쉬움 단계에 머무르세요.",
+      "safety": "단단하고 미끄럽지 않은 바닥에서 뛰세요. 발, 정강이, 무릎, 아킬레스건에 날카로운 통증이 느껴지면 멈추세요. 다음 날에도 종아리나 아킬레스건이 아프면 쉬움 단계로 하거나 쉬세요: 28일 중 20일만 채우면 됩니다. 관절·뼈·균형에 문제가 있거나, 아킬레스건이나 정강이를 다친 적이 있거나, 임신 중이라면 먼저 의사와 상의하고 쉬움 단계에 머무르세요.",
       "moves": {
         "heel-raise-drop": {
           "name": "뒤꿈치 들었다 떨어뜨리기",
@@ -372,17 +372,17 @@
             "발목을 탄력 있게 쓰며 발 앞쪽으로 뛰고, 무릎은 살짝만 굽히세요",
             "작고 빠르게, 바닥에서 몇 센티미터만 뛰세요",
             "조용히 착지하고 뒤꿈치는 바닥에 거의 닿지 않게 하세요",
-            "세트 사이에 30초 쉬세요. 더 쉽게: 뒤꿈치 들기로 돌아가세요"
+            "10회씩 3세트, 세트 사이에 30초 쉬세요. 더 쉽게: 뒤꿈치 들기로 돌아가세요"
           ]
         },
         "single-leg-hop": {
           "name": "한 발 점프",
           "focus": "종아리, 발목, 균형",
           "cues": [
-            "한 발로 서서 무릎은 살짝 풀고, 손 닿는 곳에 벽을 두세요",
+            "보통이 쉬워진 뒤에만 어려움으로 올리세요. 한 발로 서서 무릎은 살짝 풀고, 손 닿는 곳에 벽을 두세요",
             "발 앞쪽으로 작고 빠르게 뛰세요",
             "무릎이 발가락 위에 오도록, 안쪽으로 무너지지 않게 조용히 착지하세요",
-            "한 발로 10번, 반대 발로 10번: 이것이 1세트입니다",
+            "한 발로 10번, 반대 발로 10번: 이것이 1세트입니다. 5세트 하세요",
             "세트 사이에 30초 쉬세요. 더 쉽게: 두 발 포고 점프로 돌아가세요"
           ]
         }
@@ -390,7 +390,7 @@
     },
     "nl": {
       "title": "Daily Hops-routine",
-      "safety": "Spring op een stevige, stroeve vloer, in schoenen met steun of op blote voeten op een mat. Stop als je een scherpe pijn voelt in je voeten, schenen, knieën of achillespees. Heb je een probleem met gewrichten, botten of evenwicht, of ben je zwanger, overleg dan eerst met je arts en blijf op het niveau Makkelijk.",
+      "safety": "Spring op een stevige, stroeve vloer. Stop als je een scherpe pijn voelt in je voeten, schenen, knieën of achillespees. Zijn je kuiten of achillespees de volgende dag nog pijnlijk, doe dan het niveau Makkelijk of neem rust: je hebt maar 20 van de 28 dagen nodig. Heb je een probleem met gewrichten, botten of evenwicht, een eerdere blessure aan je achillespees of scheenbeen, of ben je zwanger, overleg dan eerst met je arts en blijf op het niveau Makkelijk.",
       "moves": {
         "heel-raise-drop": {
           "name": "Hielen heffen en laten vallen",
@@ -411,17 +411,17 @@
             "Spring op de bal van je voeten met verende enkels en maar licht gebogen knieën",
             "Houd de sprongen klein en snel, maar een paar centimeter van de grond",
             "Land zacht; je hielen raken de grond nauwelijks",
-            "Rust 30 seconden tussen de sets. Makkelijker: ga terug naar het hielen heffen"
+            "Doe 3 sets van 10, met 30 seconden rust tussen de sets. Makkelijker: ga terug naar het hielen heffen"
           ]
         },
         "single-leg-hop": {
           "name": "Sprongen op één been",
           "focus": "Kuiten, enkels en evenwicht",
           "cues": [
-            "Sta op één been met een licht gebogen knie, een muur binnen handbereik",
+            "Ga pas naar Zwaar als Standaard makkelijk voelt. Sta op één been met een licht gebogen knie, een muur binnen handbereik",
             "Maak kleine, snelle sprongen op de bal van je voet",
             "Land zacht met je knie boven je tenen, niet naar binnen zakkend",
-            "Doe 10 sprongen op één been, dan 10 op het andere: dat is één set",
+            "Doe 10 sprongen op één been, dan 10 op het andere: dat is één set. Doe 5 sets",
             "Rust 30 seconden tussen de sets. Makkelijker: ga terug naar pogosprongen op twee benen"
           ]
         }
@@ -429,7 +429,7 @@
     },
     "pl": {
       "title": "Trening Daily Hops",
-      "safety": "Skacz na twardej, antypoślizgowej podłodze, w butach dających oparcie albo boso na macie. Przerwij, jeśli poczujesz ostry ból stóp, goleni, kolan lub ścięgna Achillesa. Jeśli masz problem ze stawami, kośćmi lub równowagą albo jesteś w ciąży, najpierw porozmawiaj z lekarzem i zostań na poziomie Łatwy.",
+      "safety": "Skacz na twardej, antypoślizgowej podłodze. Przerwij, jeśli poczujesz ostry ból stóp, goleni, kolan lub ścięgna Achillesa. Jeśli następnego dnia łydki lub ścięgno Achillesa nadal bolą, zrób poziom Łatwy albo odpocznij: wystarczy 20 z 28 dni. Jeśli masz problem ze stawami, kośćmi lub równowagą, przebyty uraz ścięgna Achillesa lub goleni albo jesteś w ciąży, najpierw porozmawiaj z lekarzem i zostań na poziomie Łatwy.",
       "moves": {
         "heel-raise-drop": {
           "name": "Wspięcia i opadanie pięt",
@@ -450,17 +450,17 @@
             "Skacz na przedniej części stóp, kostki sprężyste, kolana tylko lekko ugięte",
             "Podskoki małe i szybkie, tylko kilka centymetrów nad podłogą",
             "Ląduj cicho; pięty ledwo dotykają podłogi",
-            "Odpoczywaj 30 sekund między seriami. Łatwiej: wróć do wspięć na palce"
+            "Zrób 3 serie po 10, z 30 sekundami odpoczynku między seriami. Łatwiej: wróć do wspięć na palce"
           ]
         },
         "single-leg-hop": {
           "name": "Podskoki na jednej nodze",
           "focus": "Łydki, kostki i równowaga",
           "cues": [
-            "Stań na jednej nodze, kolano luźne, ściana w zasięgu ręki",
+            "Przejdź na Trudny dopiero, gdy Standardowy będzie łatwy. Stań na jednej nodze, kolano luźne, ściana w zasięgu ręki",
             "Rób małe, szybkie podskoki na przedniej części stopy",
             "Ląduj cicho, kolano nad palcami, nie ucieka do środka",
-            "Zrób 10 podskoków na jednej nodze, potem 10 na drugiej: to jedna seria",
+            "Zrób 10 podskoków na jednej nodze, potem 10 na drugiej: to jedna seria. Zrób 5 serii",
             "Odpoczywaj 30 sekund między seriami. Łatwiej: wróć do podskoków pogo na obu nogach"
           ]
         }
@@ -468,7 +468,7 @@
     },
     "pt": {
       "title": "Rotina Daily Hops",
-      "safety": "Salte num piso firme e antiderrapante, com calçado que dê apoio ou descalço sobre um tapete. Pare se sentir uma dor aguda nos pés, nas canelas, nos joelhos ou no tendão de Aquiles. Se tiver um problema nas articulações, nos ossos ou de equilíbrio, ou estiver grávida, fale antes com o seu médico e fique no nível Fácil.",
+      "safety": "Salte num piso firme e antiderrapante. Pare se sentir uma dor aguda nos pés, nas canelas, nos joelhos ou no tendão de Aquiles. Se no dia seguinte as panturrilhas ou o Aquiles ainda doerem, faça o nível Fácil ou descanse: só precisa de 20 dos 28 dias. Se tiver um problema nas articulações, nos ossos ou de equilíbrio, uma lesão anterior no Aquiles ou na canela, ou estiver grávida, fale antes com o seu médico e fique no nível Fácil.",
       "moves": {
         "heel-raise-drop": {
           "name": "Elevação e queda dos calcanhares",
@@ -489,17 +489,17 @@
             "Salte na ponta dos pés com tornozelos elásticos e joelhos só um pouco dobrados",
             "Saltos pequenos e rápidos, apenas alguns centímetros do chão",
             "Aterre em silêncio; os calcanhares mal tocam o chão",
-            "Descanse 30 segundos entre as séries. Mais fácil: volte às elevações dos calcanhares"
+            "Faça 3 séries de 10, com 30 segundos de descanso entre as séries. Mais fácil: volte às elevações dos calcanhares"
           ]
         },
         "single-leg-hop": {
           "name": "Saltos numa perna",
           "focus": "Panturrilhas, tornozelos e equilíbrio",
           "cues": [
-            "Fique numa perna, joelho solto, com uma parede ao alcance",
+            "Passe para Difícil só quando o Padrão parecer fácil. Fique numa perna, joelho solto, com uma parede ao alcance",
             "Dê saltos pequenos e rápidos na ponta do pé",
             "Aterre em silêncio com o joelho sobre os dedos, sem cair para dentro",
-            "Faça 10 saltos numa perna e depois 10 na outra: isso é uma série",
+            "Faça 10 saltos numa perna e depois 10 na outra: isso é uma série. Faça 5 séries",
             "Descanse 30 segundos entre as séries. Mais fácil: volte aos saltos pogo com as duas pernas"
           ]
         }
@@ -507,7 +507,7 @@
     },
     "ru": {
       "title": "Комплекс Daily Hops",
-      "safety": "Прыгайте на твёрдом нескользком полу, в поддерживающей обуви или босиком на коврике. Остановитесь, если почувствуете резкую боль в стопах, голенях, коленях или ахилловом сухожилии. Если у вас проблемы с суставами, костями или равновесием либо вы беременны, сначала посоветуйтесь с врачом и оставайтесь на уровне «Лёгкий».",
+      "safety": "Прыгайте на твёрдом нескользком полу. Остановитесь, если почувствуете резкую боль в стопах, голенях, коленях или ахилловом сухожилии. Если на следующий день икры или ахиллово сухожилие ещё болят, выполните уровень «Лёгкий» или отдохните: нужно всего 20 из 28 дней. Если у вас проблемы с суставами, костями или равновесием, была травма ахиллова сухожилия или голени либо вы беременны, сначала посоветуйтесь с врачом и оставайтесь на уровне «Лёгкий».",
       "moves": {
         "heel-raise-drop": {
           "name": "Подъём и опускание пяток",
@@ -528,17 +528,17 @@
             "Прыгайте на передней части стоп, голеностопы пружинят, колени чуть согнуты",
             "Прыжки маленькие и быстрые, всего на несколько сантиметров от пола",
             "Приземляйтесь тихо; пятки едва касаются пола",
-            "Отдых 30 секунд между подходами. Проще: вернитесь к подъёмам на носки"
+            "Сделайте 3 подхода по 10, отдых 30 секунд между подходами. Проще: вернитесь к подъёмам на носки"
           ]
         },
         "single-leg-hop": {
           "name": "Прыжки на одной ноге",
           "focus": "Икры, голеностопы и равновесие",
           "cues": [
-            "Встаньте на одну ногу, колено мягкое, стена в пределах досягаемости",
+            "Переходите на «Сложный», только когда «Стандартный» даётся легко. Встаньте на одну ногу, колено мягкое, стена в пределах досягаемости",
             "Делайте маленькие быстрые прыжки на передней части стопы",
             "Приземляйтесь тихо, колено над пальцами, не заваливается внутрь",
-            "Сделайте 10 прыжков на одной ноге, затем 10 на другой: это один подход",
+            "Сделайте 10 прыжков на одной ноге, затем 10 на другой: это один подход. Сделайте 5 подходов",
             "Отдых 30 секунд между подходами. Проще: вернитесь к пого-прыжкам на двух ногах"
           ]
         }
@@ -546,7 +546,7 @@
     },
     "tr": {
       "title": "Daily Hops rutini",
-      "safety": "Sağlam, kaymayan bir zeminde, destekli ayakkabıyla ya da bir mat üzerinde çıplak ayakla zıpla. Ayaklarında, kaval kemiğinde, dizlerinde veya aşil tendonunda keskin bir ağrı hissedersen dur. Eklem, kemik ya da denge sorunun varsa veya hamileysen önce doktoruna danış ve Kolay seviyede kal.",
+      "safety": "Sağlam, kaymayan bir zeminde zıpla. Ayaklarında, kaval kemiğinde, dizlerinde veya aşil tendonunda keskin bir ağrı hissedersen dur. Ertesi gün baldırların veya aşil tendonun hâlâ ağrıyorsa Kolay seviyeyi yap ya da dinlen: 28 günün yalnızca 20’si yeterli. Eklem, kemik ya da denge sorunun, geçmişte aşil veya kaval kemiği sakatlığın varsa ya da hamileysen önce doktoruna danış ve Kolay seviyede kal.",
       "moves": {
         "heel-raise-drop": {
           "name": "Topuk kaldırma ve bırakma",
@@ -567,17 +567,17 @@
             "Ayak uçlarında zıpla; ayak bilekleri yaylı, dizler yalnızca hafifçe bükülü",
             "Zıplamalar küçük ve hızlı olsun, yerden yalnızca birkaç santimetre",
             "Sessizce yere in; topukların yere zar zor değsin",
-            "Setler arasında 30 saniye dinlen. Daha kolay: topuk kaldırmaya geri dön"
+            "10’arlı 3 set yap, setler arasında 30 saniye dinlen. Daha kolay: topuk kaldırmaya geri dön"
           ]
         },
         "single-leg-hop": {
           "name": "Tek bacak zıplamaları",
           "focus": "Baldırlar, ayak bilekleri ve denge",
           "cues": [
-            "Tek bacak üzerinde dur, diz gevşek, duvar uzanabileceğin yerde",
+            "Zor seviyeye ancak Standart kolay gelmeye başlayınca geç. Tek bacak üzerinde dur, diz gevşek, duvar uzanabileceğin yerde",
             "Ayak ucunda küçük, hızlı zıplamalar yap",
             "Dizin ayak parmaklarının üzerinde, içe düşmeden sessizce yere in",
-            "Bir bacakla 10 zıplama, sonra diğeriyle 10: bu bir set",
+            "Bir bacakla 10 zıplama, sonra diğeriyle 10: bu bir set. 5 set yap",
             "Setler arasında 30 saniye dinlen. Daha kolay: iki bacakla pogo zıplamalarına geri dön"
           ]
         }
@@ -585,7 +585,7 @@
     },
     "uk": {
       "title": "Комплекс Daily Hops",
-      "safety": "Стрибайте на твердій неслизькій підлозі, у взутті з підтримкою або босоніж на килимку. Зупиніться, якщо відчуєте різкий біль у стопах, гомілках, колінах або ахілловому сухожиллі. Якщо маєте проблеми із суглобами, кістками чи рівновагою або вагітні, спершу порадьтеся з лікарем і залишайтеся на рівні «Легкий».",
+      "safety": "Стрибайте на твердій неслизькій підлозі. Зупиніться, якщо відчуєте різкий біль у стопах, гомілках, колінах або ахілловому сухожиллі. Якщо наступного дня литки чи ахіллове сухожилля ще болять, виконайте рівень «Легкий» або відпочиньте: потрібно лише 20 із 28 днів. Якщо маєте проблеми із суглобами, кістками чи рівновагою, мали травму ахіллового сухожилля чи гомілки або вагітні, спершу порадьтеся з лікарем і залишайтеся на рівні «Легкий».",
       "moves": {
         "heel-raise-drop": {
           "name": "Підйом і опускання п’ят",
@@ -606,17 +606,17 @@
             "Стрибайте на передній частині стоп, гомілковостопи пружні, коліна ледь зігнуті",
             "Стрибки маленькі й швидкі, лише на кілька сантиметрів від підлоги",
             "Приземляйтеся тихо; п’яти ледь торкаються підлоги",
-            "Відпочинок 30 секунд між підходами. Легше: поверніться до підйомів на носки"
+            "Зробіть 3 підходи по 10, відпочинок 30 секунд між підходами. Легше: поверніться до підйомів на носки"
           ]
         },
         "single-leg-hop": {
           "name": "Стрибки на одній нозі",
           "focus": "Литки, гомілковостопи й рівновага",
           "cues": [
-            "Станьте на одну ногу, коліно м’яке, стіна в межах досяжності",
+            "Переходьте на «Складний», лише коли «Стандартний» дається легко. Станьте на одну ногу, коліно м’яке, стіна в межах досяжності",
             "Робіть маленькі швидкі стрибки на передній частині стопи",
             "Приземляйтеся тихо, коліно над пальцями, не завалюється всередину",
-            "Зробіть 10 стрибків на одній нозі, потім 10 на іншій: це один підхід",
+            "Зробіть 10 стрибків на одній нозі, потім 10 на іншій: це один підхід. Зробіть 5 підходів",
             "Відпочинок 30 секунд між підходами. Легше: поверніться до пого-стрибків на двох ногах"
           ]
         }
@@ -624,7 +624,7 @@
     },
     "yo": {
       "title": "Ìlànà Daily Hops",
-      "safety": "Fò lórí ilẹ̀ tó le, tí kì í yọ̀, pẹ̀lú bàtà tó ń ṣe àtìlẹ́yìn tàbí láìwọ bàtà lórí ẹní. Dúró tí o bá ní ìrora mímú ní ẹsẹ̀, ojúgun, orúnkún tàbí iṣan gìgísẹ̀ rẹ. Tí o bá ní ìṣòro oríkèé, egungun tàbí ìwọ̀ntúnwọ̀nsì, tàbí o ti lóyún, kọ́kọ́ bá dókítà rẹ sọ̀rọ̀ kí o sì dúró ní ìpele Rọrùn.",
+      "safety": "Fò lórí ilẹ̀ tó le, tí kì í yọ̀. Dúró tí o bá ní ìrora mímú ní ẹsẹ̀, ojúgun, orúnkún tàbí iṣan gìgísẹ̀ rẹ. Tí ẹ̀yìn ẹsẹ̀ tàbí iṣan gìgísẹ̀ rẹ bá ṣì ń dùn ọ́ ní ọjọ́ kejì, ṣe ìpele Rọrùn tàbí sinmi: ọjọ́ 20 nínú 28 péré lo nílò. Tí o bá ní ìṣòro oríkèé, egungun tàbí ìwọ̀ntúnwọ̀nsì, tí o ti fara pa ní iṣan gìgísẹ̀ tàbí ojúgun rí, tàbí o ti lóyún, kọ́kọ́ bá dókítà rẹ sọ̀rọ̀ kí o sì dúró ní ìpele Rọrùn.",
       "moves": {
         "heel-raise-drop": {
           "name": "Gbígbé gìgísẹ̀ sókè àti jíjù ú sílẹ̀",
@@ -645,17 +645,17 @@
             "Fò lórí iwájú ẹsẹ̀ rẹ pẹ̀lú kókósẹ̀ tó ń tàkìtì, orúnkún tẹ̀ díẹ̀ péré",
             "Jẹ́ kí fífò kéré kí ó sì yára, sẹ̀ǹtímítà díẹ̀ péré lókè ilẹ̀",
             "Balẹ̀ ní jẹ́ẹ́jẹ́ẹ́; gìgísẹ̀ rẹ kò fẹ́ẹ̀ kan ilẹ̀",
-            "Sinmi ìṣẹ́jú-àáyá 30 láàrin ìpín kọ̀ọ̀kan. Rọrùn jù: padà sí gbígbé gìgísẹ̀"
+            "Ṣe ìpín 3 ti 10, sinmi ìṣẹ́jú-àáyá 30 láàrin ìpín kọ̀ọ̀kan. Rọrùn jù: padà sí gbígbé gìgísẹ̀"
           ]
         },
         "single-leg-hop": {
           "name": "Fífò lórí ẹsẹ̀ kan",
           "focus": "Ẹ̀yìn ẹsẹ̀, kókósẹ̀ àti ìwọ̀ntúnwọ̀nsì",
           "cues": [
-            "Dúró lórí ẹsẹ̀ kan, orúnkún rọ̀, ògiri wà nítòsí",
+            "Lọ sí ìpele Le nígbà tí Àárín bá ti rọrùn fún ọ nìkan. Dúró lórí ẹsẹ̀ kan, orúnkún rọ̀, ògiri wà nítòsí",
             "Fò kéékèèké, kíákíá lórí iwájú ẹsẹ̀ rẹ",
             "Balẹ̀ jẹ́ẹ́jẹ́ẹ́ pẹ̀lú orúnkún lókè ìka ẹsẹ̀, má ṣe jẹ́ kí ó wọ inú",
-            "Fò ní ìgbà 10 lórí ẹsẹ̀ kan, lẹ́yìn náà 10 lórí èkejì: ìpín kan nìyẹn",
+            "Fò ní ìgbà 10 lórí ẹsẹ̀ kan, lẹ́yìn náà 10 lórí èkejì: ìpín kan nìyẹn. Ṣe ìpín 5",
             "Sinmi ìṣẹ́jú-àáyá 30 láàrin ìpín kọ̀ọ̀kan. Rọrùn jù: padà sí fífò pogo ẹsẹ̀ méjì"
           ]
         }
@@ -663,7 +663,7 @@
     },
     "zh": {
       "title": "Daily Hops 练习",
-      "safety": "请在结实、防滑的地面上跳，穿有支撑的鞋，或在垫子上赤脚。如果脚、小腿、膝盖或跟腱出现刺痛，请立即停止。如有关节、骨骼或平衡方面的问题，或正在怀孕，请先咨询医生，并只做\"简单\"级别。",
+      "safety": "请在结实、防滑的地面上跳。如果脚、小腿、膝盖或跟腱出现刺痛，请立即停止。如果第二天小腿或跟腱仍然酸痛，请做\"简单\"级别或休息：28天里只需完成20天。如有关节、骨骼或平衡方面的问题、曾经伤过跟腱或小腿，或正在怀孕，请先咨询医生，并只做\"简单\"级别。",
       "moves": {
         "heel-raise-drop": {
           "name": "提踵与落踵",
@@ -677,25 +677,25 @@
           ]
         },
         "pogo-hop": {
-          "name": "弹跳跳",
+          "name": "原地弹跳",
           "focus": "小腿、脚踝和脚",
           "cues": [
             "站直，双脚与髋同宽，手臂放松",
             "用前脚掌跳，脚踝有弹性，膝盖只微微弯曲",
             "跳得小而快，离地只有几厘米",
             "轻轻落地；脚跟几乎不碰地面",
-            "每组之间休息30秒。更简单：回到提踵"
+            "做3组，每组10次，组间休息30秒。更简单：回到提踵"
           ]
         },
         "single-leg-hop": {
           "name": "单腿跳",
           "focus": "小腿、脚踝和平衡",
           "cues": [
-            "单腿站立，膝盖放松，墙在伸手可及的地方",
+            "等\"标准\"变得轻松后再升到\"困难\"。单腿站立，膝盖放松，墙在伸手可及的地方",
             "用前脚掌做小而快的跳跃",
             "轻轻落地，膝盖对准脚尖，不要向内扣",
-            "一条腿跳10次，再换另一条腿跳10次：这是一组",
-            "每组之间休息30秒。更简单：回到双腿弹跳跳"
+            "一条腿跳10次，再换另一条腿跳10次：这是一组。做5组",
+            "每组之间休息30秒。更简单：回到双腿原地弹跳"
           ]
         }
       }

@@ -304,7 +304,7 @@ describe('arena_api routine contests (#185)', () => {
     expect(ids.slice(0, 6)).toEqual(api.defaultContests(NOW).map((c) => c.id));
     expect(ids).toContain('def_mobility_14d');
     expect(ids).toContain('def_hold_strong');
-    expect(ids).toContain('def_daily_hops');
+    expect(ids).toContain('def_hops_28d');
   });
 
   test('indexes as @actifit with rewards + badge_rule stored; any other signer is refused the def_ id', async () => {

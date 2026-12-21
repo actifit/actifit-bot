@@ -463,8 +463,9 @@ function routineContests(nowMs) {
 		// apps from before routine serving (#203) would show the bundled Mobility moves for
 		// a routine_completion challenge, while they do not know routine_sessions and fall
 		// back to how_it_works (as for Hold Strong). One-off, like Hold Strong. The day 1 /
-		// day 28 self-test is text only: nothing records it.
-		{ op: 'challenge_create', v: 1, id: 'def_daily_hops', type: 'daily_focus',
+		// day 28 self-test is text only: nothing records it. The id must not start with
+		// def_daily: arena_spotlight isDaily() treats those as one-day rounds (no Spotlight).
+		{ op: 'challenge_create', v: 1, id: 'def_hops_28d', type: 'daily_focus',
 			title: 'Daily Hops', window: { start: '2027-02-01T00:00:00.000Z', end: '2027-03-01T00:00:00.000Z', tz: 'UTC' },
 			visibility: 'public', origin_tier: 'official', entry: { mode: 'free' },
 			scoring: { metric: 'routine_sessions', rule: 'threshold', threshold: 20 },
@@ -472,7 +473,7 @@ function routineContests(nowMs) {
 			rewards: { afit: 0, badges: ['daily_hops'] }, badge_rule: 'all',
 			recurrence: 'Series', art: 'daily-hops',
 			tagline: 'A few minutes of hops a day for 28 days: springier calves, steadier ankles.',
-			how_it_works: 'Every day, do the hop routine at your level, then tap Check in. One session counts per UTC day, from 1 to 28 February. Complete any 20 of the 28 days to finish. Self-test: on day 1 and day 28, count how many clean hops you can do in 20 seconds and compare (just for you; it is not recorded). Fasting? Do the routine after iftar, or pick an easier level. Older app versions do not show the routine player yet: update the app, or do the routine and check in at https://actifit.io/arena/def_daily_hops',
+			how_it_works: 'Every day, do the hop routine at your level, then tap Check in. One session counts per UTC day, from 1 to 28 February. Complete any 20 of the 28 days to finish, so rest days are fine. Self-test: on day 1 and day 28, count how many clean two-leg pogo hops you can do in 20 seconds and compare (just for you; it is not recorded). Fasting? Do the routine after iftar, or pick an easier level. Older app versions do not show the routine player yet: update the app, or do the routine and check in at https://actifit.io/arena/def_hops_28d',
 			prize_summary: 'Every finisher earns the Daily Hops badge.' },
 	];
 }
