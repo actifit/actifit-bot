@@ -117,7 +117,7 @@
     },
     "de": {
       "title": "Daily Hops Routine",
-      "safety": "Spring auf festem, rutschfestem Boden. Hör auf, wenn du einen stechenden Schmerz in Füßen, Schienbeinen, Knien oder der Achillessehne spürst. Sind Waden oder Achillessehne am nächsten Tag noch wund, mach die Stufe Leicht oder leg einen Ruhetag ein: Du brauchst nur 20 der 28 Tage. Bei Gelenk-, Knochen- oder Gleichgewichtsproblemen, einer früheren Achillessehnen- oder Schienbeinverletzung oder in der Schwangerschaft sprich vorher mit deiner Ärztin oder deinem Arzt und bleib auf der Stufe Leicht.",
+      "safety": "Spring auf festem, rutschfestem Boden. Hör auf, wenn du einen stechenden Schmerz in Füßen, Schienbeinen, Knien oder der Achillessehne spürst. Tun Waden oder Achillessehne am nächsten Tag noch weh, mach die Stufe Leicht oder leg einen Ruhetag ein: Du brauchst nur 20 der 28 Tage. Bei Gelenk-, Knochen- oder Gleichgewichtsproblemen, einer früheren Achillessehnen- oder Schienbeinverletzung oder in der Schwangerschaft sprich vorher mit deiner Ärztin oder deinem Arzt und bleib auf der Stufe Leicht.",
       "moves": {
         "heel-raise-drop": {
           "name": "Fersen heben und fallen lassen",
@@ -262,7 +262,7 @@
           "name": "एक पैर पर कूद",
           "focus": "पिंडलियाँ, टखने और संतुलन",
           "cues": [
-            "कठिन स्तर पर तभी जाएँ जब सामान्य आसान लगने लगे। एक पैर पर खड़े हों, घुटना ढीला, दीवार पहुँच में हो",
+            "कठिन स्तर पर तभी जाएँ जब सामान्य स्तर आसान लगने लगे। एक पैर पर खड़े हों, घुटना ढीला, दीवार पहुँच में हो",
             "पंजे पर छोटी, तेज़ कूद लगाएँ",
             "धीरे से उतरें, घुटना उँगलियों के ऊपर रहे, अंदर न गिरे",
             "एक पैर पर 10 कूद, फिर दूसरे पर 10: यह एक सेट है। 5 सेट करें",
@@ -379,7 +379,7 @@
           "name": "한 발 점프",
           "focus": "종아리, 발목, 균형",
           "cues": [
-            "보통이 쉬워진 뒤에만 어려움으로 올리세요. 한 발로 서서 무릎은 살짝 풀고, 손 닿는 곳에 벽을 두세요",
+            "‘보통’ 단계가 쉬워진 뒤에만 ‘어려움’ 단계로 올리세요. 한 발로 서서 무릎은 살짝 풀고, 손 닿는 곳에 벽을 두세요",
             "발 앞쪽으로 작고 빠르게 뛰세요",
             "무릎이 발가락 위에 오도록, 안쪽으로 무너지지 않게 조용히 착지하세요",
             "한 발로 10번, 반대 발로 10번: 이것이 1세트입니다. 5세트 하세요",
@@ -496,7 +496,7 @@
           "name": "Saltos numa perna",
           "focus": "Panturrilhas, tornozelos e equilíbrio",
           "cues": [
-            "Passe para Difícil só quando o Padrão parecer fácil. Fique numa perna, joelho solto, com uma parede ao alcance",
+            "Passe para Difícil só quando o nível do meio parecer fácil. Fique numa perna, joelho solto, com uma parede ao alcance",
             "Dê saltos pequenos e rápidos na ponta do pé",
             "Aterre em silêncio com o joelho sobre os dedos, sem cair para dentro",
             "Faça 10 saltos numa perna e depois 10 na outra: isso é uma série. Faça 5 séries",
@@ -652,7 +652,7 @@
           "name": "Fífò lórí ẹsẹ̀ kan",
           "focus": "Ẹ̀yìn ẹsẹ̀, kókósẹ̀ àti ìwọ̀ntúnwọ̀nsì",
           "cues": [
-            "Lọ sí ìpele Le nígbà tí Àárín bá ti rọrùn fún ọ nìkan. Dúró lórí ẹsẹ̀ kan, orúnkún rọ̀, ògiri wà nítòsí",
+            "Ìgbà tí Àárín bá ti rọrùn fún ọ nìkan ni kí o lọ sí ìpele Le. Dúró lórí ẹsẹ̀ kan, orúnkún rọ̀, ògiri wà nítòsí",
             "Fò kéékèèké, kíákíá lórí iwájú ẹsẹ̀ rẹ",
             "Balẹ̀ jẹ́ẹ́jẹ́ẹ́ pẹ̀lú orúnkún lókè ìka ẹsẹ̀, má ṣe jẹ́ kí ó wọ inú",
             "Fò ní ìgbà 10 lórí ẹsẹ̀ kan, lẹ́yìn náà 10 lórí èkejì: ìpín kan nìyẹn. Ṣe ìpín 5",
@@ -663,7 +663,7 @@
     },
     "zh": {
       "title": "Daily Hops 练习",
-      "safety": "请在结实、防滑的地面上跳。如果脚、小腿、膝盖或跟腱出现刺痛，请立即停止。如果第二天小腿或跟腱仍然酸痛，请做\"简单\"级别或休息：28天里只需完成20天。如有关节、骨骼或平衡方面的问题、曾经伤过跟腱或小腿，或正在怀孕，请先咨询医生，并只做\"简单\"级别。",
+      "safety": "请在结实、防滑的地面上跳。如果脚、小腿、膝盖或跟腱出现刺痛，请立即停止。如果第二天小腿或跟腱仍然酸痛，请做“简单”级别或休息：28天里只需完成20天。如有关节、骨骼或平衡方面的问题、曾经伤过跟腱或小腿，或正在怀孕，请先咨询医生，并只做“简单”级别。",
       "moves": {
         "heel-raise-drop": {
           "name": "提踵与落踵",
@@ -691,7 +691,7 @@
           "name": "单腿跳",
           "focus": "小腿、脚踝和平衡",
           "cues": [
-            "等\"标准\"变得轻松后再升到\"困难\"。单腿站立，膝盖放松，墙在伸手可及的地方",
+            "等“标准”变得轻松后再升到“困难”。单腿站立，膝盖放松，墙在伸手可及的地方",
             "用前脚掌做小而快的跳跃",
             "轻轻落地，膝盖对准脚尖，不要向内扣",
             "一条腿跳10次，再换另一条腿跳10次：这是一组。做5组",
