@@ -458,6 +458,23 @@ function routineContests(nowMs) {
 			tagline: 'Four weeks of strength holds, three short sessions a week.',
 			how_it_works: 'Every Monday, Wednesday and Friday, do the hold routine at your level, then tap Check in. Sessions count on those UTC days only, from 4 to 31 January. Complete any 10 of the 12 sessions to finish. Older app versions do not show the routine player yet: update the app, or do the routine and check in at https://actifit.io/arena/def_hold_strong',
 			prize_summary: 'Every finisher earns the Hold Strong badge.' },
+		// Arena Challenge Series #2 (Web 1 #219): 28 days of hops, one session a day,
+		// finish = 20. routine_sessions with all seven days rather than routine_completion:
+		// apps from before routine serving (#203) would show the bundled Mobility moves for
+		// a routine_completion challenge, while they do not know routine_sessions and fall
+		// back to how_it_works (as for Hold Strong). One-off, like Hold Strong. The day 1 /
+		// day 28 self-test is text only: nothing records it. The id must not start with
+		// def_daily: arena_spotlight isDaily() treats those as one-day rounds (no Spotlight).
+		{ op: 'challenge_create', v: 1, id: 'def_hops_28d', type: 'daily_focus',
+			title: 'Daily Hops', window: { start: '2027-02-01T00:00:00.000Z', end: '2027-03-01T00:00:00.000Z', tz: 'UTC' },
+			visibility: 'public', origin_tier: 'official', entry: { mode: 'free' },
+			scoring: { metric: 'routine_sessions', rule: 'threshold', threshold: 20 },
+			routine_id: 'daily_hops_v1', schedule: { days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], sessions: 28 },
+			rewards: { afit: 0, badges: ['daily_hops'] }, badge_rule: 'all',
+			recurrence: 'Series', art: 'daily-hops',
+			tagline: 'A few minutes of hops a day for 28 days: springier calves, steadier ankles.',
+			how_it_works: 'Every day, do the hop routine at your level, then tap Check in. One session counts per UTC day, from 1 to 28 February. Complete any 20 of the 28 days to finish, so rest days are fine. Self-test: on day 1 and day 28, count how many clean two-leg pogo hops you can do in 20 seconds and compare (just for you; it is not recorded). Fasting? Do the routine after iftar, or pick an easier level. Older app versions do not show the routine player yet: update the app, or do the routine and check in at https://actifit.io/arena/def_hops_28d',
+			prize_summary: 'Every finisher earns the Daily Hops badge.' },
 	];
 }
 
