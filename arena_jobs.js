@@ -131,14 +131,23 @@ function isOfficialDoc(ch, officialAccount = DEFAULT_OFFICIAL_ACCOUNT) {
 	return !!ch && ch.origin_tier === 'official' && ch.created_by === officialAccount;
 }
 
-/** A recurring OFFICIAL default challenge (def_* family) whose window rolls
- *  forward. Restricted to defaults so user challenges never auto-proliferate.
- *  The def_ prefix alone is not enough: nextOccurrence re-broadcasts the document
- *  as an @actifit official round, so the document itself must be official. */
+// The official contest definition in code (arena_api) for a series id. A rolled
+// round is built from it, never from the stored document: a document only says
+// WHICH series and WHEN, so no copy, rewards or scoring stored on any challenge
+// document can be re-published as @actifit.
+function officialDef(base) {
+	return arenaApi.officialContests(0).find((c) => c.id === base) || null;
+}
+
+/** A recurring OFFICIAL default challenge whose window rolls forward: an official
+ *  document of a known official contest whose definition recurs. The def_ prefix
+ *  alone is not enough, and neither is the document's own recurrence: nextOccurrence
+ *  re-broadcasts as an @actifit official round, so the document must itself be
+ *  official and its series must be one the code defines. */
 function isRecurringDefault(ch, officialAccount = DEFAULT_OFFICIAL_ACCOUNT) {
 	if (!isOfficialDoc(ch, officialAccount)) return false;
-	const base = ch.parent_id || ch.id || '';
-	return base.indexOf('def_') === 0 && !!RECURRENCE_MS[ch.recurrence];
+	const def = officialDef(ch.parent_id || ch.id);
+	return !!def && !!RECURRENCE_MS[def.recurrence];
 }
 
 /** Whitelisted presentation fields to copy onto a rolled recurrence instance. */
@@ -194,10 +203,11 @@ const SCORING_OVERRIDES = {
 function nextOccurrence(ch, nowMs, officialAccount = DEFAULT_OFFICIAL_ACCOUNT) {
 	if (!isRecurringDefault(ch, officialAccount) || !hasWindow(ch.window)) return null;
 	const base = ch.parent_id || ch.id;
+	// Everything except the timing anchor comes from the code definition (see officialDef).
+	const def = officialDef(base);
 	const start = Date.parse(ch.window.start);
-	const end = Date.parse(ch.window.end);
-	const len = end - start;                            // how long each period RUNS
-	const period = RECURRENCE_MS[ch.recurrence] || len; // how often it REPEATS
+	const len = Date.parse(def.window.end) - Date.parse(def.window.start); // how long each period RUNS
+	const period = RECURRENCE_MS[def.recurrence];                          // how often it REPEATS
 	// Roll forward one cadence from this window's start; if we're already past
 	// several periods (a long outage), skip ahead so the new window is current,
 	// not stale. Guard the loop: a non-positive period would spin forever.
@@ -211,27 +221,27 @@ function nextOccurrence(ch, nowMs, officialAccount = DEFAULT_OFFICIAL_ACCOUNT) {
 	return {
 		op: 'challenge_create', v: 1,
 		id: nextId,
-		type: ch.type,
+		type: def.type,
 		origin_tier: 'official',
-		title: ch.title || null,
-		visibility: ch.visibility || 'public',
-		community: ch.community || null,
-		participants_kind: ch.participants_kind || 'user',
-		window: { start: startIso, end: new Date(nextEnd).toISOString(), tz: (ch.window && ch.window.tz) || 'UTC' },
+		title: def.title || null,
+		visibility: def.visibility || 'public',
+		community: null,
+		participants_kind: 'user',
+		window: { start: startIso, end: new Date(nextEnd).toISOString(), tz: 'UTC' },
 		entry: { mode: 'free' },
-		scoring: SCORING_OVERRIDES[base] || ch.scoring,
-		rewards: ch.rewards || null,
+		scoring: SCORING_OVERRIDES[base] || def.scoring,
+		rewards: def.rewards || null,
 		// Carry the badge rule forward too, or every later round silently falls back
 		// to 'winner' (found in the #193 review).
-		...(ch.badge_rule ? { badge_rule: ch.badge_rule } : {}),
+		...(def.badge_rule ? { badge_rule: def.badge_rule } : {}),
 		// Routine content + weekly schedule (Trello #203). The session count is
 		// recounted for the new window: a cadence that isn't whole weeks can change it,
 		// and ingest rejects a schedule whose count doesn't match its window.
-		...(ch.routine_id ? { routine_id: ch.routine_id } : {}),
-		...(ch.schedule ? { schedule: { days: ch.schedule.days,
-			sessions: arenaVerify.scheduledDays(ch.schedule, { start: startIso, end: new Date(nextEnd).toISOString() }).length } } : {}),
+		...(def.routine_id ? { routine_id: def.routine_id } : {}),
+		...(def.schedule ? { schedule: { days: def.schedule.days,
+			sessions: arenaVerify.scheduledDays(def.schedule, { start: startIso, end: new Date(nextEnd).toISOString() }).length } } : {}),
 		parent_id: base,
-		...presentationOf(ch),
+		...presentationOf(def),
 	};
 }
 

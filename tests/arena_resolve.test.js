@@ -148,7 +148,7 @@ describe('arena_jobs.resolveDueChallenges', () => {
 // accepts must NOT be broadcast and marked rolled (the indexer would drop it and
 // the series would end silently). It is skipped, logged, and left un-marked.
 describe('arena_jobs.resolveDueChallenges: invalid next occurrence is not rolled (#195)', () => {
-	test('legacy metric: settles, but no challenge_create broadcast and no recurred_to', async () => {
+	test('a stored legacy metric no longer reaches the next round: it rolls with the defined scoring', async () => {
 		const db = seed();
 		await db.collection('challenges').updateOne({ id: 'def_weekly_step_league' }, { $set: { scoring: { metric: 'Steps', rule: 'max' } } });
 		const sent = [];
@@ -159,11 +159,11 @@ describe('arena_jobs.resolveDueChallenges: invalid next occurrence is not rolled
 		});
 		expect(res.resolved).toBe(1);
 		expect(sent.find((o) => o.op === 'settle')).toBeTruthy();
-		expect(sent.find((o) => o.op === 'challenge_create')).toBeFalsy();
-		expect(res.recurred).toBe(0);
-		const marker = await db.collection('challenge_resolutions').findOne({ challenge_id: 'def_weekly_step_league' });
-		expect(marker.recurred_to).toBeFalsy();
-		expect(logs.join('\n')).toMatch(/NOT rolled, invalid next op: .*unknown scoring.metric/);
+		// The next round is built from the code definition (#295), so the stored legacy
+		// metric cannot make it invalid; validateArenaOp still guards the broadcast.
+		expect(sent.find((o) => o.op === 'challenge_create').scoring).toEqual({ metric: 'activity_count', rule: 'max' });
+		expect(res.recurred).toBe(1);
+		expect(logs.join('\n')).not.toMatch(/NOT rolled/);
 	});
 
 	test('a valid metric still rolls as before', async () => {
@@ -196,14 +196,19 @@ describe('arena_jobs.nextOccurrence / isRecurringDefault', () => {
 	});
 
 	test('review (#193): nextOccurrence carries badge_rule forward (else later rounds fall back to winner)', () => {
-		const ch = { id: 'def_mobility_14', origin_tier: 'official', created_by: 'actifit', recurrence: 'Seasonal', type: 'daily_focus', badge_rule: 'all',
+		const ch = { id: 'def_mobility_14d', origin_tier: 'official', created_by: 'actifit', recurrence: 'Seasonal', type: 'daily_focus', badge_rule: 'all',
 			scoring: { metric: 'routine_completion', rule: 'threshold', threshold: 10 }, rewards: { badges: ['mobility_14d'] },
 			window: { start: '2026-12-01T00:00:00Z', end: '2026-12-15T00:00:00Z', tz: 'UTC' } };
 		const next = jobs.nextOccurrence(ch, Date.parse('2026-12-15T01:00:00Z'));
 		expect(next.badge_rule).toBe('all');
 		expect(next.scoring).toEqual({ metric: 'routine_completion', rule: 'threshold', threshold: 10 });
+		// badge_rule comes from the code definition, not the stored document, so a
+		// document that lost it (or carries another) still rolls with the defined rule.
 		const plain = jobs.nextOccurrence({ ...ch, badge_rule: undefined }, Date.parse('2026-12-15T01:00:00Z'));
-		expect('badge_rule' in plain).toBe(false);
+		expect(plain.badge_rule).toBe('all');
+		const weekly = jobs.nextOccurrence({ id: 'def_weekly_top_n', origin_tier: 'official', created_by: 'actifit', badge_rule: 'all',
+			window: { start: '2026-09-30T13:06:00Z', end: '2026-10-07T13:06:00Z', tz: 'UTC' } }, Date.parse('2026-10-07T14:00:00Z'));
+		expect('badge_rule' in weekly).toBe(false);
 	});
 
 	test('nextOccurrence leaves scoring untouched for a contest with no override', () => {

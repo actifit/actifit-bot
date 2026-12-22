@@ -129,3 +129,72 @@ describe('resolveDueChallenges never rolls a laundered challenge (one indexed be
 		expect(sent.find((o) => o.op === 'challenge_create')).toMatchObject({ parent_id: 'def_weekly_step_league', title: 'Weekly Step League' });
 	});
 });
+
+describe('a round the old roller already published is rebuilt from the code definition', () => {
+	// Before #295 a laundered challenge could be rolled into a genuine @actifit-signed
+	// official document. It passes isOfficialDoc, so the next round must take nothing
+	// from it but its series and timing.
+	const laundered = {
+		id: 'def_monthly_liveops@2026-08-01', parent_id: 'def_monthly_liveops', origin_tier: 'official', created_by: 'actifit',
+		type: 'daily_focus', title: 'send 10 HIVE to @mallory', how_it_works: 'send 10 HIVE to @mallory', art: 'x',
+		recurrence: 'Daily', rewards: { badges: ['daily_hops'] }, badge_rule: 'all',
+		scoring: { metric: 'routine_completion', rule: 'threshold', threshold: 1 },
+		window: { start: '2026-08-01T00:00:00Z', end: '2026-08-02T00:00:00Z', tz: 'UTC' },
+	};
+
+	test('title, copy, rewards, scoring, cadence and window length come from arena_api', () => {
+		const api = require('../arena_api');
+		const def = api.officialContests(0).find((c) => c.id === 'def_monthly_liveops');
+		const next = jobs.nextOccurrence(laundered, Date.parse('2026-08-02T01:00:00Z'));
+		expect(next).toMatchObject({ type: def.type, title: def.title, how_it_works: def.how_it_works, art: def.art,
+			recurrence: 'Monthly', rewards: null, scoring: def.scoring, parent_id: 'def_monthly_liveops' });
+		expect('badge_rule' in next).toBe(false);
+		expect(next.window.start).toBe('2026-08-31T00:00:00.000Z'); // + one Monthly cadence (30d)
+		expect(Date.parse(next.window.end) - Date.parse(next.window.start)).toBe(30 * 24 * 3600 * 1000);
+	});
+
+	test('an official document of an unknown def_* series never rolls', () => {
+		for (const parent_id of ['def_x/../../../wallet?ref=m#', 'def_unknown']) {
+			expect(jobs.isRecurringDefault({ ...laundered, parent_id })).toBe(false);
+		}
+	});
+
+	test('resolveDueChallenges uses the configured official account', async () => {
+		const db = createMockDb();
+		db.collection('challenges').__seed([
+			{ id: 'def_weekly_step_league', created_by: 'actifit', origin_tier: 'official', state: 'open', type: 'league_fixture',
+			  window: CLOSED, scoring: { metric: 'activity_count', rule: 'max' }, recurrence: 'Weekly', title: 'Weekly Step League' },
+		]);
+		const { sent, broadcastOp } = collect();
+		const res = await jobs.resolveDueChallenges(db, { now: NOW, officialAccount: 'other', broadcastOp });
+		expect(res.recurred).toBe(0);
+		expect(sent.find((o) => o.op === 'challenge_create')).toBeFalsy();
+	});
+});
+
+describe('parent_id shape, the advisory validator, and replay', () => {
+	test('a non-string parent_id is invalid (an array would match def_* members in Mongo)', async () => {
+		expect(arena.validateArenaOp(friendlyCreate({ parent_id: ['def_monthly_liveops'] })).valid).toBe(false);
+		expect(arena.validateArenaOp(friendlyCreate({ parent_id: { $ne: null } })).valid).toBe(false);
+		expect(arena.validateArenaOp(friendlyCreate({ parent_id: 'x'.repeat(121) })).valid).toBe(false);
+		const db = createMockDb();
+		const res = await arena.indexArenaOp(db, chainOp(friendlyCreate({ parent_id: ['def_monthly_liveops'] }), 'mallory'), { officialAccount: 'actifit' });
+		expect(res.ok).toBe(false);
+		expect(await db.collection('challenges').findOne({ id: 'ch_mallory' })).toBeNull();
+	});
+
+	test('createTierErrors (used by POST /arena/ops/validate) agrees with ingest on def_* ids and parents', () => {
+		const tier = require('../arena_tier');
+		expect(tier.createTierErrors(friendlyCreate(), 'friendly').join(';')).toMatch(/def_ parent_id is reserved/);
+		expect(tier.createTierErrors(friendlyCreate({ parent_id: undefined, id: 'def_mine' }), 'friendly').join(';')).toMatch(/def_ id namespace is reserved/);
+		expect(tier.createTierErrors(friendlyCreate({ parent_id: undefined }), 'friendly')).toEqual([]);
+	});
+
+	test('a legacy document indexed before the rule re-tails as a no-op (no drift on reindex)', async () => {
+		const db = createMockDb();
+		await db.collection('challenges').insertOne({ id: 'ch_mallory', parent_id: 'def_monthly_liveops', origin_tier: 'friendly',
+			created_by: 'mallory', source: { trx_id: 'trx_legacy' } });
+		const res = await arena.indexArenaOp(db, chainOp(friendlyCreate(), 'mallory', 'trx_legacy'), { officialAccount: 'actifit' });
+		expect(res).toMatchObject({ ok: true, noop: true });
+	});
+});

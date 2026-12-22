@@ -303,13 +303,21 @@ describe('routine_sessions check-in status', () => {
 
 describe('Hold Strong is a one-off; recurring routine challenges keep routine + schedule', () => {
 	test('def_hold_strong never rolls', () => {
-		expect(jobs.nextOccurrence({ ...HOLD(), state: 'settled' }, Date.parse('2027-02-02T00:00:00Z'))).toBeNull();
+		// As indexed (official, signed by @actifit), so only the Series cadence stops it.
+		expect(jobs.nextOccurrence({ ...HOLD(), origin_tier: 'official', created_by: 'actifit', state: 'settled' }, Date.parse('2027-02-02T00:00:00Z'))).toBeNull();
+		// The code definition decides the cadence: a document claiming Monthly still does not roll.
+		expect(jobs.nextOccurrence({ ...HOLD(), origin_tier: 'official', created_by: 'actifit', state: 'settled', recurrence: 'Monthly' }, Date.parse('2027-02-02T00:00:00Z'))).toBeNull();
 	});
 
 	test('a rolled scheduled challenge keeps routine_id and recounts its sessions for the new window', () => {
-		const ch = { ...HOLD(), state: 'settled', recurrence: 'Monthly', created_by: 'actifit' }; // as indexed
+		// No live routine contest recurs, so define one: rolled rounds come from the
+		// code definitions (arena_api.officialContests), never the stored document.
+		const realDefs = api.officialContests(0);
+		const spy = jest.spyOn(api, 'officialContests').mockReturnValue([...realDefs, { ...HOLD(), id: 'def_routine_monthly', recurrence: 'Monthly' }]);
+		const ch = { id: 'def_routine_monthly', origin_tier: 'official', created_by: 'actifit', state: 'settled' };
 		ch.window = { start: '2027-01-04T00:00:00.000Z', end: '2027-02-01T00:00:00.000Z', tz: 'UTC' };
 		const next = jobs.nextOccurrence(ch, Date.parse('2027-02-01T00:00:01Z'));
+		spy.mockRestore();
 		expect(next.routine_id).toBe('hold_strong_v1');
 		expect(next.schedule.days).toEqual(['mon', 'wed', 'fri']);
 		expect(next.schedule.sessions).toBe(verify.scheduledDays(next.schedule, next.window).length);
@@ -462,7 +470,7 @@ describe('Daily Hops (Web 1 #219)', () => {
 	});
 
 	test('def_hops_28d never rolls and is refused until its content exists', () => {
-		expect(jobs.nextOccurrence({ ...HOPS(), state: 'settled' }, Date.parse('2027-03-02T00:00:00Z'))).toBeNull();
+		expect(jobs.nextOccurrence({ ...HOPS(), origin_tier: 'official', created_by: 'actifit', state: 'settled' }, Date.parse('2027-03-02T00:00:00Z'))).toBeNull();
 		const now = Date.parse('2026-12-21T00:00:00Z');
 		const spy = jest.spyOn(routines, 'hasRoutine').mockReturnValue(false);
 		expect(api.selectBroadcastContests(['--only', 'def_hops_28d'], now).error)

@@ -72,6 +72,12 @@ function createTierErrors(op, callerTier) {
 		if (!allowed.includes(wanted)) {
 			errs.push(`caller tier "${tier}" may not create an "${wanted}" challenge (§7.4)`);
 		}
+		// The def_* namespace (ids and series parents) is the official account's.
+		// Ingest enforces it against the signer; say so up front here too.
+		if (tier !== 'official') {
+			if (typeof op.id === 'string' && op.id.indexOf('def_') === 0) errs.push('the def_ id namespace is reserved for the official account');
+			if (typeof op.parent_id === 'string' && op.parent_id.indexOf('def_') === 0) errs.push('a def_ parent_id is reserved for the official account');
+		}
 		// A FRIENDLY-tier challenge is badge/Merit only — keyed on the CHALLENGE's
 		// tier (not the caller), and a whitelist so no other value reward slips in.
 		if (wanted === 'friendly') {

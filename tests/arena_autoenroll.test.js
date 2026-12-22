@@ -121,6 +121,19 @@ describe('arena_jobs.autoEnrollRecurrences', () => {
 		expect(res.enrolled).toBe(2);
 	});
 
+	// #295: the series roster counts official occurrences only. A friendly challenge
+	// indexed before ingest reserved def_* parents must not add its players to
+	// @actifit's enroll op.
+	test('a non-official challenge with the series parent_id adds nobody to the roster', async () => {
+		const db = seed({ participants: [{ challenge_id: 'ch_legacy', entity: 'alt1', state: 'settled', flags: [] }] });
+		await db.collection('challenges').insertOne({ id: 'ch_legacy', parent_id: 'def_daily_focus', origin_tier: 'friendly',
+			created_by: 'mallory', state: 'settled', type: 'daily_focus', participants_kind: 'user' });
+		await db.collection('verified_posts').insertOne(post('alt1', 1));
+		const { sent, fn } = collect();
+		await jobs.autoEnrollRecurrences(db, { asOf: NOW, broadcastOp: fn });
+		expect(sent[0].entities).toEqual(['rajpootg', 'thepavsalford']);
+	});
+
 	test('a left participant is NOT carried, and a dormant one is pruned', async () => {
 		const db = seed();
 		const { sent, fn } = collect();
@@ -268,36 +281,36 @@ describe('arena_jobs.autoEnrollRecurrences', () => {
 	test('an empty carry-forward set is marked done and broadcasts nothing', async () => {
 		const db = createMockDb();
 		db.collection('challenges').__seed([
-			{ id: 'def_x@2026-09-26', origin_tier: 'official', created_by: 'actifit', state: 'open', type: 'daily_focus', recurrence: 'Daily', parent_id: 'def_x', window: { start: '2026-09-27T13:06:00Z', end: '2026-09-28T13:06:00Z' }, participants_kind: 'user' },
+			{ id: 'def_weekly_top_n@2026-09-26', origin_tier: 'official', created_by: 'actifit', state: 'open', type: 'daily_focus', recurrence: 'Daily', parent_id: 'def_weekly_top_n', window: { start: '2026-09-27T13:06:00Z', end: '2026-09-28T13:06:00Z' }, participants_kind: 'user' },
 		]);
 		db.collection('challenge_participants').__seed([]);
 		db.collection('verified_posts').__seed([]);
 		db.collection('challenge_resolutions').__seed([
-			{ challenge_id: 'def_x@2026-09-25', recurred_to: 'def_x@2026-09-26' },
+			{ challenge_id: 'def_weekly_top_n@2026-09-25', recurred_to: 'def_weekly_top_n@2026-09-26' },
 		]);
 
 		const { sent, fn } = collect();
 		const res = await jobs.autoEnrollRecurrences(db, { asOf: NOW, broadcastOp: fn });
 		expect(sent).toHaveLength(0);
 		expect(res.skipped).toBe(1);
-		const marker = await db.collection('challenge_resolutions').findOne({ challenge_id: 'def_x@2026-09-25' });
+		const marker = await db.collection('challenge_resolutions').findOne({ challenge_id: 'def_weekly_top_n@2026-09-25' });
 		expect(marker.auto_enroll_reason).toBe('no active carry-forward candidates');
 	});
 
 	test('a roster larger than one op is split into chunks', async () => {
 		const db = createMockDb();
 		db.collection('challenges').__seed([
-			{ id: 'def_big', origin_tier: 'official', created_by: 'actifit', state: 'settled', type: 'daily_focus', recurrence: 'Daily', window: { start: '2026-09-25T13:06:00Z', end: '2026-09-26T13:06:00Z' }, participants_kind: 'user' },
-			{ id: 'def_big@2026-09-26', origin_tier: 'official', created_by: 'actifit', state: 'open', type: 'daily_focus', recurrence: 'Daily', parent_id: 'def_big', window: { start: '2026-09-27T13:06:00Z', end: '2026-09-28T13:06:00Z' }, participants_kind: 'user' },
+			{ id: 'def_weekly_step_league', origin_tier: 'official', created_by: 'actifit', state: 'settled', type: 'daily_focus', recurrence: 'Daily', window: { start: '2026-09-25T13:06:00Z', end: '2026-09-26T13:06:00Z' }, participants_kind: 'user' },
+			{ id: 'def_weekly_step_league@2026-09-26', origin_tier: 'official', created_by: 'actifit', state: 'open', type: 'daily_focus', recurrence: 'Daily', parent_id: 'def_weekly_step_league', window: { start: '2026-09-27T13:06:00Z', end: '2026-09-28T13:06:00Z' }, participants_kind: 'user' },
 		]);
 		const n = jobs.AUTO_ENROLL_CHUNK + 5;
 		const users = Array.from({ length: n }, (_, i) => `u${String(i).padStart(4, '0')}`);
 		db.collection('challenge_participants').__seed(
-			users.map((u) => ({ challenge_id: 'def_big', entity: u, state: 'settled', flags: [] }))
+			users.map((u) => ({ challenge_id: 'def_weekly_step_league', entity: u, state: 'settled', flags: [] }))
 		);
 		db.collection('verified_posts').__seed(users.map((u) => post(u, 1)));
 		db.collection('challenge_resolutions').__seed([
-			{ challenge_id: 'def_big', recurred_to: 'def_big@2026-09-26' },
+			{ challenge_id: 'def_weekly_step_league', recurred_to: 'def_weekly_step_league@2026-09-26' },
 		]);
 
 		const { sent, fn } = collect();
@@ -320,25 +333,25 @@ describe('arena_jobs.autoEnrollRecurrences', () => {
 	test('the roster is capped, keeping the most recently active candidates', async () => {
 		const db = createMockDb();
 		db.collection('challenges').__seed([
-			{ id: 'def_c', origin_tier: 'official', created_by: 'actifit', state: 'settled', type: 'daily_focus', recurrence: 'Daily', participants_kind: 'user',
+			{ id: 'def_season_ladder', origin_tier: 'official', created_by: 'actifit', state: 'settled', type: 'daily_focus', recurrence: 'Daily', participants_kind: 'user',
 			  window: { start: '2026-09-25T13:00:00Z', end: '2026-09-26T13:00:00Z' } },
-			{ id: 'def_c@2026-09-27', origin_tier: 'official', created_by: 'actifit', state: 'open', type: 'daily_focus', recurrence: 'Daily', parent_id: 'def_c', participants_kind: 'user',
+			{ id: 'def_season_ladder@2026-09-27', origin_tier: 'official', created_by: 'actifit', state: 'open', type: 'daily_focus', recurrence: 'Daily', parent_id: 'def_season_ladder', participants_kind: 'user',
 			  window: { start: '2026-09-27T13:00:00Z', end: '2026-09-28T13:00:00Z' } },
 		]);
 		db.collection('challenge_participants').__seed([
-			{ challenge_id: 'def_c', entity: 'stale', state: 'settled', flags: [] },
-			{ challenge_id: 'def_c', entity: 'fresh', state: 'settled', flags: [] },
+			{ challenge_id: 'def_season_ladder', entity: 'stale', state: 'settled', flags: [] },
+			{ challenge_id: 'def_season_ladder', entity: 'fresh', state: 'settled', flags: [] },
 		]);
 		// both inside the 7-day lookback, but 'fresh' reported far more recently
 		db.collection('verified_posts').__seed([post('stale', 6), post('fresh', 1)]);
-		db.collection('challenge_resolutions').__seed([{ challenge_id: 'def_c', recurred_to: 'def_c@2026-09-27' }]);
+		db.collection('challenge_resolutions').__seed([{ challenge_id: 'def_season_ladder', recurred_to: 'def_season_ladder@2026-09-27' }]);
 
 		const { sent, fn } = collect();
 		const res = await jobs.autoEnrollRecurrences(db, { asOf: NOW, broadcastOp: fn, maxRoster: 1 });
 
 		expect(sent[0].entities).toEqual(['fresh']);
 		expect(res.enrolled).toBe(1);
-		const marker = await db.collection('challenge_resolutions').findOne({ challenge_id: 'def_c' });
+		const marker = await db.collection('challenge_resolutions').findOne({ challenge_id: 'def_season_ladder' });
 		expect(marker.auto_enroll_overflow).toBe(1);
 	});
 
