@@ -22,14 +22,6 @@ function loginMessage(username, nonce) {
 	return 'Log in to actifit.io | user: ' + username + ' | nonce: ' + nonce;
 }
 
-// The multi-line message issued before the switch. Still verified, so a challenge handed
-// out just before a deploy can complete. Both formats are our own login text, bound to
-// the same user and single-use nonce.
-// TODO: remove a few days after this deploy; challenges live 2 minutes.
-function legacyLoginMessage(username, nonce) {
-	return 'Log in to actifit.io\nuser: ' + username + '\nnonce: ' + nonce;
-}
-
 function validUsername(username) {
 	return typeof username === 'string' && USERNAME_RE.test(username);
 }
@@ -137,8 +129,7 @@ function createHandlers({ getDb, getAccount, isDeleted, completeLogin, log = con
 			if (!account || !account.posting) {
 				return fail(503, 'account lookup failed', 'Please try again shortly.');
 			}
-			if (!verifyPostingSignature(account, loginMessage(username, body.nonce), body.signature) &&
-				!verifyPostingSignature(account, legacyLoginMessage(username, body.nonce), body.signature)) {
+			if (!verifyPostingSignature(account, loginMessage(username, body.nonce), body.signature)) {
 				return fail(403, 'signature does not match a current posting key', 'Login failed');
 			}
 			const method = LOGIN_METHODS.includes(body.method) ? body.method : 'unknown';
@@ -154,5 +145,5 @@ function createHandlers({ getDb, getAccount, isDeleted, completeLogin, log = con
 
 module.exports = {
 	createHandlers,
-	CHALLENGE_TTL_MS, loginMessage, legacyLoginMessage, validUsername, createChallenge, consumeChallenge, verifyPostingSignature,
+	CHALLENGE_TTL_MS, loginMessage, validUsername, createChallenge, consumeChallenge, verifyPostingSignature,
 };
