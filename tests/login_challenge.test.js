@@ -30,11 +30,8 @@ describe('loginMessage', () => {
 		expect(lc.loginMessage('alice', nonce)).toBe('Log in to actifit.io | user: alice | nonce: ' + nonce);
 		expect(lc.loginMessage('alice', nonce)).not.toMatch(/[\r\n]/);
 	});
-	test('the legacy format is the old three-line message', () => {
-		expect(lc.legacyLoginMessage('alice', nonce)).toBe('Log in to actifit.io\nuser: alice\nnonce: ' + nonce);
-	});
-	test('a signature over one format does not verify as the other', () => {
-		const legacy = lc.legacyLoginMessage('alice', nonce);
+	test('a signature over the retired multi-line message does not verify', () => {
+		const legacy = 'Log in to actifit.io\nuser: alice\nnonce: ' + nonce;
 		expect(lc.verifyPostingSignature(account([[pub(keyA), 1]]), MSG, signDhive(keyA, legacy))).toBeNull();
 	});
 });

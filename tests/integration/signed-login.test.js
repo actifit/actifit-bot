@@ -179,14 +179,15 @@ const upd = (ts, keys, block) => [0, Object.assign({ timestamp: ts, op: ['accoun
 		expect(ch.body.message).toBe('Log in to actifit.io | user: alice | nonce: ' + ch.body.nonce);
 	});
 
-	test('a signature over the old multi-line message still logs in', async () => {
+	// The multi-line format was retired a few days after #292 (challenges live 2 minutes).
+	test('a signature over the old multi-line message is refused', async () => {
 		chain.alice = acct([OLD]);
 		history = [];
 		await db.collection('key_rotation_required').deleteMany({});
 		const ch = await request(app).post('/loginChallenge').send({ username: 'alice' });
 		const legacy = 'Log in to actifit.io\nuser: alice\nnonce: ' + ch.body.nonce;
 		const r = await request(app).post('/loginVerify').send({ username: 'alice', nonce: ch.body.nonce, signature: sign(OLD, legacy), method: 'keychain' });
-		expect(r.status).toBe(200);
+		expect(r.status).toBe(403);
 	});
 
 	test('flagged, key not changed: login works with a notice, flag kept', async () => {
