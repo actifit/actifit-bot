@@ -293,7 +293,9 @@ async function resolveDueChallenges(db, opts = {}) {
 	// Roll a resolved recurring default into its next window ONCE. Guarded by a
 	// `recurred_to` marker on the resolution record (robust even if the tailer hasn't
 	// yet indexed the new challenge), plus a belt-and-suspenders check that the next
-	// id doesn't already exist. Returns true when it broadcast a next round.
+	// id doesn't already exist. Returns true when it broadcast a next round. A failed
+	// broadcast counts in `failed`, so the sweep health alarm sees a series that is
+	// not rolling instead of it ending quietly.
 	const rollRecurrence = async (ch) => {
 		if (!broadcast || !isRecurringDefault(ch, officialAccount)) return false;
 		const marker = await resolutionsC.findOne({ challenge_id: ch.id });
@@ -309,11 +311,14 @@ async function resolveDueChallenges(db, opts = {}) {
 		// able to make the series look already rolled and stop it.
 		const siblings = (await challengesC.find({ parent_id: base }).toArray())
 			.filter((s) => isOfficialDoc(s, officialAccount));
-		const alreadyRolled = next && (
-			siblings.some((s) => s.id === next.id) ||
-			siblings.some((s) => s.window && Date.parse(s.window.start) >= Date.parse(ch.window.end))
-		);
-		if (!next || alreadyRolled) return false;
+		if (!next) return false;
+		const successor = siblings.find((s) => s.id === next.id) ||
+			siblings.find((s) => s.window && Date.parse(s.window.start) >= Date.parse(ch.window.end));
+		if (successor) {
+			// record the successor, so roll recovery stops rechecking this round
+			await resolutionsC.updateOne({ challenge_id: ch.id }, { $set: { recurred_to: successor.id } });
+			return false;
+		}
 		// Validate before broadcasting: the indexer would reject an invalid op
 		// (e.g. a legacy scoring.metric no longer accepted), but only AFTER it
 		// is on chain and recurred_to is set, silently ending the series.
@@ -329,6 +334,7 @@ async function resolveDueChallenges(db, opts = {}) {
 			log(`arena resolve: rolled ${ch.id} -> ${next.id}`);
 			return true;
 		} catch (e) {
+			failed++;
 			log(`arena resolve: recurrence ${ch.id} failed: ${e && e.message}`);
 			return false;
 		}
@@ -537,15 +543,18 @@ async function resolveDueChallenges(db, opts = {}) {
 	// silently ends (def_monthly_liveops, 2026-12-22). Retry the roll for recently
 	// settled official rounds whose resolution has no recurred_to. rollRecurrence
 	// applies the same guards, so a round that has a successor is left alone.
+	// `recovered` counts rolls made here; each is also counted in `recurred`.
 	if (broadcast) {
 		const sinceMs = nowMs - ROLL_RECOVERY_LOOKBACK_MS;
+		// window.end is stored as an ISO string, so the range compares as text; the
+		// filter keeps the scan to recent rounds however many settled rounds exist.
 		const settledOfficial = await challengesC
-			.find({ state: 'settled', origin_tier: 'official', created_by: officialAccount })
+			.find({ state: 'settled', origin_tier: 'official', created_by: officialAccount, 'window.end': { $gte: new Date(sinceMs).toISOString() } })
 			.sort({ 'window.end': -1 })
 			.limit(ROLL_RECOVERY_SCAN)
 			.toArray();
 		for (const ch of settledOfficial) {
-			if (!hasWindow(ch.window) || Date.parse(ch.window.end) < sinceMs) continue;
+			if (!hasWindow(ch.window)) continue;
 			try {
 				if (await rollRecurrence(ch)) recovered++;
 			} catch (e) {

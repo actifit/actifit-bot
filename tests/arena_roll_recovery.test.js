@@ -60,7 +60,10 @@ describe('resolveDueChallenges roll recovery', () => {
 	test('a failed roll broadcast is retried on the next sweep', async () => {
 		const db = seed();
 		const down = collect(true);
-		expect((await sweep(db, down.broadcastOp)).recovered).toBe(0);
+		const first = await sweep(db, down.broadcastOp);
+		expect(first.recovered).toBe(0);
+		// counted as a failure, so the sweep health alarm sees it
+		expect(first.failed).toBe(1);
 		const up = collect();
 		expect((await sweep(db, up.broadcastOp)).recovered).toBe(1);
 		expect(up.sent.filter((o) => o.op === 'challenge_create')).toHaveLength(1);
@@ -73,6 +76,52 @@ describe('resolveDueChallenges roll recovery', () => {
 		const res = await sweep(db, broadcastOp);
 		expect(res.recovered).toBe(0);
 		expect(sent.find((o) => o.op === 'challenge_create')).toBeFalsy();
+		// the successor is recorded, so later sweeps stop rechecking this round
+		const marker = await db.collection('challenge_resolutions').findOne({ challenge_id: 'def_monthly_liveops@2026-11-22' });
+		expect(marker.recurred_to).toBe('def_monthly_liveops@2026-12-22');
+	});
+
+	test('the stuck round is found behind more settled rounds than the scan limit', async () => {
+		const old = Array.from({ length: 250 }, (_, i) => ({
+			id: 'def_daily_focus@old' + i, parent_id: 'def_daily_focus', origin_tier: 'official', created_by: 'actifit',
+			state: 'settled', type: 'daily_focus', recurrence: 'Daily',
+			window: { start: new Date(Date.parse('2026-09-01T00:00:00Z') + i * 3600000).toISOString(), end: new Date(Date.parse('2026-09-02T00:00:00Z') + i * 3600000).toISOString(), tz: 'UTC' },
+		}));
+		const db = seed({ challenges: [...old, monthly()] });
+		const { sent, broadcastOp } = collect();
+		expect((await sweep(db, broadcastOp)).recovered).toBe(1);
+		expect(sent.filter((o) => o.op === 'challenge_create').map((o) => o.id)).toEqual(['def_monthly_liveops@2026-12-22']);
+	});
+
+	test('two stuck rounds of one series roll once, from the newest', async () => {
+		const older = monthly({ id: 'def_monthly_liveops@2026-10-23', window: { start: '2026-10-23T13:06:00.000Z', end: '2026-11-22T13:06:00.000Z', tz: 'UTC' } });
+		for (const order of [[older, monthly()], [monthly(), older]]) {
+			const db = seed({ challenges: order, resolutions: [{ challenge_id: older.id, settle_trx: 'a' }, { challenge_id: 'def_monthly_liveops@2026-11-22', settle_trx: 'b' }] });
+			const { sent, broadcastOp } = collect();
+			await sweep(db, broadcastOp);
+			expect(sent.filter((o) => o.op === 'challenge_create').map((o) => o.id)).toEqual(['def_monthly_liveops@2026-12-22']);
+		}
+	});
+
+	test('a settled round with no window is skipped without counting a failure', async () => {
+		const db = seed({ challenges: [monthly({ window: undefined })] });
+		const { sent, broadcastOp } = collect();
+		const res = await sweep(db, broadcastOp);
+		expect([res.recovered, res.failed, sent.length]).toEqual([0, 0, 0]);
+	});
+
+	test('a read error on one round counts as failed and the next round is still recovered', async () => {
+		const weekly = { id: 'def_weekly_top_n@2026-12-14', parent_id: 'def_weekly_top_n', origin_tier: 'official', created_by: 'actifit',
+			state: 'settled', type: 'top_n', recurrence: 'Weekly', window: { start: '2026-12-14T00:00:00.000Z', end: '2026-12-21T00:00:00.000Z', tz: 'UTC' } };
+		const db = seed({ challenges: [monthly(), weekly], resolutions: [{ challenge_id: monthly().id, settle_trx: 'a' }, { challenge_id: weekly.id, settle_trx: 'b' }] });
+		const res0 = db.collection('challenge_resolutions');
+		const findOne = res0.findOne;
+		res0.findOne = jest.fn((q) => (q && q.challenge_id === monthly().id ? Promise.reject(new Error('db blip')) : findOne(q)));
+		const { sent, broadcastOp } = collect();
+		const res = await sweep(db, broadcastOp);
+		expect(res.failed).toBe(1);
+		expect(res.recovered).toBe(1);
+		expect(sent.filter((o) => o.op === 'challenge_create').map((o) => o.parent_id)).toEqual(['def_weekly_top_n']);
 	});
 
 	test('a round that already rolled, has no resolution, is too old, or is not official is left alone', async () => {
