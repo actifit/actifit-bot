@@ -263,7 +263,7 @@ describe('routine_sessions check-in status', () => {
 	function seed() {
 		const db = createMockDb();
 		const h = HOLD();
-		db.collection('challenges').__seed([{ id: 'def_hold_strong', state: 'active', scoring: h.scoring, window: h.window, schedule: h.schedule }]);
+		db.collection('challenges').__seed([{ id: 'def_hold_strong', origin_tier: 'official', created_by: 'actifit', state: 'active', scoring: h.scoring, window: h.window, schedule: h.schedule }]);
 		db.collection('challenge_participants').__seed([{ challenge_id: 'def_hold_strong', entity: 'bob', state: 'enrolled' }]);
 		db.collection('routine_completions').__seed(['2027-01-04', '2027-01-06', '2027-01-08', '2027-01-11'].map((d) =>
 			({ challenge_id: 'def_hold_strong', entity: 'bob', day: d, at: new Date(`${d}T09:00:00Z`) })));
@@ -307,7 +307,7 @@ describe('Hold Strong is a one-off; recurring routine challenges keep routine + 
 	});
 
 	test('a rolled scheduled challenge keeps routine_id and recounts its sessions for the new window', () => {
-		const ch = { ...HOLD(), state: 'settled', recurrence: 'Monthly' };
+		const ch = { ...HOLD(), state: 'settled', recurrence: 'Monthly', created_by: 'actifit' }; // as indexed
 		ch.window = { start: '2027-01-04T00:00:00.000Z', end: '2027-02-01T00:00:00.000Z', tz: 'UTC' };
 		const next = jobs.nextOccurrence(ch, Date.parse('2027-02-01T00:00:01Z'));
 		expect(next.routine_id).toBe('hold_strong_v1');
@@ -345,7 +345,7 @@ describe('review fixes (#210 round 1)', () => {
 		const h = HOLD();
 		const seedDb = (window) => {
 			const db = createMockDb();
-			db.collection('challenges').__seed([{ id: 'def_hold_strong', state: 'active', title: 'Hold Strong', origin_tier: 'official', visibility: 'public',
+			db.collection('challenges').__seed([{ id: 'def_hold_strong', created_by: 'actifit', state: 'active', title: 'Hold Strong', origin_tier: 'official', visibility: 'public',
 				scoring: h.scoring, schedule: h.schedule, window }]);
 			db.collection('challenge_participants').__seed([{ challenge_id: 'def_hold_strong', entity: 'bob', state: 'enrolled' }]);
 			return db;

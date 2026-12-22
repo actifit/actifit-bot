@@ -399,6 +399,14 @@ async function indexArenaOp(db, chainOp, opts = {}) {
 			if (typeof op.id === 'string' && op.id.indexOf('def_') === 0 && signer !== officialAccount) {
 				return { ok: false, reason: 'the def_ id namespace is reserved for the official account' };
 			}
+			// The same reservation applies to parent_id. A def_* parent is what makes a
+			// challenge a member of an official series: the recurrence roller re-broadcasts
+			// it as @actifit (origin_tier 'official') and the series roster/badges group by
+			// it. Without this a friendly challenge could adopt e.g. def_monthly_liveops as
+			// its parent and be rolled into an official, AFIT-paying round.
+			if (typeof op.parent_id === 'string' && op.parent_id.indexOf('def_') === 0 && signer !== officialAccount) {
+				return { ok: false, reason: 'a def_ parent_id is reserved for the official account' };
+			}
 			// Idempotency FIRST: an already-indexed op must re-tail as a clean no-op
 			// regardless of the signer's CURRENT tier. The tier gate is a live lookup
 			// (isModerator now), so running it before this check would make a re-tail

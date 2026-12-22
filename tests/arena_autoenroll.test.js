@@ -44,17 +44,19 @@ function seed(overrides = {}) {
 		tz: 'UTC',
 	});
 
+	// the official account that created the series (I7 test overrides it)
+	const creator = overrides.creator || 'actifit';
 	db.collection('challenges').__seed([
 		{
-			id: 'def_daily_focus', state: 'settled', type: 'daily_focus', recurrence: 'Daily',
+			id: 'def_daily_focus', origin_tier: 'official', created_by: creator, state: 'settled', type: 'daily_focus', recurrence: 'Daily',
 			window: win('2026-09-23T13:06:00Z', 1), participants_kind: 'user',
 		},
 		{
-			id: 'def_daily_focus@2026-09-25', state: 'settled', type: 'daily_focus', recurrence: 'Daily',
+			id: 'def_daily_focus@2026-09-25', origin_tier: 'official', created_by: creator, state: 'settled', type: 'daily_focus', recurrence: 'Daily',
 			parent_id: 'def_daily_focus', window: win('2026-09-25T13:06:00Z', 1), participants_kind: 'user',
 		},
 		{
-			id: 'def_daily_focus@2026-09-26', state: 'open', type: 'daily_focus', recurrence: 'Daily',
+			id: 'def_daily_focus@2026-09-26', origin_tier: 'official', created_by: creator, state: 'open', type: 'daily_focus', recurrence: 'Daily',
 			parent_id: 'def_daily_focus', window: win('2026-09-27T13:06:00Z', 1), participants_kind: 'user',
 			...(overrides.target || {}),
 		},
@@ -175,9 +177,11 @@ describe('arena_jobs.autoEnrollRecurrences', () => {
 	// exclusion was dead code. The creator is `created_by`; the authoritative funder
 	// list is `pools.funders` / `sponsor_id`, reached via the challenge's `pool_ref`.
 	test('the creator of a challenge is never carried in (I7, via created_by)', async () => {
-		const db = seed({ target: { created_by: 'rajpootg' } });
+		// Only an official document rolls, so the creator here is the official account
+		// itself (configured as rajpootg), who is also a past participant.
+		const db = seed({ creator: 'rajpootg' });
 		const { sent, fn } = collect();
-		await jobs.autoEnrollRecurrences(db, { asOf: NOW, broadcastOp: fn });
+		await jobs.autoEnrollRecurrences(db, { asOf: NOW, broadcastOp: fn, officialAccount: 'rajpootg' });
 		expect(sent[0].entities).toEqual(['thepavsalford']);
 	});
 
@@ -264,7 +268,7 @@ describe('arena_jobs.autoEnrollRecurrences', () => {
 	test('an empty carry-forward set is marked done and broadcasts nothing', async () => {
 		const db = createMockDb();
 		db.collection('challenges').__seed([
-			{ id: 'def_x@2026-09-26', state: 'open', type: 'daily_focus', recurrence: 'Daily', parent_id: 'def_x', window: { start: '2026-09-27T13:06:00Z', end: '2026-09-28T13:06:00Z' }, participants_kind: 'user' },
+			{ id: 'def_x@2026-09-26', origin_tier: 'official', created_by: 'actifit', state: 'open', type: 'daily_focus', recurrence: 'Daily', parent_id: 'def_x', window: { start: '2026-09-27T13:06:00Z', end: '2026-09-28T13:06:00Z' }, participants_kind: 'user' },
 		]);
 		db.collection('challenge_participants').__seed([]);
 		db.collection('verified_posts').__seed([]);
@@ -283,8 +287,8 @@ describe('arena_jobs.autoEnrollRecurrences', () => {
 	test('a roster larger than one op is split into chunks', async () => {
 		const db = createMockDb();
 		db.collection('challenges').__seed([
-			{ id: 'def_big', state: 'settled', type: 'daily_focus', recurrence: 'Daily', window: { start: '2026-09-25T13:06:00Z', end: '2026-09-26T13:06:00Z' }, participants_kind: 'user' },
-			{ id: 'def_big@2026-09-26', state: 'open', type: 'daily_focus', recurrence: 'Daily', parent_id: 'def_big', window: { start: '2026-09-27T13:06:00Z', end: '2026-09-28T13:06:00Z' }, participants_kind: 'user' },
+			{ id: 'def_big', origin_tier: 'official', created_by: 'actifit', state: 'settled', type: 'daily_focus', recurrence: 'Daily', window: { start: '2026-09-25T13:06:00Z', end: '2026-09-26T13:06:00Z' }, participants_kind: 'user' },
+			{ id: 'def_big@2026-09-26', origin_tier: 'official', created_by: 'actifit', state: 'open', type: 'daily_focus', recurrence: 'Daily', parent_id: 'def_big', window: { start: '2026-09-27T13:06:00Z', end: '2026-09-28T13:06:00Z' }, participants_kind: 'user' },
 		]);
 		const n = jobs.AUTO_ENROLL_CHUNK + 5;
 		const users = Array.from({ length: n }, (_, i) => `u${String(i).padStart(4, '0')}`);
@@ -316,9 +320,9 @@ describe('arena_jobs.autoEnrollRecurrences', () => {
 	test('the roster is capped, keeping the most recently active candidates', async () => {
 		const db = createMockDb();
 		db.collection('challenges').__seed([
-			{ id: 'def_c', state: 'settled', type: 'daily_focus', recurrence: 'Daily', participants_kind: 'user',
+			{ id: 'def_c', origin_tier: 'official', created_by: 'actifit', state: 'settled', type: 'daily_focus', recurrence: 'Daily', participants_kind: 'user',
 			  window: { start: '2026-09-25T13:00:00Z', end: '2026-09-26T13:00:00Z' } },
-			{ id: 'def_c@2026-09-27', state: 'open', type: 'daily_focus', recurrence: 'Daily', parent_id: 'def_c', participants_kind: 'user',
+			{ id: 'def_c@2026-09-27', origin_tier: 'official', created_by: 'actifit', state: 'open', type: 'daily_focus', recurrence: 'Daily', parent_id: 'def_c', participants_kind: 'user',
 			  window: { start: '2026-09-27T13:00:00Z', end: '2026-09-28T13:00:00Z' } },
 		]);
 		db.collection('challenge_participants').__seed([
@@ -420,7 +424,7 @@ describe('the enroll op autoEnrollRecurrences emits is accepted by the indexer',
 
 		const db = createMockDb();
 		db.collection('challenges').__seed([
-			{ id: 'def_daily_focus@2026-09-26', state: 'open', type: 'daily_focus', participants_kind: 'user' },
+			{ id: 'def_daily_focus@2026-09-26', origin_tier: 'official', created_by: 'actifit', state: 'open', type: 'daily_focus', participants_kind: 'user' },
 		]);
 		db.collection('challenge_participants').__seed([]);
 
