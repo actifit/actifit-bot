@@ -188,6 +188,9 @@ const upd = (ts, keys, block) => [0, Object.assign({ timestamp: ts, op: ['accoun
 		const legacy = 'Log in to actifit.io\nuser: alice\nnonce: ' + ch.body.nonce;
 		const r = await request(app).post('/loginVerify').send({ username: 'alice', nonce: ch.body.nonce, signature: sign(OLD, legacy), method: 'keychain' });
 		expect(r.status).toBe(403);
+		// the refused attempt used the challenge up: a valid one-line signature cannot retry it
+		const retry = await request(app).post('/loginVerify').send({ username: 'alice', nonce: ch.body.nonce, signature: sign(OLD, ch.body.message), method: 'keychain' });
+		expect(retry.status).toBe(403);
 	});
 
 	test('flagged, key not changed: login works with a notice, flag kept', async () => {

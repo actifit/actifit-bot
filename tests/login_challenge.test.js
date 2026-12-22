@@ -30,9 +30,10 @@ describe('loginMessage', () => {
 		expect(lc.loginMessage('alice', nonce)).toBe('Log in to actifit.io | user: alice | nonce: ' + nonce);
 		expect(lc.loginMessage('alice', nonce)).not.toMatch(/[\r\n]/);
 	});
-	test('a signature over the retired multi-line message does not verify', () => {
+	test('a signature over the retired multi-line message does not verify as the login message', () => {
+		// what /loginVerify checks: the one-line message for the same user and nonce
 		const legacy = 'Log in to actifit.io\nuser: alice\nnonce: ' + nonce;
-		expect(lc.verifyPostingSignature(account([[pub(keyA), 1]]), MSG, signDhive(keyA, legacy))).toBeNull();
+		expect(lc.verifyPostingSignature(account([[pub(keyA), 1]]), lc.loginMessage('alice', nonce), signDhive(keyA, legacy))).toBeNull();
 	});
 });
 
