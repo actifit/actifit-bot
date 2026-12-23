@@ -13,6 +13,7 @@ const adReward = require('./ad_reward');
 const badges = require('./badges');
 const gadgetRules = require('./gadget_rules');
 const gadgetExtras = require('./gadget_extras');
+const cosmetics = require('./cosmetics');
 const badgeClaims = require('./badge_claims');
 const threespeakUpload = require('./threespeak_upload');
 const aiProxy = require('./ai_proxy');
@@ -7823,6 +7824,18 @@ app.get("/activeGadgets", async function(req, res) {
 					]).toArray();
   console.log(gadget_match);
   res.send(gadget_match);
+});
+
+// Cosmetics a user shows now (Snow Globe frame). Public read; a bare array, [] for an unknown
+// user or none, never a 404 (Android v0.18.1 reads this shape on Profile and Share).
+const cosmeticsReadRateLimit = rateLimit({ windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
+app.get('/activeCosmetics/:user', cosmeticsReadRateLimit, async function(req, res) {
+	try {
+		res.json(await cosmetics.activeCosmetics(db, req.params.user));
+	} catch (err) {
+		console.error('activeCosmetics failed', err && err.message);
+		res.status(500).json([]);
+	}
 });
 
 app.get("/nonConsumedGadgetsByUser/:user", async function(req, res) {
