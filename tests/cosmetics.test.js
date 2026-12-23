@@ -13,12 +13,13 @@ describe('cosmetics', () => {
 		expect(await cos.activeCosmetics(db, 'alice', NOW)).toEqual([{ id: 'snow_globe', kind: 'frame', until: '2027-01-06T00:00:00.000Z' }]);
 	});
 
-	test('active copies and @-prefixed rows count; consumed copies and friend boosts do not', async () => {
+	test('bought, active and used-up copies and @-prefixed rows count; friend boosts and other statuses do not', async () => {
 		const db = seed([globe()], [{ user: '@bob', gadget: 'p-globe', status: 'active' }, { user: 'carol', gadget: 'p-globe', status: 'consumed' },
-			{ user: 'erin', benefic: 'dave', gadget: 'p-globe', status: 'active' }]);
+			{ user: 'erin', benefic: 'dave', gadget: 'p-globe', status: 'active' }, { user: 'frank', gadget: 'p-globe', status: 'placed' }]);
 		expect((await cos.activeCosmetics(db, 'bob', NOW)).map((c) => c.id)).toEqual(['snow_globe']);
-		expect(await cos.activeCosmetics(db, 'carol', NOW)).toEqual([]);
+		expect((await cos.activeCosmetics(db, 'carol', NOW)).map((c) => c.id)).toEqual(['snow_globe']);
 		expect(await cos.activeCosmetics(db, 'dave', NOW)).toEqual([]);
+		expect(await cos.activeCosmetics(db, 'frank', NOW)).toEqual([]);
 	});
 
 	test('a cosmetic past, at, or without a valid cosmetic_until does not show', async () => {

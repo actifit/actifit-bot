@@ -2,7 +2,8 @@
 /*
  * Cosmetics (holiday 2026 part 2: the Snow Globe frame). A product with
  * `cosmetic: { kind: 'frame', id: 'snow_globe' }` and `cosmetic_until` shows its cosmetic
- * while the user holds a copy (own row, status bought or active) and now < cosmetic_until. Cosmetics
+ * from the moment the user owns a copy (own row: bought, active, or used up by the voter) until
+ * cosmetic_until, so switching the gadget on never ends the frame early (owner, 2026-12-23). Cosmetics
  * never change rewards.
  *
  * GET /activeCosmetics/:user answers a bare array, the shape Android v0.18.1 already reads:
@@ -15,7 +16,7 @@ const { parseDate } = require('./gadget_rules');
 const { giftFriend: hiveAccount } = require('./gadget_extras');
 
 const COSMETIC_ID = /^[a-z0-9_]{1,40}$/;
-const HELD = ['bought', 'active'];
+const HELD = ['bought', 'active', 'consumed'];
 
 // The cosmetic a product carries, while it still shows at nowMs; else null.
 function productCosmetic(product, nowMs) {

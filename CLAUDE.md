@@ -291,8 +291,9 @@ Keep `level` on any new requirement item: Android v0.18.0 reads it on items it d
 and without it the whole market list fails to load.
 
 Cosmetics (`cosmetics.js`, Snow Globe frame): a product with `cosmetic: {kind: 'frame', id}` and
-`cosmetic_until` shows while the user holds a copy (status bought or active, own rows only, not
-`benefic`) and now < `cosmetic_until`. `GET /activeCosmetics/:user` is public and answers a BARE
+`cosmetic_until` shows from the moment the user owns a copy (status bought, active or consumed: own
+rows only, not `benefic`) until `cosmetic_until`, so a copy the voter used up keeps the frame (owner,
+2026-12-23). `GET /activeCosmetics/:user` is public and answers a BARE
 array `[{id, kind, until}]` (ISO until), `[]` for an unknown/malformed user or none, never a 404:
 Android v0.18.1 reads that shape. Cosmetics never change rewards.
 
