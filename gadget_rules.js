@@ -48,6 +48,8 @@ function parseDate(v) {
 // Whether the product is on sale at nowMs. Never touches the DB.
 function saleCheck(product, nowMs) {
 	if (!product || product.active !== true) return fail('inactive');
+	// a reward-only gadget (Sleigh Bell, Spotlight Star) is given, never sold, whatever its dates
+	if (product.reward_only === true) return fail('no_sale_window');
 	const start = parseDate(product.sale_start);
 	const end = parseDate(product.sale_end);
 	if (Number.isNaN(start) || Number.isNaN(end)) {

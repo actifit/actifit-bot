@@ -297,6 +297,20 @@ rows only, not `benefic`) until `cosmetic_until`, so a copy the voter used up ke
 array `[{id, kind, until}]` (ISO until), `[]` for an unknown/malformed user or none, never a 404:
 Android v0.18.1 reads that shape. Cosmetics never change rewards.
 
+Reward-only gadgets (`reward_only: true`, e.g. Sleigh Bell, Spotlight Star) are given, never sold:
+`saleCheck` refuses them as `no_sale_window` whatever their dates. A granted copy is a normal
+user_gadgets row with `source: 'reward'`, `reward`, `reward_ref` and a unique `reward_key` (partial
+index `reward_key_unique`), active when the user is under the cap with no active copy (under their
+gadget-activate lock; busy = bought). Sleigh Bell (`invite_rewards.js`, resolve tick on api2): an
+account created on or after `sleigh_bell_since` (2026-12-23) whose signup row names a `referrer` or
+`earned_code_owner` gets one on its FIRST finish of an official, public, individual round with a
+verified score (never a check-in round), settled on chain; the inviter gets one too, at most
+`sleigh_bell_max_per_inviter_month` (3) per UTC month of the round's end. Once per invitee ever
+(`invite_rewards`, _id = invitee), each round once (`invite_reward_rounds`), slots in
+`invite_reward_caps`. A banned, phishing-listed or excluded account on either side means neither
+gets one. Notice type `gadget_reward`, category `gadgets`. OFF: `sleigh_bell_enabled: true` and
+`sleigh_bell_product_id` (a reward_only product) in **api2**'s config.json, then `pm2 restart app`.
+
 Activation (`activationPlan`, before the signed transaction is used) refuses a gadget the user
 already has active, or listed twice (`already_active`): the voter consumes ONE active row per
 gadget, so a second active copy would boost twice. A copy the user BOUGHT of a gift_pair gadget needs a friend (`friend_required`); only a
