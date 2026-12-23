@@ -157,7 +157,22 @@ function createMockCollection(initialData = []) {
 function createCursor(results) {
   return {
     toArray: jest.fn(() => Promise.resolve([...results])),
-    sort: jest.fn(() => createCursor(results)),
+    // Sorts like MongoDB on top-level or dotted fields (undefined first when
+    // ascending), so a test can rely on .sort().limit() picking the right rows.
+    sort: jest.fn((spec) => {
+      const keys = Object.entries(spec || {});
+      const sorted = [...results].sort((a, b) => {
+        for (const [k, dir] of keys) {
+          const x = getPath(a, k), y = getPath(b, k);
+          if (x === y) continue;
+          if (x === undefined) return -dir;
+          if (y === undefined) return dir;
+          return (x < y ? -1 : 1) * dir;
+        }
+        return 0;
+      });
+      return createCursor(sorted);
+    }),
     limit: jest.fn((n) => createCursor(results.slice(0, n))),
     skip: jest.fn((n) => createCursor(results.slice(n))),
     count: jest.fn(() => Promise.resolve(results.length)),
@@ -172,6 +187,11 @@ function resolveField(doc, ref) {
   return ref;
 }
 
+/** Read a top-level or dotted ('window.end') field. */
+function getPath(doc, key) {
+  return key.split('.').reduce((o, k) => (o == null ? undefined : o[k]), doc);
+}
+
 /**
  * Simple query matcher supporting exact equality and $ operators.
  */
@@ -184,15 +204,15 @@ function matchQuery(doc, query) {
     }
     if (typeof query[key] === 'object' && query[key] !== null) {
       // Handle $ operators
-      if (query[key].$gte !== undefined && !(doc[key] >= query[key].$gte)) return false;
-      if (query[key].$lte !== undefined && !(doc[key] <= query[key].$lte)) return false;
-      if (query[key].$gt !== undefined && !(doc[key] > query[key].$gt)) return false;
-      if (query[key].$lt !== undefined && !(doc[key] < query[key].$lt)) return false;
-      if (query[key].$ne !== undefined && doc[key] === query[key].$ne) return false;
-      if (query[key].$in !== undefined && !query[key].$in.includes(doc[key])) return false;
-      if (query[key].$nin !== undefined && query[key].$nin.includes(doc[key])) return false;
+      if (query[key].$gte !== undefined && !(getPath(doc, key) >= query[key].$gte)) return false;
+      if (query[key].$lte !== undefined && !(getPath(doc, key) <= query[key].$lte)) return false;
+      if (query[key].$gt !== undefined && !(getPath(doc, key) > query[key].$gt)) return false;
+      if (query[key].$lt !== undefined && !(getPath(doc, key) < query[key].$lt)) return false;
+      if (query[key].$ne !== undefined && getPath(doc, key) === query[key].$ne) return false;
+      if (query[key].$in !== undefined && !query[key].$in.includes(getPath(doc, key))) return false;
+      if (query[key].$nin !== undefined && query[key].$nin.includes(getPath(doc, key))) return false;
       if (query[key].$exists !== undefined) {
-        const hasKey = doc[key] !== undefined;
+        const hasKey = getPath(doc, key) !== undefined;
         if (query[key].$exists && !hasKey) return false;
         if (!query[key].$exists && hasKey) return false;
       }
@@ -208,7 +228,7 @@ function matchQuery(doc, query) {
         }
       }
     } else {
-      if (doc[key] !== query[key]) return false;
+      if (getPath(doc, key) !== query[key]) return false;
     }
   }
   return true;
