@@ -96,7 +96,8 @@ function ensureIndexes(db) {
 
 /**
  * Gives `user` one copy of the product, keyed on rewardKey (a repeat never makes a second).
- * true when this call made it.
+ * true when this call made it. Shared with other reward gadgets (spotlight_star.js): o.reward,
+ * o.noticeText(product, ref, active) and o.label override the Sleigh Bell defaults.
  */
 async function grantCopy(db, product, user, rewardKey, ref, o, both = true) {
 	if (await db.collection('user_gadgets').findOne({ reward_key: rewardKey }, { projection: { _id: 1 } })) return false;
@@ -117,7 +118,7 @@ async function grantCopy(db, product, user, rewardKey, ref, o, both = true) {
 				status: active ? 'active' : 'bought',
 				span: parseInt(product.benefits.time_span), span_unit: product.benefits.time_unit,
 				consumed: 0, posts_consumed: [], date_bought: now, last_updated: now,
-				source: 'reward', reward: REWARD, reward_ref: ref,
+				source: 'reward', reward: o.reward || REWARD, reward_ref: ref,
 				note: 'Reward: ' + product.name + ' Level ' + product.level,
 			},
 		}, { upsert: true });
@@ -130,9 +131,10 @@ async function grantCopy(db, product, user, rewardKey, ref, o, both = true) {
 	}
 	if (o.notify) {
 		try {
-			await o.notify(user, noticeText(product, ref, active, both), 'https://actifit.io/market');
+			const text = o.noticeText ? o.noticeText(product, ref, active) : noticeText(product, ref, active, both);
+			await o.notify(user, text, 'https://actifit.io/market');
 		} catch (e) {
-			o.log('sleigh bell: notice to ' + user + ' failed: ' + (e && e.message));
+			o.log((o.label || 'sleigh bell') + ': notice to ' + user + ' failed: ' + (e && e.message));
 		}
 	}
 	return true;
@@ -263,6 +265,6 @@ async function sweepRound(db, product, res, sinceMs, o, summary) {
 function resetForTests() { indexes = null; }
 
 module.exports = {
-	REWARD, DEFAULTS, optionsFromConfig, qualifies, inviterOf, monthOf, noticeText,
-	reserveSlot, grantCopy, runInviteRewards, resetForTests,
+	REWARD, DEFAULTS, isOn, accountKey, optionsFromConfig, qualifies, inviterOf, monthOf, noticeText,
+	reserveSlot, grantCopy, rewardProduct, ensureIndexes, runInviteRewards, resetForTests,
 };
