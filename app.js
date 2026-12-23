@@ -2860,6 +2860,8 @@ app.get('/notificationTypes/', async function (req, res) {
 	if (!types.some((t) => t && t.category === 'arena')) types.push({ category: 'arena', name: 'Arena' });
 	// badge claim reminders (badge_claims.js) use 'badges'
 	if (!types.some((t) => t && t.category === 'badges')) types.push({ category: 'badges', name: 'Badges' });
+	// gadget notices (gifts, Sleigh Bell and other reward copies, purchases) use 'market'
+	if (!types.some((t) => t && t.category === 'market')) types.push({ category: 'market', name: 'Market' });
 	res.send(types);
 });
 
