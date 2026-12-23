@@ -290,6 +290,12 @@ Challenge', level: 1, count: 1}` needs a finish of `product.arena_requirement.ch
 Keep `level` on any new requirement item: Android v0.18.0 reads it on items it does not know,
 and without it the whole market list fails to load.
 
+Cosmetics (`cosmetics.js`, Snow Globe frame): a product with `cosmetic: {kind: 'frame', id}` and
+`cosmetic_until` shows while the user holds a copy (status bought or active, own rows only, not
+`benefic`) and now < `cosmetic_until`. `GET /activeCosmetics/:user` is public and answers a BARE
+array `[{id, kind, until}]` (ISO until), `[]` for an unknown/malformed user or none, never a 404:
+Android v0.18.1 reads that shape. Cosmetics never change rewards.
+
 Activation (`activationPlan`, before the signed transaction is used) refuses a gadget the user
 already has active, or listed twice (`already_active`): the voter consumes ONE active row per
 gadget, so a second active copy would boost twice. A copy the user BOUGHT of a gift_pair gadget needs a friend (`friend_required`); only a

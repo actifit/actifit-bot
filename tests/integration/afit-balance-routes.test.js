@@ -350,6 +350,21 @@ const pub = (k) => k.createPublic().toString();
 				expect((await request(app).get('/productBuyCheck/alice/' + p._id)).body).toEqual({ ok: false, reason: 'invalid', error: 'Product price is not valid' });
 			});
 
+			test('/activeCosmetics answers a bare array: the held Snow Globe while it shows, [] for anyone else', async () => {
+				const globe = gadget({ name: 'Snow Globe', cosmetic: { kind: 'frame', id: 'snow_globe' }, cosmetic_until: '2099-01-06T00:00:00Z' });
+				const gone = gadget({ name: 'Old Globe', cosmetic: { kind: 'frame', id: 'old_globe' }, cosmetic_until: '2020-01-01T00:00:00Z' });
+				await db.collection('products').insertMany([globe, gone]);
+				await db.collection('user_gadgets').insertMany([{ user: 'alice', gadget: globe._id, status: 'bought' }, { user: 'alice', gadget: gone._id, status: 'active' },
+					{ user: 'carol', gadget: globe._id, status: 'consumed' }]);
+				const r = await request(app).get('/activeCosmetics/alice').set('X-Forwarded-For', ip());
+				expect(r.status).toBe(200);
+				expect(r.body).toEqual([{ id: 'snow_globe', kind: 'frame', until: '2099-01-06T00:00:00.000Z' }]);
+				for (const u of ['carol', 'nobody', '@ALICE.', 'x']) {
+					const e = await request(app).get('/activeCosmetics/' + encodeURIComponent(u)).set('X-Forwarded-For', ip());
+					expect([e.status, e.body]).toEqual([200, []]);
+				}
+			});
+
 			test('/productBuyCheck answers with the same rules', async () => {
 				const p = gadget({ count: 0 });
 				await db.collection('products').insertOne(p);
