@@ -1624,6 +1624,7 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 							inviteRewards.optionsFromConfig(config),
 							{
 								isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+								blockListReady: () => phishingAccounts.isLoaded(),
 								lock: (u) => acquireUserLock('gadget-activate', u, 0),
 								notify: (u, text, url) => utils.sendNotification(db, u, 'actifit', 'gadget_reward', 'gadgets', text, url),
 								log: (m) => utils.log(m, 'arena'),

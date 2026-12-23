@@ -304,11 +304,14 @@ index `reward_key_unique`), active when the user is under the cap with no active
 gadget-activate lock; busy = bought). Sleigh Bell (`invite_rewards.js`, resolve tick on api2): an
 account created on or after `sleigh_bell_since` (2026-12-23) whose signup row names a `referrer` or
 `earned_code_owner` gets one on its FIRST finish of an official, public, individual round with a
-verified score (never a check-in round), settled on chain; the inviter gets one too, at most
+verified score (never a check-in round, never a daily round), settled on chain ("first" = first
+settled round the sweep sees, which looks back `sleigh_bell_lookback_days` (14): switch it on
+within that of `sleigh_bell_since`); the inviter gets one too, at most
 `sleigh_bell_max_per_inviter_month` (3) per UTC month of the round's end. Once per invitee ever
 (`invite_rewards`, _id = invitee), each round once (`invite_reward_rounds`), slots in
 `invite_reward_caps`. A banned, phishing-listed or excluded account on either side means neither
-gets one. Notice type `gadget_reward`, category `gadgets`. OFF: `sleigh_bell_enabled: true` and
+gets one, for good (the claim is marked refused). The sweep waits until the phishing list has
+loaded once. The product must be reward_only and never gift_pair. Notice type `gadget_reward`, category `gadgets`. OFF: `sleigh_bell_enabled: true` and
 `sleigh_bell_product_id` (a reward_only product) in **api2**'s config.json, then `pm2 restart app`.
 
 Activation (`activationPlan`, before the signed transaction is used) refuses a gadget the user

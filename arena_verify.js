@@ -380,6 +380,8 @@ async function ensureCompletionIndexes(db) {
 	return Promise.all([
 		c.createIndex({ challenge_id: 1, entity: 1, day: 1 }, { unique: true }),
 		c.createIndex({ challenge_id: 1, entity: 1, at: 1 }),
+		// the voter's "checked in on the report's day" lookup (Ember Streak boost_condition)
+		c.createIndex({ entity: 1, day: 1 }),
 	]);
 }
 

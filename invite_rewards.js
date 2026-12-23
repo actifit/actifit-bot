@@ -63,6 +63,8 @@ function optionsFromConfig(config = {}) {
 function qualifies(ch) {
 	if (!ch || !ch.id || (ch.participants_kind || 'user') !== 'user') return false;
 	if ((ch.visibility || 'public') !== 'public' || ch.origin_tier !== 'official') return false;
+	// a daily round is too cheap a finish for a reward that sock accounts could farm
+	if (arenaSpotlight.isDaily(ch)) return false;
 	return !arenaVerify.isSelfReportedMetric(ch.scoring && ch.scoring.metric);
 }
 
@@ -96,7 +98,7 @@ function ensureIndexes(db) {
  * Gives `user` one copy of the product, keyed on rewardKey (a repeat never makes a second).
  * true when this call made it.
  */
-async function grantCopy(db, product, user, rewardKey, ref, o) {
+async function grantCopy(db, product, user, rewardKey, ref, o, both = true) {
 	if (await db.collection('user_gadgets').findOne({ reward_key: rewardKey }, { projection: { _id: 1 } })) return false;
 	const lock = o.lock ? await o.lock(user) : null;
 	let active = false;
@@ -128,7 +130,7 @@ async function grantCopy(db, product, user, rewardKey, ref, o) {
 	}
 	if (o.notify) {
 		try {
-			await o.notify(user, noticeText(product, user, ref, active), 'https://actifit.io/market');
+			await o.notify(user, noticeText(product, ref, active, both), 'https://actifit.io/market');
 		} catch (e) {
 			o.log('sleigh bell: notice to ' + user + ' failed: ' + (e && e.message));
 		}
@@ -136,12 +138,13 @@ async function grantCopy(db, product, user, rewardKey, ref, o) {
 	return true;
 }
 
-function noticeText(product, user, ref, active) {
+// both: the inviter got one too (not when they were over their monthly cap)
+function noticeText(product, ref, active, both = true) {
 	const why = ref.startsWith('invitee:')
 		? '@' + ref.slice(8) + ', who you invited, finished their first Arena challenge.'
 		: 'You finished your first Arena challenge.';
 	const span = parseInt(product.benefits.time_span);
-	return why + ' You both get a ' + product.name + ': ' + (active
+	return why + (both ? ' You both get a ' : ' You get a ') + product.name + ': ' + (active
 		? 'it is active now, for your next ' + span + ' reports.'
 		: 'it is waiting in your gadgets, switch it on for your next ' + span + ' reports.');
 }
@@ -175,12 +178,12 @@ async function rewardInvitee(db, product, ch, finishMs, invitee, inviter, o) {
 		await claims.updateOne({ _id: invitee }, { $set: { refused: true } });
 		return 'refused';
 	}
-	await grantCopy(db, product, invitee, REWARD + ':self:' + invitee, ch.id, o);
 	let inviterOk = claim.inviter_slot;
 	if (inviterOk === undefined) {
 		inviterOk = await reserveSlot(db, claim.inviter, claim.month, invitee, o.maxPerInviterMonth);
 		await claims.updateOne({ _id: invitee }, { $set: { inviter_slot: inviterOk } });
 	}
+	await grantCopy(db, product, invitee, REWARD + ':self:' + invitee, ch.id, o, inviterOk);
 	if (inviterOk) await grantCopy(db, product, claim.inviter, REWARD + ':inviter:' + invitee, 'invitee:' + invitee, o);
 	return inviterOk ? 'both' : 'invitee_only';
 }
@@ -188,7 +191,8 @@ async function rewardInvitee(db, product, ch, finishMs, invitee, inviter, o) {
 async function rewardProduct(db, productId) {
 	if (typeof productId !== 'string' || !/^[0-9a-f]{24}$/.test(productId)) return null;
 	const p = await db.collection('products').findOne({ _id: new ObjectId(productId) });
-	if (!p || p.reward_only !== true || !p.benefits || !Number.isFinite(parseInt(p.benefits.time_span))) return null;
+	// never a gift_pair: switching a copy on with a friend would hand out a second free copy
+	if (!p || p.reward_only !== true || p.gift_pair === true || !p.benefits || !Number.isFinite(parseInt(p.benefits.time_span))) return null;
 	return p;
 }
 
@@ -203,6 +207,8 @@ async function runInviteRewards(db, opts = {}) {
 		since: DEFAULTS.since, exclude: new Set() }, opts);
 	const product = await rewardProduct(db, o.productId);
 	if (!product) return { ok: false, reason: 'sleigh_bell_product_id is not a reward_only product' };
+	// isBlocked fails open until the phishing list has loaded once: wait for it (next tick)
+	if (o.blockListReady && !o.blockListReady()) return { ok: true, waiting: 'phishing list not loaded yet' };
 	await ensureIndexes(db);
 	const sinceMs = Date.parse(o.since);
 	if (!Number.isFinite(sinceMs)) return { ok: false, reason: 'bad since' };
@@ -210,7 +216,8 @@ async function runInviteRewards(db, opts = {}) {
 	const banned = new Set((await db.collection('banned_accounts')
 		.find({ ban_status: 'active' }, { projection: { user: 1, _id: 0 } }).toArray())
 		.map((b) => accountKey(b && b.user)));
-	o.isRefused = async (u) => o.exclude.has(u) || banned.has(u) || !!(await o.isBlocked(u));
+	const exclude = new Set([...o.exclude].map(accountKey));
+	o.isRefused = async (u) => exclude.has(u) || banned.has(u) || !!(await o.isBlocked(u));
 
 	const recent = (await db.collection(RESOLUTIONS)
 		.find({ at: { $gte: new Date(fromMs).toISOString() }, settle_trx: { $exists: true } }).toArray())

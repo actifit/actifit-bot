@@ -20,6 +20,11 @@ describe('pure helpers', () => {
 		expect(ir.qualifies({ ...base, visibility: 'private' })).toBe(false);
 		expect(ir.qualifies({ ...base, participants_kind: 'team' })).toBe(false);
 		expect(ir.qualifies({ ...base, scoring: { metric: 'routine_completion' } })).toBe(false);
+		// daily rounds are too cheap a finish
+		expect(ir.qualifies({ ...base, recurrence: 'Daily' })).toBe(false);
+		expect(ir.qualifies({ ...base, id: 'def_daily_focus@2027-01-02' })).toBe(false);
+		expect(ir.qualifies({ ...base, window: { start: '2027-01-02T00:00:00Z', end: '2027-01-03T00:00:00Z' } })).toBe(false);
+		expect(ir.qualifies({ ...base, window: { start: '2027-01-02T00:00:00Z', end: '2027-01-09T00:00:00Z' } })).toBe(true);
 		expect(ir.qualifies(null)).toBe(false);
 	});
 
@@ -57,8 +62,11 @@ describe('pure helpers', () => {
 
 	test('notice text names the invitee for the inviter, never an amount of AFIT', () => {
 		const prod = { name: 'Sleigh Bell', benefits: { time_span: 5 } };
-		expect(ir.noticeText(prod, 'alice', 'invitee:newbie', true)).toMatch(/^@newbie, who you invited/);
-		expect(ir.noticeText(prod, 'newbie', 'c1', false)).toMatch(/waiting in your gadgets/);
+		expect(ir.noticeText(prod, 'invitee:newbie', true)).toMatch(/^@newbie, who you invited/);
+		expect(ir.noticeText(prod, 'c1', false)).toMatch(/You both get a Sleigh Bell: it is waiting in your gadgets/);
+		// the inviter was over their monthly cap: no "both"
+		expect(ir.noticeText(prod, 'c1', true, false)).toMatch(/You get a Sleigh Bell: it is active now/);
+		expect(ir.noticeText(prod, 'c1', true, false)).not.toMatch(/AFIT/);
 	});
 
 	test('runInviteRewards does nothing while off', async () => {
@@ -146,6 +154,9 @@ maybe('sweep against MongoDB', () => {
 		await settledRound(kids);
 		const s = await ir.runInviteRewards(db, opts());
 		expect(s).toMatchObject({ both: 3, invitee_only: 1 });
+		// the fourth invitee is not told "you both get" (alphabetical order: kidd is last)
+		expect(notices.find((x) => x[0] === 'kidd')[1]).toMatch(/ You get a /);
+		expect(notices.find((x) => x[0] === 'kida')[1]).toMatch(/ You both get a /);
 		const a = await rows('alice');
 		expect(a).toHaveLength(3);
 		// one active (no twin active copies); the rest wait as bought
@@ -192,8 +203,33 @@ maybe('sweep against MongoDB', () => {
 	});
 
 	test('refuses to run with a product that is not reward_only', async () => {
-		await db.collection('products').updateOne({ _id: productId }, { $set: { reward_only: false } });
+		await db.collection('products').updateOne({ _id: productId }, { $set: { reward_only: true, gift_pair: true } });
+		expect(await ir.runInviteRewards(db, opts())).toMatchObject({ ok: false });
+		await db.collection('products').updateOne({ _id: productId }, { $set: { reward_only: false, gift_pair: false } });
 		expect(await ir.runInviteRewards(db, opts())).toMatchObject({ ok: false });
 		expect(await ir.runInviteRewards(db, opts({ productId: 'nope' }))).toMatchObject({ ok: false });
+	});
+
+	test('waits (grants nothing, marks nothing) until the phishing list has loaded', async () => {
+		await signup('newbie', { referrer: 'alice' });
+		await settledRound(['newbie']);
+		expect(await ir.runInviteRewards(db, opts({ blockListReady: () => false }))).toMatchObject({ ok: true, waiting: expect.any(String) });
+		expect(await db.collection('user_gadgets').countDocuments({})).toBe(0);
+		expect(await db.collection('invite_reward_rounds').countDocuments({})).toBe(0);
+		expect(await ir.runInviteRewards(db, opts({ blockListReady: () => true }))).toMatchObject({ both: 1 });
+	});
+
+	test('excluded names match however they are written in config', async () => {
+		await signup('newbie', { referrer: 'alice' });
+		await settledRound(['newbie']);
+		await ir.runInviteRewards(db, opts({ exclude: new Set(['@Alice ']) }));
+		expect(await db.collection('user_gadgets').countDocuments({})).toBe(0);
+	});
+
+	test('a daily round finish gives nothing', async () => {
+		await signup('newbie', { referrer: 'alice' });
+		await settledRound(['newbie'], { recurrence: 'Daily' });
+		await ir.runInviteRewards(db, opts());
+		expect(await db.collection('user_gadgets').countDocuments({})).toBe(0);
 	});
 });

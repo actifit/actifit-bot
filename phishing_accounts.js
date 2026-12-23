@@ -124,9 +124,16 @@ function registerPhishingAccountsRoute(app, opts = {}) {
 	app.get('/phishingAccounts', ...mw, handler);
 }
 
+// Whether the list has been loaded at least once (isPhishingAccount fails open before that).
+function isLoaded() {
+	refreshIfDue();
+	return current.loadedAt > 0;
+}
+
 module.exports = {
 	registerPhishingAccountsRoute,
 	isPhishingAccount,
+	isLoaded,
 	_test: {
 		handler, currentAccounts, refreshIfDue,
 		reset: () => { current = freshState(); },
