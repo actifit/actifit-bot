@@ -290,6 +290,32 @@ Challenge', level: 1, count: 1}` needs a finish of `product.arena_requirement.ch
 Keep `level` on any new requirement item: Android v0.18.0 reads it on items it does not know,
 and without it the whole market list fails to load.
 
+Cosmetics (`cosmetics.js`, Snow Globe frame): a product with `cosmetic: {kind: 'frame', id}` and
+`cosmetic_until` shows from the moment the user owns a copy (status bought, active or consumed: own
+rows only, not `benefic`) until `cosmetic_until`, so a copy the voter used up keeps the frame (owner,
+2026-12-23). `GET /activeCosmetics/:user` is public and answers a BARE
+array `[{id, kind, until}]` (ISO until), `[]` for an unknown/malformed user or none, never a 404:
+Android v0.18.1 reads that shape. Cosmetics never change rewards.
+
+Reward-only gadgets (`reward_only: true`, e.g. Sleigh Bell, Spotlight Star) are given, never sold:
+`saleCheck` refuses them as `no_sale_window` whatever their dates. A granted copy is a normal
+user_gadgets row with `source: 'reward'`, `reward`, `reward_ref` and a unique `reward_key` (partial
+index `reward_key_unique`), active when the user is under the cap with no active copy (under their
+gadget-activate lock; busy = bought). Sleigh Bell (`invite_rewards.js`, resolve tick on api2): an
+account created on or after `sleigh_bell_since` (2026-12-23) whose signup row names a `referrer` or
+`earned_code_owner` gets one on its FIRST finish of an official, public, individual round with a
+verified score (never a check-in round, never a daily round), settled on chain ("first" = first
+settled round the sweep sees, which looks back `sleigh_bell_lookback_days` (14): switch it on
+within that of `sleigh_bell_since`); the inviter gets one too, at most
+`sleigh_bell_max_per_inviter_month` (3) per UTC month of the round's end. Once per invitee ever
+(`invite_rewards`, _id = invitee), each round once (`invite_reward_rounds`), slots in
+`invite_reward_caps`. A banned, phishing-listed or excluded account on either side means neither
+gets one, for good (the claim is marked refused). The sweep waits until the phishing list has
+loaded once. The product must be reward_only and never gift_pair. Notice type `gadget_reward`, category `market`. The product record is `active: true`,
+`specialevent: true`, NO `sale_end`, `reward_only: true`, a 0 AFIT price entry (older apps read price[0]):
+the site then lists it only to owners, who switch their copy on from the market. OFF: `sleigh_bell_enabled: true` and
+`sleigh_bell_product_id` (a reward_only product) in **api2**'s config.json, then `pm2 restart app`.
+
 Activation (`activationPlan`, before the signed transaction is used) refuses a gadget the user
 already has active, or listed twice (`already_active`): the voter consumes ONE active row per
 gadget, so a second active copy would boost twice. A copy the user BOUGHT of a gift_pair gadget needs a friend (`friend_required`); only a
