@@ -17,6 +17,7 @@ const routines = require('../arena_routines');
 const { registerArenaRoutes } = require('../arena_routes');
 
 const HOLD = () => api.routineContests(Date.parse('2026-12-06T00:00:00Z')).find((c) => c.id === 'def_hold_strong');
+const HOPS = () => api.routineContests(Date.parse('2026-12-21T00:00:00Z')).find((c) => c.id === 'def_hops_28d');
 
 const validRoutine = (over = {}) => ({
 	id: 'test_v1', version: 1, title: 'Test routine', minutes: 10, default_level: 'standard',
@@ -262,7 +263,7 @@ describe('routine_sessions check-in status', () => {
 	function seed() {
 		const db = createMockDb();
 		const h = HOLD();
-		db.collection('challenges').__seed([{ id: 'def_hold_strong', state: 'active', scoring: h.scoring, window: h.window, schedule: h.schedule }]);
+		db.collection('challenges').__seed([{ id: 'def_hold_strong', origin_tier: 'official', created_by: 'actifit', state: 'active', scoring: h.scoring, window: h.window, schedule: h.schedule }]);
 		db.collection('challenge_participants').__seed([{ challenge_id: 'def_hold_strong', entity: 'bob', state: 'enrolled' }]);
 		db.collection('routine_completions').__seed(['2027-01-04', '2027-01-06', '2027-01-08', '2027-01-11'].map((d) =>
 			({ challenge_id: 'def_hold_strong', entity: 'bob', day: d, at: new Date(`${d}T09:00:00Z`) })));
@@ -302,13 +303,21 @@ describe('routine_sessions check-in status', () => {
 
 describe('Hold Strong is a one-off; recurring routine challenges keep routine + schedule', () => {
 	test('def_hold_strong never rolls', () => {
-		expect(jobs.nextOccurrence({ ...HOLD(), state: 'settled' }, Date.parse('2027-02-02T00:00:00Z'))).toBeNull();
+		// As indexed (official, signed by @actifit), so only the Series cadence stops it.
+		expect(jobs.nextOccurrence({ ...HOLD(), origin_tier: 'official', created_by: 'actifit', state: 'settled' }, Date.parse('2027-02-02T00:00:00Z'))).toBeNull();
+		// The code definition decides the cadence: a document claiming Monthly still does not roll.
+		expect(jobs.nextOccurrence({ ...HOLD(), origin_tier: 'official', created_by: 'actifit', state: 'settled', recurrence: 'Monthly' }, Date.parse('2027-02-02T00:00:00Z'))).toBeNull();
 	});
 
 	test('a rolled scheduled challenge keeps routine_id and recounts its sessions for the new window', () => {
-		const ch = { ...HOLD(), state: 'settled', recurrence: 'Monthly' };
+		// No live routine contest recurs, so define one: rolled rounds come from the
+		// code definitions (arena_api.officialContests), never the stored document.
+		const realDefs = api.officialContests(0);
+		const spy = jest.spyOn(api, 'officialContests').mockReturnValue([...realDefs, { ...HOLD(), id: 'def_routine_monthly', recurrence: 'Monthly' }]);
+		const ch = { id: 'def_routine_monthly', origin_tier: 'official', created_by: 'actifit', state: 'settled' };
 		ch.window = { start: '2027-01-04T00:00:00.000Z', end: '2027-02-01T00:00:00.000Z', tz: 'UTC' };
 		const next = jobs.nextOccurrence(ch, Date.parse('2027-02-01T00:00:01Z'));
+		spy.mockRestore();
 		expect(next.routine_id).toBe('hold_strong_v1');
 		expect(next.schedule.days).toEqual(['mon', 'wed', 'fri']);
 		expect(next.schedule.sessions).toBe(verify.scheduledDays(next.schedule, next.window).length);
@@ -344,7 +353,7 @@ describe('review fixes (#210 round 1)', () => {
 		const h = HOLD();
 		const seedDb = (window) => {
 			const db = createMockDb();
-			db.collection('challenges').__seed([{ id: 'def_hold_strong', state: 'active', title: 'Hold Strong', origin_tier: 'official', visibility: 'public',
+			db.collection('challenges').__seed([{ id: 'def_hold_strong', created_by: 'actifit', state: 'active', title: 'Hold Strong', origin_tier: 'official', visibility: 'public',
 				scoring: h.scoring, schedule: h.schedule, window }]);
 			db.collection('challenge_participants').__seed([{ challenge_id: 'def_hold_strong', entity: 'bob', state: 'enrolled' }]);
 			return db;
@@ -388,5 +397,85 @@ describe('review fixes (#210 round 1)', () => {
 		const op = require('../arena_write').buildCreateOp({ id: 'c', type: 'daily_focus', routine_id: 'r_v1', schedule: { days: ['mon'], sessions: 1 } });
 		expect(op).toMatchObject({ routine_id: 'r_v1', schedule: { days: ['mon'], sessions: 1 } });
 		expect(require('../arena_write').buildCreateOp({ id: 'c' })).not.toHaveProperty('routine_id');
+	});
+});
+
+describe('Daily Hops (Web 1 #219)', () => {
+	const LANGS = ['ar', 'de', 'es', 'fr', 'hi', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'ru', 'tr', 'uk', 'yo', 'zh'];
+
+	test('daily_hops_v1: one move per level with the approved doses', () => {
+		const r = routines.getRoutine('daily_hops_v1').body;
+		expect(Object.keys(r.levels)).toEqual(['easy', 'standard', 'hard']);
+		expect(r.default_level).toBe('standard');
+		expect(r.levels.easy.moves.map((m) => [m.key, m.dose])).toEqual([['heel-raise-drop', { type: 'reps', value: 20 }]]);
+		expect(r.levels.standard.moves.map((m) => [m.key, m.dose])).toEqual([['pogo-hop', { type: 'reps', value: 10, sets: 3, rest_s: 30 }]]);
+		expect(r.levels.hard.moves.map((m) => [m.key, m.dose])).toEqual([['single-leg-hop', { type: 'reps', value: 10, per_side: true, sets: 5, rest_s: 30 }]]);
+	});
+
+	test('daily_hops_v1 is fully translated into every app language, cue for cue, numbers kept', () => {
+		const r = routines.getRoutine('daily_hops_v1').body;
+		expect(Object.keys(r.i18n).sort()).toEqual(LANGS);
+		const moves = ['easy', 'standard', 'hard'].map((l) => r.levels[l].moves[0]);
+		for (const [lang, t] of Object.entries(r.i18n)) {
+			expect([lang, !!t.title && !!t.safety]).toEqual([lang, true]);
+			for (const mv of moves) {
+				const mt = t.moves[mv.key];
+				expect([lang, mv.key, !!mt.name && !!mt.focus, mt.cues.length]).toEqual([lang, mv.key, true, mv.cues.length]);
+			}
+			expect([lang, t.moves['pogo-hop'].cues[4]]).toEqual([lang, expect.stringMatching(/3[\s\S]*10[\s\S]*30|10[\s\S]*3[\s\S]*30|3[\s\S]*30[\s\S]*10/)]);
+			expect([lang, t.moves['single-leg-hop'].cues[3]]).toEqual([lang, expect.stringMatching(/10[\s\S]*10[\s\S]*5/)]);
+			// next-day soreness guidance names the 20-of-28 rule
+			expect([lang, /20/.test(t.safety) && /28/.test(t.safety)]).toEqual([lang, true]);
+		}
+	});
+
+	test('def_hops_28d validates: official, free, badge-only, 20 of 28 daily sessions in February 2027', () => {
+		const h = HOPS();
+		expect(arena.validateArenaOp(h)).toEqual({ valid: true, errors: [] });
+		expect(h).toMatchObject({
+			window: { start: '2027-02-01T00:00:00.000Z', end: '2027-03-01T00:00:00.000Z', tz: 'UTC' },
+			scoring: { metric: 'routine_sessions', rule: 'threshold', threshold: 20 },
+			routine_id: 'daily_hops_v1', schedule: { days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], sessions: 28 },
+			rewards: { afit: 0, badges: ['daily_hops'] }, badge_rule: 'all', origin_tier: 'official', recurrence: 'Series',
+		});
+		expect(verify.scheduledDays(h.schedule, h.window)).toHaveLength(28);
+		// it starts as Hold Strong ends: no overlap between the two series challenges
+		expect(h.window.start).toBe(HOLD().window.end);
+		expect(h.how_it_works).toMatch(/https:\/\/actifit\.io\/arena\/def_hops_28d/);
+		expect(h.how_it_works).toMatch(/update the app/);
+		expect(h.how_it_works).toMatch(/not recorded/);
+		expect(h.how_it_works).toMatch(/two-leg pogo hops/);
+		// a def_daily* id would be treated as a one-day round and never get a Spotlight
+		expect(h.id).not.toMatch(/^def_daily/);
+		expect(require('../arena_spotlight').qualifies(h)).toBe(true);
+		expect(h.how_it_works.length).toBeLessThanOrEqual(2000);
+		for (const k of ['tagline', 'how_it_works', 'prize_summary']) expect(h[k]).not.toMatch(/AFIT|merit/i);
+	});
+
+	test('check-ins count on any day of the window, once per UTC day, and never outside it', async () => {
+		const db = createMockDb();
+		const op = (body, signer = 'actifit', ts = '2026-12-21T00:00:00') => ({
+			id: arena.ARENA_JSON_ID, json: JSON.stringify(body), required_posting_auths: [signer], required_auths: [],
+			trx_id: `t_${body.op}_${signer}_${Math.random()}`, block_num: 1, timestamp: ts,
+		});
+		expect((await arena.indexArenaOp(db, op(HOPS()))).ok).toBe(true);
+		db.collection('challenge_participants').__seed([{ challenge_id: 'def_hops_28d', entity: 'bob', state: 'enrolled', flags: [] }]);
+		const checkin = (ts) => arena.indexArenaOp(db, op({ op: 'checkin', v: 1, challenge_id: 'def_hops_28d' }, 'bob', ts));
+		expect((await checkin('2027-01-31T23:59:59')).ok).toBe(false); // before the window (Hold Strong's last day)
+		expect(await checkin('2027-02-06T10:00:00')).toMatchObject({ ok: true, day: '2027-02-06' }); // Sat
+		expect(await checkin('2027-02-07T10:00:00')).toMatchObject({ ok: true, day: '2027-02-07' }); // Sun
+		expect(await checkin('2027-02-07T18:00:00')).toMatchObject({ ok: true, day: '2027-02-07' }); // same day again: still one session (count below)
+		expect((await checkin('2027-03-01T00:00:01')).ok).toBe(false); // after the window
+		expect(await db.collection('routine_completions').find({}).toArray()).toHaveLength(2);
+	});
+
+	test('def_hops_28d never rolls and is refused until its content exists', () => {
+		expect(jobs.nextOccurrence({ ...HOPS(), origin_tier: 'official', created_by: 'actifit', state: 'settled' }, Date.parse('2027-03-02T00:00:00Z'))).toBeNull();
+		const now = Date.parse('2026-12-21T00:00:00Z');
+		const spy = jest.spyOn(routines, 'hasRoutine').mockReturnValue(false);
+		expect(api.selectBroadcastContests(['--only', 'def_hops_28d'], now).error)
+			.toMatch(/routine content missing for def_hops_28d \(arena_routines\/daily_hops_v1\.json\)/);
+		spy.mockRestore();
+		expect(api.selectBroadcastContests(['--only', 'def_hops_28d'], now).contests.map((c) => c.id)).toEqual(['def_hops_28d']);
 	});
 });

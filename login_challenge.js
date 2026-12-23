@@ -15,8 +15,11 @@ const CHALLENGE_TTL_MS = 2 * 60 * 1000;
 const USERNAME_RE = /^[a-z][a-z0-9.-]{2,15}$/;
 
 // Names the site and purpose, so the signature cannot be passed off as a login elsewhere.
+// ONE LINE on purpose: Hive Keychain Mobile signs by pasting the message into a quoted
+// JavaScript string and does not escape line breaks, so a multi-line message never gets
+// signed there (its prompt spins forever), in its in-app browser and through HiveAuth.
 function loginMessage(username, nonce) {
-	return 'Log in to actifit.io\nuser: ' + username + '\nnonce: ' + nonce;
+	return 'Log in to actifit.io | user: ' + username + ' | nonce: ' + nonce;
 }
 
 function validUsername(username) {

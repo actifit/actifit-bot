@@ -17,7 +17,7 @@ const NOW = '2026-08-10T00:00:00Z';
 function seed() {
 	const db = createMockDb();
 	db.collection('challenges').__seed([
-		{ id: 'def_weekly_step_league', state: 'open', type: 'league_fixture', window: CLOSED,
+		{ id: 'def_weekly_step_league', created_by: 'actifit', state: 'open', type: 'league_fixture', window: CLOSED,
 		  scoring: { metric: 'activity_count', rule: 'max' }, recurrence: 'Weekly', art: 'step-league',
 		  origin_tier: 'official', title: 'Weekly Step League' },
 		{ id: 'ch_future', state: 'open', type: 'duel',
@@ -100,7 +100,7 @@ describe('arena_jobs.resolveDueChallenges', () => {
 	test('goal challenge: only finishers who met the daily threshold are paid (anti-farm)', async () => {
 		const db = createMockDb();
 		db.collection('challenges').__seed([
-			{ id: 'def_daily_focus', state: 'open', type: 'daily_focus', window: CLOSED,
+			{ id: 'def_daily_focus', created_by: 'actifit', state: 'open', type: 'daily_focus', window: CLOSED,
 			  scoring: { metric: 'goal_hit', rule: 'threshold', threshold: 10000 }, recurrence: 'Daily',
 			  origin_tier: 'official', title: 'Daily Focus Goal', art: 'daily-focus' },
 		]);
@@ -148,7 +148,7 @@ describe('arena_jobs.resolveDueChallenges', () => {
 // accepts must NOT be broadcast and marked rolled (the indexer would drop it and
 // the series would end silently). It is skipped, logged, and left un-marked.
 describe('arena_jobs.resolveDueChallenges: invalid next occurrence is not rolled (#195)', () => {
-	test('legacy metric: settles, but no challenge_create broadcast and no recurred_to', async () => {
+	test('a stored legacy metric no longer reaches the next round: it rolls with the defined scoring', async () => {
 		const db = seed();
 		await db.collection('challenges').updateOne({ id: 'def_weekly_step_league' }, { $set: { scoring: { metric: 'Steps', rule: 'max' } } });
 		const sent = [];
@@ -159,11 +159,11 @@ describe('arena_jobs.resolveDueChallenges: invalid next occurrence is not rolled
 		});
 		expect(res.resolved).toBe(1);
 		expect(sent.find((o) => o.op === 'settle')).toBeTruthy();
-		expect(sent.find((o) => o.op === 'challenge_create')).toBeFalsy();
-		expect(res.recurred).toBe(0);
-		const marker = await db.collection('challenge_resolutions').findOne({ challenge_id: 'def_weekly_step_league' });
-		expect(marker.recurred_to).toBeFalsy();
-		expect(logs.join('\n')).toMatch(/NOT rolled, invalid next op: .*unknown scoring.metric/);
+		// The next round is built from the code definition (#295), so the stored legacy
+		// metric cannot make it invalid; validateArenaOp still guards the broadcast.
+		expect(sent.find((o) => o.op === 'challenge_create').scoring).toEqual({ metric: 'activity_count', rule: 'max' });
+		expect(res.recurred).toBe(1);
+		expect(logs.join('\n')).not.toMatch(/NOT rolled/);
 	});
 
 	test('a valid metric still rolls as before', async () => {
@@ -177,17 +177,17 @@ describe('arena_jobs.resolveDueChallenges: invalid next occurrence is not rolled
 
 describe('arena_jobs.nextOccurrence / isRecurringDefault', () => {
 	test('isRecurringDefault only for def_* with a known recurrence', () => {
-		expect(jobs.isRecurringDefault({ id: 'def_daily_focus', recurrence: 'Daily' })).toBe(true);
+		expect(jobs.isRecurringDefault({ id: 'def_daily_focus', origin_tier: 'official', created_by: 'actifit', recurrence: 'Daily' })).toBe(true);
 		expect(jobs.isRecurringDefault({ id: 'ch_user', recurrence: 'Weekly' })).toBe(false);
-		expect(jobs.isRecurringDefault({ id: 'def_x', recurrence: 'Never' })).toBe(false);
-		expect(jobs.isRecurringDefault({ id: 'def_daily_focus@2026-09-10', parent_id: 'def_daily_focus', recurrence: 'Daily' })).toBe(true);
+		expect(jobs.isRecurringDefault({ id: 'def_x', origin_tier: 'official', created_by: 'actifit', recurrence: 'Never' })).toBe(false);
+		expect(jobs.isRecurringDefault({ id: 'def_daily_focus@2026-09-10', origin_tier: 'official', created_by: 'actifit', parent_id: 'def_daily_focus', recurrence: 'Daily' })).toBe(true);
 	});
 
 	test('nextOccurrence applies the SCORING_OVERRIDE for def_daily_focus (10k -> 5k)', () => {
 		// scoring cannot be changed by challenge_update (state only) and must not be
 		// edited in Mongo, which would diverge from the chain. The override is applied
 		// when the next occurrence is BROADCAST, so the corrected value goes on-chain.
-		const ch = { id: 'def_daily_focus@2026-10-02', parent_id: 'def_daily_focus', recurrence: 'Daily',
+		const ch = { id: 'def_daily_focus@2026-10-02', origin_tier: 'official', created_by: 'actifit', parent_id: 'def_daily_focus', recurrence: 'Daily',
 			type: 'daily_focus', scoring: { metric: 'goal_hit', rule: 'threshold', threshold: 10000 },
 			window: { start: '2026-10-02T13:06:00Z', end: '2026-10-03T13:06:00Z', tz: 'UTC' } };
 		const next = jobs.nextOccurrence(ch, Date.parse('2026-10-03T14:00:00Z'));
@@ -196,18 +196,23 @@ describe('arena_jobs.nextOccurrence / isRecurringDefault', () => {
 	});
 
 	test('review (#193): nextOccurrence carries badge_rule forward (else later rounds fall back to winner)', () => {
-		const ch = { id: 'def_mobility_14', recurrence: 'Seasonal', type: 'daily_focus', badge_rule: 'all',
+		const ch = { id: 'def_mobility_14d', origin_tier: 'official', created_by: 'actifit', recurrence: 'Seasonal', type: 'daily_focus', badge_rule: 'all',
 			scoring: { metric: 'routine_completion', rule: 'threshold', threshold: 10 }, rewards: { badges: ['mobility_14d'] },
 			window: { start: '2026-12-01T00:00:00Z', end: '2026-12-15T00:00:00Z', tz: 'UTC' } };
 		const next = jobs.nextOccurrence(ch, Date.parse('2026-12-15T01:00:00Z'));
 		expect(next.badge_rule).toBe('all');
 		expect(next.scoring).toEqual({ metric: 'routine_completion', rule: 'threshold', threshold: 10 });
+		// badge_rule comes from the code definition, not the stored document, so a
+		// document that lost it (or carries another) still rolls with the defined rule.
 		const plain = jobs.nextOccurrence({ ...ch, badge_rule: undefined }, Date.parse('2026-12-15T01:00:00Z'));
-		expect('badge_rule' in plain).toBe(false);
+		expect(plain.badge_rule).toBe('all');
+		const weekly = jobs.nextOccurrence({ id: 'def_weekly_top_n', origin_tier: 'official', created_by: 'actifit', badge_rule: 'all',
+			window: { start: '2026-09-30T13:06:00Z', end: '2026-10-07T13:06:00Z', tz: 'UTC' } }, Date.parse('2026-10-07T14:00:00Z'));
+		expect('badge_rule' in weekly).toBe(false);
 	});
 
 	test('nextOccurrence leaves scoring untouched for a contest with no override', () => {
-		const ch = { id: 'def_weekly_top_n', recurrence: 'Weekly', type: 'liveops',
+		const ch = { id: 'def_weekly_top_n', origin_tier: 'official', created_by: 'actifit', recurrence: 'Weekly', type: 'liveops',
 			scoring: { metric: 'activity_count', rule: 'max' },
 			window: { start: '2026-09-30T13:06:00Z', end: '2026-10-07T13:06:00Z', tz: 'UTC' } };
 		const next = jobs.nextOccurrence(ch, Date.parse('2026-10-07T14:00:00Z'));
@@ -215,7 +220,7 @@ describe('arena_jobs.nextOccurrence / isRecurringDefault', () => {
 	});
 
 	test('nextOccurrence skips ahead past a long outage so the new window is current', () => {
-		const ch = { id: 'def_daily_focus', parent_id: undefined, recurrence: 'Daily',
+		const ch = { id: 'def_daily_focus', origin_tier: 'official', created_by: 'actifit', parent_id: undefined, recurrence: 'Daily',
 			window: { start: '2026-08-01T00:00:00Z', end: '2026-08-02T00:00:00Z', tz: 'UTC' }, type: 'daily_focus', scoring: {} };
 		const next = jobs.nextOccurrence(ch, Date.parse('2026-08-10T00:00:00Z'));
 		// window length 1 day; rolled forward to contain "now"
@@ -228,7 +233,7 @@ describe('arena_jobs.nextOccurrence / isRecurringDefault', () => {
 		// length made it repeat every 2 days and walk off the weekend permanently
 		// (seen in production 2026-09-25). It must roll +7d and stay 2 days long.
 		const ch = {
-			id: 'def_weekend_warrior', recurrence: 'Weekly', type: 'liveops', scoring: {},
+			id: 'def_weekend_warrior', origin_tier: 'official', created_by: 'actifit', recurrence: 'Weekly', type: 'liveops', scoring: {},
 			window: { start: '2026-09-25T13:06:00Z', end: '2026-09-27T13:06:00Z', tz: 'UTC' },
 		};
 		const next = jobs.nextOccurrence(ch, Date.parse('2026-09-27T14:00:00Z'));
@@ -247,14 +252,14 @@ describe('arena_jobs.nextOccurrence / isRecurringDefault', () => {
 			['def_monthly_liveops', 'Monthly', '2026-09-23T13:06:00Z', '2026-10-23T13:06:00Z', '2026-10-23T13:06:00.000Z'],
 		];
 		for (const [id, recurrence, start, end, expectedStart] of cases) {
-			const next = jobs.nextOccurrence({ id, recurrence, type: 'liveops', scoring: {}, window: { start, end, tz: 'UTC' } }, Date.parse(end) + 1000);
+			const next = jobs.nextOccurrence({ id, origin_tier: 'official', created_by: 'actifit', recurrence, type: 'liveops', scoring: {}, window: { start, end, tz: 'UTC' } }, Date.parse(end) + 1000);
 			// next window starts exactly where the old one ended, as before the fix
 			expect([id, next.window.start]).toEqual([id, expectedStart]);
 		}
 	});
 
 	test('an unknown recurrence falls back to window length and never loops forever', () => {
-		const ch = { id: 'def_odd', recurrence: 'Fortnightly', type: 'liveops', scoring: {},
+		const ch = { id: 'def_odd', origin_tier: 'official', created_by: 'actifit', recurrence: 'Fortnightly', type: 'liveops', scoring: {},
 			window: { start: '2026-09-01T00:00:00Z', end: '2026-09-03T00:00:00Z', tz: 'UTC' } };
 		// isRecurringDefault gates on a KNOWN recurrence, so this is null rather than a hang
 		expect(jobs.isRecurringDefault(ch)).toBe(false);
@@ -271,7 +276,7 @@ describe('arena_jobs.resolveDueChallenges — weekly budget exhausted', () => {
 	function seedDry() {
 		const db = createMockDb();
 		db.collection('challenges').__seed([
-			{ id: 'def_weekly_step_league', state: 'open', type: 'league_fixture', window: CLOSED,
+			{ id: 'def_weekly_step_league', created_by: 'actifit', state: 'open', type: 'league_fixture', window: CLOSED,
 			  scoring: { metric: 'activity_count', rule: 'max' }, recurrence: 'Weekly',
 			  origin_tier: 'official', title: 'Weekly Step League' },
 		]);
@@ -483,7 +488,7 @@ describe('resolveDueChallenges reports budgetExhausted in its summary', () => {
 	test('counts the exhausted challenge', async () => {
 		const db = createMockDb();
 		db.collection('challenges').__seed([
-			{ id: 'def_weekly_step_league', state: 'open', type: 'league_fixture', window: CLOSED,
+			{ id: 'def_weekly_step_league', created_by: 'actifit', state: 'open', type: 'league_fixture', window: CLOSED,
 			  scoring: { metric: 'activity_count', rule: 'max' }, recurrence: 'Weekly',
 			  origin_tier: 'official', title: 'Weekly Step League' },
 		]);
@@ -512,7 +517,7 @@ describe('arena_jobs.resolveDueChallenges — routine_completion pays no AFIT (#
 		const db = createMockDb();
 		db.collection('challenges').__seed([
 			// parent_id hits def_weekly_step_league's AFIT schedule (100/60/40 + 10)
-			{ id: 'def_weekly_step_league@mob', parent_id: 'def_weekly_step_league', state: 'open',
+			{ id: 'def_weekly_step_league@mob', created_by: 'actifit', parent_id: 'def_weekly_step_league', state: 'open',
 			  type: 'daily_focus', window: CLOSED, origin_tier: 'official', title: 'Mobility',
 			  scoring: { metric: 'routine_completion', rule: 'max', threshold: 1 },
 			  rewards: { badges: ['mobility_14d'] }, badge_rule: 'all' },

@@ -300,10 +300,11 @@ describe('arena_api routine contests (#185)', () => {
 
   test('officialContests = the six defaults + the routine ones; defaults are unchanged', () => {
     const ids = api.officialContests(NOW).map((c) => c.id);
-    expect(ids).toHaveLength(8);
+    expect(ids).toHaveLength(9);
     expect(ids.slice(0, 6)).toEqual(api.defaultContests(NOW).map((c) => c.id));
     expect(ids).toContain('def_mobility_14d');
     expect(ids).toContain('def_hold_strong');
+    expect(ids).toContain('def_hops_28d');
   });
 
   test('indexes as @actifit with rewards + badge_rule stored; any other signer is refused the def_ id', async () => {
@@ -327,7 +328,7 @@ describe('arena_api routine contests (#185)', () => {
 
   test('the recurrence roll keeps scoring, badge-only rewards, badge_rule and presentation; next window +14d', () => {
     const [m] = api.routineContests(NOW);
-    const ch = { ...m, state: 'settled' };
+    const ch = { ...m, state: 'settled', created_by: 'actifit' }; // as indexed: signed by @actifit
     const next = jobs.nextOccurrence(ch, Date.parse(m.window.end) + 1000);
     expect(next).toMatchObject({
       parent_id: 'def_mobility_14d', origin_tier: 'official', badge_rule: 'all', art: 'mobility-14d',
