@@ -2,7 +2,7 @@
 /*
  * Cosmetics (holiday 2026 part 2: the Snow Globe frame). A product with
  * `cosmetic: { kind: 'frame', id: 'snow_globe' }` and `cosmetic_until` shows its cosmetic
- * while the user holds a copy (any row not consumed) and now < cosmetic_until. Cosmetics
+ * while the user holds a copy (own row, status bought or active) and now < cosmetic_until. Cosmetics
  * never change rewards.
  *
  * GET /activeCosmetics/:user answers a bare array, the shape Android v0.18.1 already reads:
@@ -23,14 +23,15 @@ function productCosmetic(product, nowMs) {
 	if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !COSMETIC_ID.test(c.id)) return null;
 	const until = parseDate(product.cosmetic_until);
 	if (!Number.isFinite(until) || until <= nowMs) return null;
-	return { id: c.id, kind: typeof c.kind === 'string' ? c.kind : 'frame', until };
+	return { id: c.id, kind: typeof c.kind === 'string' && COSMETIC_ID.test(c.kind) ? c.kind : 'frame', until };
 }
 
 async function activeCosmetics(db, rawUser, nowMs = Date.now()) {
 	const user = hiveAccount(rawUser);
 	if (!user) return [];
 	// Few products carry a cosmetic, so read those first and skip the user lookup when none show.
-	const products = await db.collection('products').find({ cosmetic: { $exists: true } }).toArray();
+	const products = await db.collection('products')
+		.find({ cosmetic: { $exists: true } }, { projection: { cosmetic: 1, cosmetic_until: 1 } }).toArray();
 	const showing = new Map();
 	for (const p of products) {
 		const c = productCosmetic(p, nowMs);

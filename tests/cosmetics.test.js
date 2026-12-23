@@ -52,6 +52,19 @@ describe('cosmetics', () => {
 		expect((await cos.activeCosmetics(db, 'alice', NOW))[0].kind).toBe('frame');
 	});
 
+	test('a malformed user never reaches the user_gadgets query', async () => {
+		const db = seed([globe()], [{ gadget: 'p-globe', status: 'bought' }]);
+		for (const bad of ['', null, undefined, 'x']) expect(await cos.activeCosmetics(db, bad, NOW)).toEqual([]);
+		expect(db.collection('user_gadgets').find).not.toHaveBeenCalled();
+	});
+
+	test('ObjectId product ids match the row\'s gadget ObjectId, and an unsafe kind falls back to frame', async () => {
+		const { ObjectId } = require('mongodb');
+		const id = new ObjectId();
+		const db = seed([globe({ _id: id, cosmetic: { kind: '<b>x</b>', id: 'snow_globe' } })], [{ user: 'alice', gadget: new ObjectId(String(id)), status: 'bought' }]);
+		expect(await cos.activeCosmetics(db, 'alice', NOW)).toEqual([{ id: 'snow_globe', kind: 'frame', until: '2027-01-06T00:00:00.000Z' }]);
+	});
+
 	test('with no showing cosmetic product, user_gadgets is not read', async () => {
 		const db = seed([globe({ cosmetic_until: '2026-01-01T00:00:00Z' })], [{ user: 'alice', gadget: 'p-globe', status: 'bought' }]);
 		expect(await cos.activeCosmetics(db, 'alice', NOW)).toEqual([]);
