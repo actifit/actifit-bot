@@ -13,12 +13,13 @@ describe('cosmetics', () => {
 		expect(await cos.activeCosmetics(db, 'alice', NOW)).toEqual([{ id: 'snow_globe', kind: 'frame', until: '2027-01-06T00:00:00.000Z' }]);
 	});
 
-	test('active copies and @-prefixed rows count; consumed copies and friend boosts do not', async () => {
+	test('bought, active and used-up copies and @-prefixed rows count; friend boosts and other statuses do not', async () => {
 		const db = seed([globe()], [{ user: '@bob', gadget: 'p-globe', status: 'active' }, { user: 'carol', gadget: 'p-globe', status: 'consumed' },
-			{ user: 'erin', benefic: 'dave', gadget: 'p-globe', status: 'active' }]);
+			{ user: 'erin', benefic: 'dave', gadget: 'p-globe', status: 'active' }, { user: 'frank', gadget: 'p-globe', status: 'placed' }]);
 		expect((await cos.activeCosmetics(db, 'bob', NOW)).map((c) => c.id)).toEqual(['snow_globe']);
-		expect(await cos.activeCosmetics(db, 'carol', NOW)).toEqual([]);
+		expect((await cos.activeCosmetics(db, 'carol', NOW)).map((c) => c.id)).toEqual(['snow_globe']);
 		expect(await cos.activeCosmetics(db, 'dave', NOW)).toEqual([]);
+		expect(await cos.activeCosmetics(db, 'frank', NOW)).toEqual([]);
 	});
 
 	test('a cosmetic past, at, or without a valid cosmetic_until does not show', async () => {
@@ -63,6 +64,16 @@ describe('cosmetics', () => {
 		const id = new ObjectId();
 		const db = seed([globe({ _id: id, cosmetic: { kind: '<b>x</b>', id: 'snow_globe' } })], [{ user: 'alice', gadget: new ObjectId(String(id)), status: 'bought' }]);
 		expect(await cos.activeCosmetics(db, 'alice', NOW)).toEqual([{ id: 'snow_globe', kind: 'frame', until: '2027-01-06T00:00:00.000Z' }]);
+	});
+
+	test('only rows of the showing products are read, and only their gadget field', async () => {
+		const db = seed([globe(), globe({ _id: 'p-old', cosmetic_until: '2026-01-01T00:00:00Z' })],
+			[{ user: 'alice', gadget: 'p-globe', status: 'consumed' }, { user: 'alice', gadget: 'p-boost', status: 'consumed' }]);
+		expect(await cos.activeCosmetics(db, 'alice', NOW)).toHaveLength(1);
+		const [query, opts] = db.collection('user_gadgets').find.mock.calls[0];
+		expect(query.gadget).toEqual({ $in: ['p-globe'] });
+		expect(opts).toEqual({ projection: { gadget: 1 } });
+		expect(db.collection('products').find.mock.calls[0][1]).toEqual({ projection: { cosmetic: 1, cosmetic_until: 1 } });
 	});
 
 	test('with no showing cosmetic product, user_gadgets is not read', async () => {
