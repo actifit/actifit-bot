@@ -36,15 +36,18 @@ async function activeCosmetics(db, rawUser, nowMs = Date.now()) {
 	const showing = new Map();
 	for (const p of products) {
 		const c = productCosmetic(p, nowMs);
-		if (c) showing.set(String(p._id), c);
+		if (c) showing.set(String(p._id), { c, _id: p._id });
 	}
 	if (!showing.size) return [];
 	const rows = await db.collection('user_gadgets')
-		.find({ user: { $in: [user, '@' + user] }, status: { $in: HELD } }).toArray();
+		// only rows of the showing products: a user's used-up history can be long
+		.find({ user: { $in: [user, '@' + user] }, status: { $in: HELD }, gadget: { $in: [...showing.values()].map((s) => s._id) } },
+			{ projection: { gadget: 1 } }).toArray();
 	const byId = new Map();
 	for (const r of rows) {
-		const c = showing.get(String(r.gadget));
-		if (!c) continue;
+		const s = showing.get(String(r.gadget));
+		if (!s) continue;
+		const c = s.c;
 		const prev = byId.get(c.id);
 		if (!prev || c.until > prev.until) byId.set(c.id, c);
 	}

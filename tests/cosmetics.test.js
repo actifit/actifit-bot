@@ -66,6 +66,16 @@ describe('cosmetics', () => {
 		expect(await cos.activeCosmetics(db, 'alice', NOW)).toEqual([{ id: 'snow_globe', kind: 'frame', until: '2027-01-06T00:00:00.000Z' }]);
 	});
 
+	test('only rows of the showing products are read, and only their gadget field', async () => {
+		const db = seed([globe(), globe({ _id: 'p-old', cosmetic_until: '2026-01-01T00:00:00Z' })],
+			[{ user: 'alice', gadget: 'p-globe', status: 'consumed' }, { user: 'alice', gadget: 'p-boost', status: 'consumed' }]);
+		expect(await cos.activeCosmetics(db, 'alice', NOW)).toHaveLength(1);
+		const [query, opts] = db.collection('user_gadgets').find.mock.calls[0];
+		expect(query.gadget).toEqual({ $in: ['p-globe'] });
+		expect(opts).toEqual({ projection: { gadget: 1 } });
+		expect(db.collection('products').find.mock.calls[0][1]).toEqual({ projection: { cosmetic: 1, cosmetic_until: 1 } });
+	});
+
 	test('with no showing cosmetic product, user_gadgets is not read', async () => {
 		const db = seed([globe({ cosmetic_until: '2026-01-01T00:00:00Z' })], [{ user: 'alice', gadget: 'p-globe', status: 'bought' }]);
 		expect(await cos.activeCosmetics(db, 'alice', NOW)).toEqual([]);

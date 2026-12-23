@@ -209,7 +209,7 @@ function matchQuery(doc, query) {
       if (query[key].$gt !== undefined && !(getPath(doc, key) > query[key].$gt)) return false;
       if (query[key].$lt !== undefined && !(getPath(doc, key) < query[key].$lt)) return false;
       if (query[key].$ne !== undefined && getPath(doc, key) === query[key].$ne) return false;
-      if (query[key].$in !== undefined && !query[key].$in.includes(getPath(doc, key))) return false;
+      if (query[key].$in !== undefined && !query[key].$in.some((v) => sameValue(v, getPath(doc, key)))) return false;
       if (query[key].$nin !== undefined && query[key].$nin.includes(getPath(doc, key))) return false;
       if (query[key].$exists !== undefined) {
         const hasKey = getPath(doc, key) !== undefined;
@@ -237,6 +237,12 @@ function matchQuery(doc, query) {
 /**
  * Create a full mock DB with named collections.
  */
+// like MongoDB, two ObjectIds with the same hex are equal (not just the same object)
+function sameValue(a, b) {
+  if (a instanceof ObjectId && b instanceof ObjectId) return a.equals(b);
+  return a === b;
+}
+
 function createMockDb(collections = {}) {
   const cols = {};
 

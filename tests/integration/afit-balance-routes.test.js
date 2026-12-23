@@ -350,7 +350,7 @@ const pub = (k) => k.createPublic().toString();
 				expect((await request(app).get('/productBuyCheck/alice/' + p._id)).body).toEqual({ ok: false, reason: 'invalid', error: 'Product price is not valid' });
 			});
 
-			test('/activeCosmetics answers a bare array: the held Snow Globe while it shows, [] for anyone else', async () => {
+			test('/activeCosmetics answers a bare array: a held or used-up Snow Globe while it shows, [] for anyone else', async () => {
 				const globe = gadget({ name: 'Snow Globe', cosmetic: { kind: 'frame', id: 'snow_globe' }, cosmetic_until: '2099-01-06T00:00:00Z' });
 				const gone = gadget({ name: 'Old Globe', cosmetic: { kind: 'frame', id: 'old_globe' }, cosmetic_until: '2020-01-01T00:00:00Z' });
 				await db.collection('products').insertMany([globe, gone]);
