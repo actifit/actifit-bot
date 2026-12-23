@@ -15,6 +15,7 @@ const gadgetRules = require('./gadget_rules');
 const gadgetExtras = require('./gadget_extras');
 const cosmetics = require('./cosmetics');
 const inviteRewards = require('./invite_rewards');
+const spotlightStar = require('./spotlight_star');
 const badgeClaims = require('./badge_claims');
 const threespeakUpload = require('./threespeak_upload');
 const aiProxy = require('./ai_proxy');
@@ -1632,6 +1633,25 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 						if (!bell.ok || bell.rounds) utils.log('sleigh bell: ' + JSON.stringify(bell), 'arena');
 					} catch (e) {
 						utils.log('sleigh bell: sweep failed: ' + (e && e.message), 'arena');
+					}
+				}
+				// Spotlight Star (spotlight_star.js): every Arena Spotlight winner gets a free
+				// reward-only gadget, one per round won. OFF by default (spotlight_star_enabled +
+				// spotlight_star_product_id). Idempotent, so a failed sweep continues next tick.
+				if (config.spotlight_star_enabled === true || config.spotlight_star_enabled === 'true') {
+					try {
+						const star = await spotlightStar.runSpotlightStar(db, Object.assign(
+							spotlightStar.optionsFromConfig(config),
+							{
+								isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+								blockListReady: () => phishingAccounts.isLoaded(),
+								lock: (u) => acquireUserLock('gadget-activate', u, 0),
+								notify: (u, text, url) => utils.sendNotification(db, u, 'actifit', 'gadget_reward', 'market', text, url),
+								log: (m) => utils.log(m, 'arena'),
+							}));
+						if (!star.ok || star.granted || star.failed) utils.log('spotlight star: ' + JSON.stringify(star), 'arena');
+					} catch (e) {
+						utils.log('spotlight star: sweep failed: ' + (e && e.message), 'arena');
 					}
 				}
 			} catch (e) {

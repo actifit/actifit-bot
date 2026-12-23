@@ -315,6 +315,11 @@ loaded once. The product must be reward_only and never gift_pair. Notice type `g
 `specialevent: true`, NO `sale_end`, `reward_only: true`, a 0 AFIT price entry (older apps read price[0]):
 the site then lists it only to owners, who switch their copy on from the market. OFF: `sleigh_bell_enabled: true` and
 `sleigh_bell_product_id` (a reward_only product) in **api2**'s config.json, then `pm2 restart app`.
+Spotlight Star (`spotlight_star.js`, same tick, after Spotlight): each Spotlight winner (candidate
+`status: 'voted'`, `voted_at` on or after max(`spotlight_star_since` 2026-12-24, now - 14 days)) gets one
+copy per round won, key `spotlight_star:<round>:<user>`, through `invite_rewards.grantCopy`. Banned,
+phishing-listed and excluded accounts are skipped. Same product record shape and notice as Sleigh Bell.
+OFF: `spotlight_star_enabled: true` and `spotlight_star_product_id` in **api2**'s config.json, then `pm2 restart app`.
 
 Activation (`activationPlan`, before the signed transaction is used) refuses a gadget the user
 already has active, or listed twice (`already_active`): the voter consumes ONE active row per
