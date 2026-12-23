@@ -14,6 +14,7 @@ const badges = require('./badges');
 const gadgetRules = require('./gadget_rules');
 const gadgetExtras = require('./gadget_extras');
 const cosmetics = require('./cosmetics');
+const inviteRewards = require('./invite_rewards');
 const badgeClaims = require('./badge_claims');
 const threespeakUpload = require('./threespeak_upload');
 const aiProxy = require('./ai_proxy');
@@ -1613,6 +1614,26 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 						utils.log('arena spotlight: sweep failed: ' + (e && e.message), 'arena');
 					}
 				}
+				// Sleigh Bell (invite_rewards.js): an invited account's first official Arena finish
+				// gives it and its inviter a free reward-only gadget (inviter max 3 a month). OFF by
+				// default (sleigh_bell_enabled + sleigh_bell_product_id). Idempotent, so a failed
+				// sweep simply continues on the next tick.
+				if (config.sleigh_bell_enabled === true || config.sleigh_bell_enabled === 'true') {
+					try {
+						const bell = await inviteRewards.runInviteRewards(db, Object.assign(
+							inviteRewards.optionsFromConfig(config),
+							{
+								isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+								blockListReady: () => phishingAccounts.isLoaded(),
+								lock: (u) => acquireUserLock('gadget-activate', u, 0),
+								notify: (u, text, url) => utils.sendNotification(db, u, 'actifit', 'gadget_reward', 'market', text, url),
+								log: (m) => utils.log(m, 'arena'),
+							}));
+						if (!bell.ok || bell.rounds) utils.log('sleigh bell: ' + JSON.stringify(bell), 'arena');
+					} catch (e) {
+						utils.log('sleigh bell: sweep failed: ' + (e && e.message), 'arena');
+					}
+				}
 			} catch (e) {
 				utils.log(e, 'arena');
 			} finally {
@@ -2839,6 +2860,8 @@ app.get('/notificationTypes/', async function (req, res) {
 	if (!types.some((t) => t && t.category === 'arena')) types.push({ category: 'arena', name: 'Arena' });
 	// badge claim reminders (badge_claims.js) use 'badges'
 	if (!types.some((t) => t && t.category === 'badges')) types.push({ category: 'badges', name: 'Badges' });
+	// gadget notices (gifts, Sleigh Bell and other reward copies, purchases) use 'market'
+	if (!types.some((t) => t && t.category === 'market')) types.push({ category: 'market', name: 'Market' });
 	res.send(types);
 });
 

@@ -192,6 +192,16 @@ describe('App Endpoints', () => {
     });
   });
 
+  describe('GET /notificationTypes', () => {
+    test('always offers the arena, badges and market opt-outs, once each', async () => {
+      const res = await request(app).get('/notificationTypes/');
+      expect(res.status).toBe(200);
+      for (const c of ['arena', 'badges', 'market']) {
+        expect(res.body.filter((t) => t && t.category === c)).toHaveLength(1);
+      }
+    });
+  });
+
   describe('GET /is_banned/:user', () => {
     test('returns true when user is banned', async () => {
       global.__mockFindOne.mockImplementationOnce(() => Promise.resolve({ user: 'banneduser', ban_status: 'active' }));
