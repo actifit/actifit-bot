@@ -318,7 +318,9 @@ the site then lists it only to owners, who switch their copy on from the market.
 Spotlight Star (`spotlight_star.js`, same tick, after Spotlight): each Spotlight winner (candidate
 `status: 'voted'`, `voted_at` on or after max(`spotlight_star_since` 2026-12-24, now - 14 days)) gets one
 copy per round won, key `spotlight_star:<round>:<user>`, through `invite_rewards.grantCopy`. Banned,
-phishing-listed and excluded accounts are skipped. Same product record shape and notice as Sleigh Bell.
+phishing-listed and excluded accounts are skipped, and so are rounds with a self-reported (check-in) metric.
+Same product record shape and notice as Sleigh Bell; its boosts must be `boost_beneficiary: 'self'` only
+(a copy can be switched on with a benefic) and its name unique (requirements count consumed rows by name).
 OFF: `spotlight_star_enabled: true` and `spotlight_star_product_id` in **api2**'s config.json, then `pm2 restart app`.
 
 Activation (`activationPlan`, before the signed transaction is used) refuses a gadget the user

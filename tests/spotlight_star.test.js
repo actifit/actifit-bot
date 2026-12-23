@@ -62,7 +62,10 @@ maybe('sweep against MongoDB', () => {
 		lock: async () => ({ release: async () => {} }),
 	}, extra);
 	const at = (msAgo) => new Date(NOW - msAgo).toISOString();
-	const draw = (id, candidates) => db.collection('arena_spotlight').insertOne({ challenge_id: id, candidates });
+	const draw = async (id, candidates, metric = 'steps') => {
+		await db.collection('challenges').insertOne({ id, origin_tier: 'official', scoring: { metric } });
+		await db.collection('arena_spotlight').insertOne({ challenge_id: id, candidates });
+	};
 	const rows = (user) => db.collection('user_gadgets').find({ user }).toArray();
 
 	test('each voted winner gets one copy per round won, once; others nothing', async () => {
@@ -107,6 +110,35 @@ maybe('sweep against MongoDB', () => {
 		expect(await ss.runSpotlightStar(db, opts())).toMatchObject({ granted: 0 });
 		expect(await rows('alice')).toHaveLength(0);
 		expect(await rows('bob')).toHaveLength(0);
+	});
+
+	test('the lookback alone holds back a win after since but older than lookbackDays', async () => {
+		// since is 2026-12-24; NOW is 2027-01-10; 16 days ago (12-25) is after since, outside 14 days
+		await draw('def_weekly@old', [{ username: 'alice', status: 'voted', voted_at: at(16 * DAY) }]);
+		expect(await ss.runSpotlightStar(db, opts())).toMatchObject({ granted: 0 });
+		expect(await ss.runSpotlightStar(db, opts({ lookbackDays: 30 }))).toMatchObject({ granted: 1 });
+	});
+
+	test('a round mixing an old winner and a recent one pays only the recent one', async () => {
+		await draw('def_weekly@a', [
+			{ username: 'alice', status: 'voted', voted_at: '2026-12-23T10:00:00Z' },
+			{ username: 'bob', status: 'voted', voted_at: at(DAY) },
+			{ username: 'carol', status: 'voted', voted_at: new Date(NOW - DAY) }, // not an ISO string
+		]);
+		expect(await ss.runSpotlightStar(db, opts())).toMatchObject({ granted: 1 });
+		expect(await rows('alice')).toHaveLength(0);
+		expect(await rows('bob')).toHaveLength(1);
+		expect(await rows('carol')).toHaveLength(0);
+	});
+
+	test('check-in rounds and rounds with no challenge doc pay nothing; names must be Hive names', async () => {
+		await draw('def_hold_strong', [{ username: 'alice', status: 'voted', voted_at: at(DAY) }], 'routine_completion');
+		await db.collection('arena_spotlight').insertOne({ challenge_id: 'gone',
+			candidates: [{ username: 'bob', status: 'voted', voted_at: at(DAY) }] });
+		await draw('def_weekly@a', [{ username: { name: 'alice' }, status: 'voted', voted_at: at(DAY) },
+			{ username: 'x:y', status: 'voted', voted_at: at(DAY) }]);
+		expect(await ss.runSpotlightStar(db, opts())).toMatchObject({ granted: 0 });
+		expect(await db.collection('user_gadgets').countDocuments({})).toBe(0);
 	});
 
 	test('banned, phishing-listed and excluded winners get nothing; @ and case are normalised', async () => {

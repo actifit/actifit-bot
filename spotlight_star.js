@@ -3,8 +3,10 @@
  * a candidate whose vote went through, status 'voted') gets a free copy of the reward-only
  * Spotlight Star gadget, one per round they win.
  *
- * - only wins voted since max(`since`, now - lookbackDays), so turning it on does not pay
- *   out for old draws;
+ * - only wins voted since max(`since`, now - lookbackDays): wins before `since` are never
+ *   paid, and turning it on later pays the wins of the last lookbackDays;
+ * - never for a round with a self-reported (check-in) metric: a free check-in is too cheap a
+ *   finish for a reward sock accounts could farm (as Sleigh Bell);
  * - banned, phishing-listed and excluded (test/internal) accounts get nothing (Spotlight
  *   already leaves them out of the draw; this re-checks at grant time);
  * - a copy is a user_gadgets row with source 'reward', reward 'spotlight_star', reward_ref
@@ -17,7 +19,9 @@
  */
 
 const arenaSpotlight = require('./arena_spotlight');
+const arenaVerify = require('./arena_verify');
 const inviteRewards = require('./invite_rewards');
+const { giftFriend: hiveAccount } = require('./gadget_extras');
 
 const REWARD = 'spotlight_star';
 const SPOTLIGHT = 'arena_spotlight';
@@ -61,7 +65,8 @@ async function runSpotlightStar(db, opts = {}) {
 	await inviteRewards.ensureIndexes(db);
 	const sinceMs = Date.parse(o.since);
 	if (!Number.isFinite(sinceMs)) return { ok: false, reason: 'bad since' };
-	const fromIso = new Date(Math.max(sinceMs, o.nowMs - o.lookbackDays * DAY)).toISOString();
+	const fromMs = Math.max(sinceMs, o.nowMs - o.lookbackDays * DAY);
+	const fromIso = new Date(fromMs).toISOString();
 	const banned = new Set((await db.collection('banned_accounts')
 		.find({ ban_status: 'active' }, { projection: { user: 1, _id: 0 } }).toArray())
 		.map((b) => accountKey(b && b.user)));
@@ -74,9 +79,11 @@ async function runSpotlightStar(db, opts = {}) {
 	for (const doc of docs) {
 		// one bad round is logged and retried next tick; it never holds back the others
 		try {
+			const ch = await db.collection('challenges').findOne({ id: doc.challenge_id }, { projection: { scoring: 1 } });
+			if (!ch || arenaVerify.isSelfReportedMetric(ch.scoring && ch.scoring.metric)) continue;
 			for (const c of doc.candidates || []) {
-				if (!c || c.status !== 'voted' || !(String(c.voted_at || '') >= fromIso)) continue;
-				const user = accountKey(c.username);
+				if (!c || c.status !== 'voted' || typeof c.voted_at !== 'string' || !(Date.parse(c.voted_at) >= fromMs)) continue;
+				const user = hiveAccount(c.username);
 				if (!user) continue;
 				if (exclude.has(user) || banned.has(user) || await o.isBlocked(user)) { summary.refused++; continue; }
 				if (await inviteRewards.grantCopy(db, product, user, REWARD + ':' + doc.challenge_id + ':' + user, doc.challenge_id, o)) summary.granted++;
