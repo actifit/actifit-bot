@@ -228,26 +228,36 @@ async function runInviteRewards(db, opts = {}) {
 		.sort((a, b) => String(a.at).localeCompare(String(b.at)));
 	const summary = { ok: true, rounds: 0, both: 0, invitee_only: 0, refused: 0 };
 	for (const res of resolutions) {
-		const ch = await db.collection('challenges').findOne({ id: res.challenge_id });
-		const finishMs = Date.parse(ch && ch.window && ch.window.end);
-		if (qualifies(ch) && Number.isFinite(finishMs)) {
-			const finishers = arenaSpotlight.finishersOf(ch, res);
-			const signups = finishers.length ? await db.collection('signup_transactions').find({
-				account_name: { $in: finishers }, account_created: true, date: { $gte: new Date(sinceMs) },
-			}).toArray() : [];
-			for (const s of signups) {
-				const invitee = accountKey(s.account_name);
-				const inviter = inviterOf(s);
-				if (!inviter) continue;
-				const out = await rewardInvitee(db, product, ch, finishMs, invitee, inviter, o);
-				if (summary[out] !== undefined) summary[out]++;
-			}
+		// one bad round is logged and retried next tick; it never holds back the others
+		try {
+			await sweepRound(db, product, res, sinceMs, o, summary);
+		} catch (e) {
+			summary.failed = (summary.failed || 0) + 1;
+			o.log('sleigh bell: round ' + res.challenge_id + ' failed: ' + (e && e.message));
 		}
-		await db.collection(ROUNDS).updateOne({ _id: res.challenge_id },
-			{ $setOnInsert: { at: new Date(o.nowMs) } }, { upsert: true });
-		summary.rounds++;
 	}
 	return summary;
+}
+
+async function sweepRound(db, product, res, sinceMs, o, summary) {
+	const ch = await db.collection('challenges').findOne({ id: res.challenge_id });
+	const finishMs = Date.parse(ch && ch.window && ch.window.end);
+	if (qualifies(ch) && Number.isFinite(finishMs)) {
+		const finishers = arenaSpotlight.finishersOf(ch, res);
+		const signups = finishers.length ? await db.collection('signup_transactions').find({
+			account_name: { $in: finishers }, account_created: true, date: { $gte: new Date(sinceMs) },
+		}).toArray() : [];
+		for (const s of signups) {
+			const invitee = accountKey(s.account_name);
+			const inviter = inviterOf(s);
+			if (!inviter) continue;
+			const out = await rewardInvitee(db, product, ch, finishMs, invitee, inviter, o);
+			if (summary[out] !== undefined) summary[out]++;
+		}
+	}
+	await db.collection(ROUNDS).updateOne({ _id: res.challenge_id },
+		{ $setOnInsert: { at: new Date(o.nowMs) } }, { upsert: true });
+	summary.rounds++;
 }
 
 function resetForTests() { indexes = null; }

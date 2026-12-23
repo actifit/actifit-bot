@@ -232,4 +232,21 @@ maybe('sweep against MongoDB', () => {
 		await ir.runInviteRewards(db, opts());
 		expect(await db.collection('user_gadgets').countDocuments({})).toBe(0);
 	});
+
+	test('a round that fails is logged and retried; the next round still goes through', async () => {
+		await signup('kida', { referrer: 'alice' });
+		await signup('kidb', { referrer: 'bob' });
+		await settledRound(['kida']);
+		await settledRound(['kidb']);
+		const logs = [];
+		let calls = 0;
+		const s = await ir.runInviteRewards(db, opts({ log: (m) => logs.push(m),
+			lock: async () => { if (calls++ === 0) throw new Error('lock store down'); return { release: async () => {} }; } }));
+		expect(s.failed).toBe(1);
+		expect(logs.join(' ')).toMatch(/failed: lock store down/);
+		expect(await rows('kidb')).toHaveLength(1);
+		await ir.runInviteRewards(db, opts());
+		expect(await rows('kida')).toHaveLength(1);
+		expect(await rows('alice')).toHaveLength(1);
+	});
 });

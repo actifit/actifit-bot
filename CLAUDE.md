@@ -311,7 +311,9 @@ within that of `sleigh_bell_since`); the inviter gets one too, at most
 (`invite_rewards`, _id = invitee), each round once (`invite_reward_rounds`), slots in
 `invite_reward_caps`. A banned, phishing-listed or excluded account on either side means neither
 gets one, for good (the claim is marked refused). The sweep waits until the phishing list has
-loaded once. The product must be reward_only and never gift_pair. Notice type `gadget_reward`, category `gadgets`. OFF: `sleigh_bell_enabled: true` and
+loaded once. The product must be reward_only and never gift_pair. Notice type `gadget_reward`, category `market`. The product record is `active: true`,
+`specialevent: true`, NO `sale_end`, `reward_only: true`, a 0 AFIT price entry (older apps read price[0]):
+the site then lists it only to owners, who switch their copy on from the market. OFF: `sleigh_bell_enabled: true` and
 `sleigh_bell_product_id` (a reward_only product) in **api2**'s config.json, then `pm2 restart app`.
 
 Activation (`activationPlan`, before the signed transaction is used) refuses a gadget the user

@@ -1626,7 +1626,7 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 								isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
 								blockListReady: () => phishingAccounts.isLoaded(),
 								lock: (u) => acquireUserLock('gadget-activate', u, 0),
-								notify: (u, text, url) => utils.sendNotification(db, u, 'actifit', 'gadget_reward', 'gadgets', text, url),
+								notify: (u, text, url) => utils.sendNotification(db, u, 'actifit', 'gadget_reward', 'market', text, url),
 								log: (m) => utils.log(m, 'arena'),
 							}));
 						if (!bell.ok || bell.rounds) utils.log('sleigh bell: ' + JSON.stringify(bell), 'arena');
