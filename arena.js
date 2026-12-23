@@ -216,6 +216,13 @@ function validateArenaOp(op) {
 		case OPS.CHALLENGE_CREATE: {
 			if (!isNonEmptyString(op.id)) errors.push('challenge_create: missing id');
 			if (!CHALLENGE_TYPES.includes(op.type)) errors.push(`challenge_create: invalid type "${op.type}"`);
+			// parent_id groups a series and is a lookup key (Mongo find, the web catalog):
+			// a non-string (e.g. an array, which Mongo matches by member) must not slip
+			// past the string-based def_ reservation at ingest.
+			if (op.parent_id !== undefined && op.parent_id !== null
+				&& !(typeof op.parent_id === 'string' && op.parent_id.length > 0 && op.parent_id.length <= 120)) {
+				errors.push('challenge_create: parent_id must be a string of 1-120 characters');
+			}
 			if (op.origin_tier !== undefined && !ORIGIN_TIERS.includes(op.origin_tier)) {
 				errors.push(`challenge_create: invalid origin_tier "${op.origin_tier}"`);
 			}
@@ -414,6 +421,15 @@ async function indexArenaOp(db, chainOp, opts = {}) {
 					return { ok: true, action: 'challenge_created', noop: true };
 				}
 				return { ok: false, reason: 'challenge id already exists' };
+			}
+			// The same reservation applies to parent_id. A def_* parent is what makes a
+			// challenge a member of an official series: the recurrence roller re-broadcasts
+			// it as @actifit (origin_tier 'official') and the series roster/badges group by
+			// it. Checked AFTER the idempotency lookup so a document indexed before this
+			// rule re-tails as a no-op instead of drifting from a reindex. validateArenaOp
+			// has already required parent_id to be a string when present.
+			if (typeof op.parent_id === 'string' && op.parent_id.indexOf('def_') === 0 && signer !== officialAccount) {
+				return { ok: false, reason: 'a def_ parent_id is reserved for the official account' };
 			}
 			// AUTHORITATIVE §7.4 tier gate (Trello #180): derive the SIGNER's real
 			// tier server-side and reject a create the signer isn't entitled to —

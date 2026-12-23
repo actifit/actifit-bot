@@ -328,7 +328,7 @@ describe('arena_api routine contests (#185)', () => {
 
   test('the recurrence roll keeps scoring, badge-only rewards, badge_rule and presentation; next window +14d', () => {
     const [m] = api.routineContests(NOW);
-    const ch = { ...m, state: 'settled' };
+    const ch = { ...m, state: 'settled', created_by: 'actifit' }; // as indexed: signed by @actifit
     const next = jobs.nextOccurrence(ch, Date.parse(m.window.end) + 1000);
     expect(next).toMatchObject({
       parent_id: 'def_mobility_14d', origin_tier: 'official', badge_rule: 'all', art: 'mobility-14d',

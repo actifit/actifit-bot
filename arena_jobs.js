@@ -120,12 +120,34 @@ async function aggregateActiveChallenges(db, opts = {}) {
 
 // ---- resolution / settlement (F5) + recurrence -----------------------------
 
-/** A recurring OFFICIAL default challenge (def_* family) whose window rolls
- *  forward. Restricted to defaults so user challenges never auto-proliferate. */
-function isRecurringDefault(ch) {
-	if (!ch) return false;
-	const base = ch.parent_id || ch.id || '';
-	return base.indexOf('def_') === 0 && !!RECURRENCE_MS[ch.recurrence];
+const DEFAULT_OFFICIAL_ACCOUNT = 'actifit';
+
+/** Whether a challenge document was created by the official account as an
+ *  official challenge. created_by is set at ingest from the op SIGNER, and ingest
+ *  only accepts origin_tier 'official' from the official account, so both fields
+ *  are chain-derived. Checking both means a document is trusted only if the chain
+ *  says @actifit made it - never because of an id or parent_id it carries. */
+function isOfficialDoc(ch, officialAccount = DEFAULT_OFFICIAL_ACCOUNT) {
+	return !!ch && ch.origin_tier === 'official' && ch.created_by === officialAccount;
+}
+
+// The official contest definition in code (arena_api) for a series id. A rolled
+// round is built from it, never from the stored document: a document only says
+// WHICH series and WHEN, so no copy, rewards or scoring stored on any challenge
+// document can be re-published as @actifit.
+function officialDef(base) {
+	return arenaApi.officialContests(0).find((c) => c.id === base) || null;
+}
+
+/** A recurring OFFICIAL default challenge whose window rolls forward: an official
+ *  document of a known official contest whose definition recurs. The def_ prefix
+ *  alone is not enough, and neither is the document's own recurrence: nextOccurrence
+ *  re-broadcasts as an @actifit official round, so the document must itself be
+ *  official and its series must be one the code defines. */
+function isRecurringDefault(ch, officialAccount = DEFAULT_OFFICIAL_ACCOUNT) {
+	if (!isOfficialDoc(ch, officialAccount)) return false;
+	const def = officialDef(ch.parent_id || ch.id);
+	return !!def && !!RECURRENCE_MS[def.recurrence];
 }
 
 /** Whitelisted presentation fields to copy onto a rolled recurrence instance. */
@@ -178,13 +200,14 @@ const SCORING_OVERRIDES = {
 	def_daily_focus: { metric: 'goal_hit', rule: 'threshold', threshold: 5000 },
 };
 
-function nextOccurrence(ch, nowMs) {
-	if (!isRecurringDefault(ch) || !hasWindow(ch.window)) return null;
+function nextOccurrence(ch, nowMs, officialAccount = DEFAULT_OFFICIAL_ACCOUNT) {
+	if (!isRecurringDefault(ch, officialAccount) || !hasWindow(ch.window)) return null;
 	const base = ch.parent_id || ch.id;
+	// Everything except the timing anchor comes from the code definition (see officialDef).
+	const def = officialDef(base);
 	const start = Date.parse(ch.window.start);
-	const end = Date.parse(ch.window.end);
-	const len = end - start;                            // how long each period RUNS
-	const period = RECURRENCE_MS[ch.recurrence] || len; // how often it REPEATS
+	const len = Date.parse(def.window.end) - Date.parse(def.window.start); // how long each period RUNS
+	const period = RECURRENCE_MS[def.recurrence];                          // how often it REPEATS
 	// Roll forward one cadence from this window's start; if we're already past
 	// several periods (a long outage), skip ahead so the new window is current,
 	// not stale. Guard the loop: a non-positive period would spin forever.
@@ -198,27 +221,27 @@ function nextOccurrence(ch, nowMs) {
 	return {
 		op: 'challenge_create', v: 1,
 		id: nextId,
-		type: ch.type,
+		type: def.type,
 		origin_tier: 'official',
-		title: ch.title || null,
-		visibility: ch.visibility || 'public',
-		community: ch.community || null,
-		participants_kind: ch.participants_kind || 'user',
-		window: { start: startIso, end: new Date(nextEnd).toISOString(), tz: (ch.window && ch.window.tz) || 'UTC' },
+		title: def.title || null,
+		visibility: def.visibility || 'public',
+		community: null,
+		participants_kind: 'user',
+		window: { start: startIso, end: new Date(nextEnd).toISOString(), tz: 'UTC' },
 		entry: { mode: 'free' },
-		scoring: SCORING_OVERRIDES[base] || ch.scoring,
-		rewards: ch.rewards || null,
+		scoring: SCORING_OVERRIDES[base] || def.scoring,
+		rewards: def.rewards || null,
 		// Carry the badge rule forward too, or every later round silently falls back
 		// to 'winner' (found in the #193 review).
-		...(ch.badge_rule ? { badge_rule: ch.badge_rule } : {}),
+		...(def.badge_rule ? { badge_rule: def.badge_rule } : {}),
 		// Routine content + weekly schedule (Trello #203). The session count is
 		// recounted for the new window: a cadence that isn't whole weeks can change it,
 		// and ingest rejects a schedule whose count doesn't match its window.
-		...(ch.routine_id ? { routine_id: ch.routine_id } : {}),
-		...(ch.schedule ? { schedule: { days: ch.schedule.days,
-			sessions: arenaVerify.scheduledDays(ch.schedule, { start: startIso, end: new Date(nextEnd).toISOString() }).length } } : {}),
+		...(def.routine_id ? { routine_id: def.routine_id } : {}),
+		...(def.schedule ? { schedule: { days: def.schedule.days,
+			sessions: arenaVerify.scheduledDays(def.schedule, { start: startIso, end: new Date(nextEnd).toISOString() }).length } } : {}),
 		parent_id: base,
-		...presentationOf(ch),
+		...presentationOf(def),
 	};
 }
 
@@ -247,6 +270,7 @@ async function resolveDueChallenges(db, opts = {}) {
 	const asOf = opts.asOf || new Date(nowMs).toISOString();
 	const limit = Number.isInteger(opts.limit) && opts.limit > 0 ? opts.limit : 200;
 	const broadcast = typeof opts.broadcastOp === 'function' ? opts.broadcastOp : null;
+	const officialAccount = opts.officialAccount || DEFAULT_OFFICIAL_ACCOUNT;
 	const challengesC = db.collection('challenges');
 	const resolutionsC = db.collection('challenge_resolutions');
 
@@ -446,16 +470,20 @@ async function resolveDueChallenges(db, opts = {}) {
 				// by a `recurred_to` marker on the resolution record (robust even if the
 				// tailer hasn't yet indexed the new challenge), plus a belt-and-suspenders
 				// check that the next id doesn't already exist.
-				if (broadcast && isRecurringDefault(ch)) {
+				if (broadcast && isRecurringDefault(ch, officialAccount)) {
 					const marker = await resolutionsC.findOne({ challenge_id: ch.id });
 					if (marker && !marker.recurred_to) {
-						const next = nextOccurrence(ch, nowMs);
+						const next = nextOccurrence(ch, nowMs, officialAccount);
 						// Guard against a double-roll: skip if the exact next id exists, OR
 						// if ANY successor of this base already covers a window at/after this
 						// one's end (the next id is now-derived via skip-ahead, so a crash-
 						// retry across a period boundary could otherwise compute a new id).
 						const base = ch.parent_id || ch.id;
-						const siblings = await challengesC.find({ parent_id: base }).toArray();
+						// Official documents only: a non-official challenge carrying this
+						// parent_id (indexed before ingest reserved def_ parents) must not be
+						// able to make the series look already rolled and stop it.
+						const siblings = (await challengesC.find({ parent_id: base }).toArray())
+							.filter((s) => isOfficialDoc(s, officialAccount));
 						const alreadyRolled = next && (
 							siblings.some((s) => s.id === next.id) ||
 							siblings.some((s) => s.window && Date.parse(s.window.start) >= Date.parse(ch.window.end))
@@ -755,7 +783,7 @@ const AUTO_ENROLL_MAX_ATTEMPTS = 48;   // hourly cron => ~2 days
  * its create op set (`free` for every default).
  *
  * @param {object} db
- * @param {object} [opts] { asOf, now, limit, broadcastOp, lookbackDays, maxRoster,
+ * @param {object} [opts] { asOf, now, limit, officialAccount, broadcastOp, lookbackDays, maxRoster,
  *                          opsPerTick, log }
  * @returns {Promise<{ok, processed, enrolled, ops, skipped, failed, deferred}>}
  */
@@ -765,6 +793,7 @@ async function autoEnrollRecurrences(db, opts = {}) {
 	const nowMs = Number.isFinite(opts.now) ? opts.now : Date.parse(asOf);
 	const limit = Number.isInteger(opts.limit) && opts.limit > 0 ? opts.limit : 50;
 	const broadcast = typeof opts.broadcastOp === 'function' ? opts.broadcastOp : null;
+	const officialAccount = opts.officialAccount || DEFAULT_OFFICIAL_ACCOUNT;
 	const lookbackDays = Number.isFinite(opts.lookbackDays) && opts.lookbackDays > 0
 		? opts.lookbackDays
 		: AUTO_ENROLL_LOOKBACK_DAYS;
@@ -865,7 +894,7 @@ async function autoEnrollRecurrences(db, opts = {}) {
 			// Cheap belt-and-suspenders: this pass broadcasts an OFFICIAL-signed op, so
 			// it must never be pointed at anything but a recurring official default,
 			// whatever a future writer of `recurred_to` does.
-			if (!isRecurringDefault(target)) {
+			if (!isRecurringDefault(target, officialAccount)) {
 				await mark('target is not a recurring official default');
 				skipped++;
 				continue;
@@ -877,7 +906,11 @@ async function autoEnrollRecurrences(db, opts = {}) {
 			// in-memory test mock supports no $or).
 			const base = target.parent_id || target.id;
 			const seriesIds = new Set([base]);
-			for (const s of await challengesC.find({ parent_id: base }).toArray()) seriesIds.add(s.id);
+			// Official occurrences only (see the sibling filter in resolveDueChallenges):
+			// a non-official challenge with this parent_id must not add its roster.
+			for (const s of await challengesC.find({ parent_id: base }).toArray()) {
+				if (isOfficialDoc(s, officialAccount)) seriesIds.add(s.id);
+			}
 			seriesIds.delete(target.id);   // never source from the target itself
 
 			// Collect candidates AND opt-outs separately over the whole series. The

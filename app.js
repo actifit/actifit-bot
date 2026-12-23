@@ -1575,6 +1575,7 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 				if (config.arena_autoenroll_enabled) {
 					try {
 						await arenaJobs.autoEnrollRecurrences(db, {
+							officialAccount: arenaOfficialAccount,
 							broadcastOp: arenaBroadcastOp,
 							lookbackDays: Number.isFinite(config.arena_autoenroll_lookback_days)
 								? config.arena_autoenroll_lookback_days
