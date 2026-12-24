@@ -36,6 +36,9 @@
  *   refunded by hand;
  * - the transfer index reads head (not only irreversible) history.
  *
+ * Age assurance (18+): an under-18 `age_bracket` in the quote or submit body is refused first
+ * (403 {accountCreated: false, reason: 'age_restricted', retryable: false}), via `deps.ageGate`.
+ *
  * Load-time safe: requires only node built-ins and recaptcha.js. Every external effect comes in via `deps`,
  * so the routes can be tested on a bare Express app.
  */
@@ -439,7 +442,13 @@ function createSignupWithKeys(deps) {
 
 	// ---- quote -------------------------------------------------------------------------------
 
+	// Age assurance (18+): an under-18 `age_bracket` is refused FIRST, before any lookup, slot,
+	// claim, broadcast or delegation, and nothing is stored (no account exists).
+	const ageRefused = (body) => !!deps.ageGate && deps.ageGate.signupRefused(body);
+	const AGE_REFUSAL = () => ({ status: 403, body: { accountCreated: false, reason: 'age_restricted', retryable: false } });
+
 	async function quote(body, ip) {
+		if (ageRefused(body)) return AGE_REFUSAL();
 		const s = await settings();
 		if (!s.enabled) return { status: 503, body: { enabled: false, reason: 'signup_disabled' } };
 		if (await overLimit('quote:' + String(ip || 'unknown'), QUOTES_PER_IP)) return { status: 429, body: { reason: 'rate_limited', retry_after: 3600 } };
@@ -607,6 +616,7 @@ function createSignupWithKeys(deps) {
 	}
 
 	async function submit(body, ip, ctx = {}) {
+		if (ageRefused(body)) return AGE_REFUSAL();
 		const s = await settings();
 		if (!s.enabled) return { status: 503, body: { accountCreated: false, reason: 'signup_disabled', retryable: true } };
 		const parsed = parseSignupRequest(body, deps);

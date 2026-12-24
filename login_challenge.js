@@ -10,6 +10,7 @@
 
 const crypto = require('crypto');
 const dhive = require('@hiveio/dhive');
+const ageLib = require('./age_gate');
 
 const CHALLENGE_TTL_MS = 2 * 60 * 1000;
 const USERNAME_RE = /^[a-z][a-z0-9.-]{2,15}$/;
@@ -30,9 +31,12 @@ let ttlIndexReady = null;
 
 /**
  * Store a new nonce for `username` and return what the client must sign.
+ * `fields.under18`: the request signalled an account holder under 18 (age assurance). Only
+ * that boolean is kept with the nonce (never the bracket), so the login that proves control
+ * of the account can flag it.
  * @returns {Promise<{nonce, message, expires_in}>}
  */
-async function createChallenge(db, username, now = Date.now) {
+async function createChallenge(db, username, now = Date.now, fields = {}) {
 	// expired challenges are removed by MongoDB (TTL index), created once per process
 	if (!ttlIndexReady) {
 		ttlIndexReady = db.collection('login_challenges').createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 })
@@ -44,6 +48,7 @@ async function createChallenge(db, username, now = Date.now) {
 		user: username,
 		expires_at: new Date(now() + CHALLENGE_TTL_MS),
 		created_at: new Date(now()),
+		...(fields && fields.under18 === true ? { age_under18: true } : {}),
 	});
 	return { nonce, message: loginMessage(username, nonce), expires_in: Math.floor(CHALLENGE_TTL_MS / 1000) };
 }
@@ -54,13 +59,18 @@ async function createChallenge(db, username, now = Date.now) {
  * @returns {Promise<boolean>}
  */
 async function consumeChallenge(db, username, nonce, now = Date.now) {
-	if (typeof nonce !== 'string' || !/^[0-9a-f]{64}$/.test(nonce)) return false;
+	return !!(await takeChallenge(db, username, nonce, now));
+}
+
+/** consumeChallenge, answering the challenge row itself (or null). */
+async function takeChallenge(db, username, nonce, now = Date.now) {
+	if (typeof nonce !== 'string' || !/^[0-9a-f]{64}$/.test(nonce)) return null;
 	const res = await db.collection('login_challenges').findOneAndDelete({
 		_id: nonce, user: username, expires_at: { $gt: new Date(now()) },
 	});
 	// driver 5 returns { value }; driver 6 returns the document itself
 	const doc = res && Object.prototype.hasOwnProperty.call(res, 'value') ? res.value : res;
-	return !!doc;
+	return doc || null;
 }
 
 /**
@@ -91,15 +101,20 @@ const LOGIN_METHODS = ['keychain', 'hiveauth', 'posting'];
  * @param {(username) => Promise<object|null>} deps.getAccount  the Hive account from chain
  * @param {(username) => Promise<boolean>} deps.isDeleted
  * @param {(req, res, username, account, loginsrc) => any} deps.completeLogin  issues the session
+ * @param {object} [deps.ageGate]  age_gate.createAgeGate(): an under-18 `age_bracket` (sent with
+ *   the challenge or the verify) flags the account once the signature proves control of it, and
+ *   a flagged account gets no session (403 {error: 'age_restricted'})
  */
-function createHandlers({ getDb, getAccount, isDeleted, completeLogin, log = console.log }) {
+function createHandlers({ getDb, getAccount, isDeleted, completeLogin, ageGate = null, log = console.log }) {
 	async function challenge(req, res) {
 		const username = req.body && req.body.username;
 		if (!validUsername(username)) {
 			return res.status(400).json({ success: false, message: 'Invalid username' });
 		}
 		try {
-			const c = await createChallenge(getDb(), username);
+			// nothing is flagged here: the request has not proven control of the account yet
+			const under18 = !!ageGate && ageGate.enabled() && ageLib.under18Signal(req.body);
+			const c = await createChallenge(getDb(), username, Date.now, { under18 });
 			return res.json(Object.assign({ success: true }, c));
 		} catch (err) {
 			log('loginChallenge failed for ' + username + ' - ' + (err && err.message ? err.message : err));
@@ -119,7 +134,8 @@ function createHandlers({ getDb, getAccount, isDeleted, completeLogin, log = con
 		}
 		try {
 			// the challenge is consumed first, so it can never be tried twice
-			if (!(await consumeChallenge(getDb(), username, body.nonce))) {
+			const ch = await takeChallenge(getDb(), username, body.nonce);
+			if (!ch) {
 				return fail(403, 'unknown or expired challenge', 'Login request expired. Please try again.');
 			}
 			if (await isDeleted(username)) {
@@ -131,6 +147,11 @@ function createHandlers({ getDb, getAccount, isDeleted, completeLogin, log = con
 			}
 			if (!verifyPostingSignature(account, loginMessage(username, body.nonce), body.signature)) {
 				return fail(403, 'signature does not match a current posting key', 'Login failed');
+			}
+			// age assurance (18+): only now that the signature proved control of the account
+			if (ageGate && await ageGate.loginRefused(username, body, { under18: ch.age_under18 === true })) {
+				log('loginVerify refused: age assurance');
+				return res.status(403).json(ageLib.REFUSAL);
 			}
 			const method = LOGIN_METHODS.includes(body.method) ? body.method : 'unknown';
 			return await completeLogin(req, res, username, account, 'signed-' + method);
@@ -145,5 +166,5 @@ function createHandlers({ getDb, getAccount, isDeleted, completeLogin, log = con
 
 module.exports = {
 	createHandlers,
-	CHALLENGE_TTL_MS, loginMessage, validUsername, createChallenge, consumeChallenge, verifyPostingSignature,
+	CHALLENGE_TTL_MS, loginMessage, validUsername, createChallenge, consumeChallenge, takeChallenge, verifyPostingSignature,
 };

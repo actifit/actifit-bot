@@ -258,7 +258,7 @@ async function payReward(db, { user, tier, amount, note, ssv }, notify, nowMs) {
 async function payIntent(db, ssv, banned, notify, now = Date.now) {
 	const intent = await consumeIntent(db, parseV1(ssv.custom_data), now);
 	if (!intent) return { error: 'Unknown or expired reward' };
-	if (banned(intent.user)) return { error: 'Account banned from rewards' };
+	if (await banned(intent.user)) return { error: 'Account banned from rewards' };
 	const amount = rewardAmount(intent.tier);
 	try {
 		return await payReward(db, {
@@ -311,7 +311,7 @@ async function payLegacy(db, ssv, banned, notify, nowMs = Date.now(), legacyUnti
 	const data = ssv.custom_data.split('_');
 	const user = (data[0] || '').toLowerCase();
 	if (data.length < 4 || !HIVE_USER_RE.test(user) || isNaN(data[1])) return { error: 'Error performing action' };
-	if (banned(user)) return { error: 'Account banned from rewards' };
+	if (await banned(user)) return { error: 'Account banned from rewards' };
 	const amount = capLegacyAmount(data[2], data[1]);
 	if (amount === null) return { error: 'Error performing action' };
 	if (!(await knownAccount(db, user))) return { error: 'Unknown account' };

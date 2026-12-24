@@ -32,6 +32,8 @@ const ERRORS = {
 	max_per_user: 'You already own the maximum of this item',
 	requirements: 'Requirements for this item are not met',
 	requirements_unavailable: 'Could not check the requirements for this item, please try again',
+	// age assurance (18+); a neutral reason, as these answers are public
+	account_restricted: 'This item is not available for this account',
 };
 
 function fail(reason) {
@@ -141,10 +143,23 @@ async function requirementsCheck(db, user, product, deps) {
 	return { ok: true };
 }
 
+// Age assurance (18+): deps.isAgeRestricted(user) -> true refuses (account_restricted). A failed
+// lookup refuses too, as a retryable requirements_unavailable.
+async function ageCheck(user, deps) {
+	if (!deps || typeof deps.isAgeRestricted !== 'function') return { ok: true };
+	try {
+		return (await deps.isAgeRestricted(user)) ? fail('account_restricted') : { ok: true };
+	} catch (err) {
+		console.log('gadget rules: age gate lookup failed - ' + (err && err.message ? err.message : err));
+		return fail('requirements_unavailable');
+	}
+}
+
 // Every rule for buying qty copies of product, cheapest first. Non-binding for stock: the
 // reservation below is the real stock check.
 async function purchaseCheck(db, user, product, qty, deps, nowMs) {
 	const steps = [
+		() => ageCheck(user, deps),
 		() => saleCheck(product, nowMs),
 		() => stockCheck(product, qty),
 		() => maxPerUserCheck(db, user, product, qty),
@@ -192,6 +207,6 @@ async function activeCapCheck(db, user, adding, max) {
 
 module.exports = {
 	DEFAULT_MAX_ACTIVE, ERRORS,
-	saleCheck, stockCheck, maxPerUserCheck, requirementsCheck, purchaseCheck, rankFrom, parseDate,
+	saleCheck, stockCheck, maxPerUserCheck, requirementsCheck, ageCheck, purchaseCheck, rankFrom, parseDate,
 	reserveStock, releaseStock, activeCapCheck,
 };

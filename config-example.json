@@ -84,5 +84,6 @@
   "gemini_api_key": "",
   "gemini_model": "gemini-3.5-flash-lite",
   "ai_enabled": true,
+  "age_gate_enabled": true,
   "ai_limits": { "chat": 40, "workout": 5, "translate": 60, "global": 3000 }
 }

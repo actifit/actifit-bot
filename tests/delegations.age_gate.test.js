@@ -1,0 +1,124 @@
+/**
+ * Age assurance (18+) in the reward runs (delegations.js): flagged accounts are SKIPPED
+ * (count logged, never names), nothing else changes. Uses tests/test-config.json for
+ * config.json, and a real MongoDB (set MONGO_TEST_URI) for the delegator rewards.
+ */
+
+const path = require('path');
+
+for (const m of ['node:fs', 'fs']) {
+	jest.doMock(m, () => {
+		const actual = jest.requireActual('fs');
+		return {
+			...actual,
+			readFileSync: jest.fn((p, o) => (path.basename(p) === 'config.json'
+				? actual.readFileSync(path.join(__dirname, 'test-config.json'), o)
+				: actual.readFileSync(p, o))),
+		};
+	});
+}
+jest.doMock('firebase-admin', () => ({ initializeApp: jest.fn(), credential: { cert: jest.fn() }, messaging: jest.fn(() => ({})) }));
+jest.doMock('web3', () => { const W = jest.fn(() => ({ eth: { Contract: jest.fn(() => ({ methods: {} })), accounts: { wallet: { add: jest.fn(), create: jest.fn() } } }, utils: {} })); W.Web3 = W; return W; });
+jest.doMock('sscjs', () => jest.fn(() => ({ find: jest.fn(() => Promise.resolve([])) })));
+
+const dhive = require('@hiveio/dhive');
+const { ObjectId } = require('mongodb');
+const { createMockDb } = require('./helpers/mock-db');
+const utils = require('../utils');
+const d = require('../delegations');
+const ag = require('../age_gate');
+
+const MONGO_URI = process.env.MONGO_TEST_URI;
+
+(MONGO_URI ? describe : describe.skip)('daily delegator AFIT rewards skip flagged accounts', () => {
+	const { MongoClient } = jest.requireActual('mongodb');
+	const TRX = 'hive_delegation_transactions';
+	const ACT = 'hive_active_delegations';
+	const longAgo = new Date('2025-01-01T00:00:00Z');
+	const start = new Date('2026-10-20T00:00:00Z');
+	const end = new Date('2026-10-22T00:00:00Z');
+	let client, db, chainHp, logs;
+	const fakeNode = { database: { call: async (m, [delegator, delegatee]) => {
+		const hp = chainHp[delegator] || 0;
+		return hp > 0 ? [{ delegator, delegatee, vesting_shares: hp.toFixed(6) + ' VESTS' }] : [];
+	} } };
+
+	beforeAll(async () => {
+		client = await new MongoClient(MONGO_URI).connect();
+		db = client.db('deleg_age_test_' + Date.now());
+		d.__setTestDb(db);
+	});
+	afterAll(async () => { if (db) await db.dropDatabase(); if (client) await client.close(); });
+	beforeEach(async () => {
+		await db.dropDatabase();
+		d.__setChainTotals(1, 1);
+		chainHp = { alice: 1000, kid: 500, bob: 200 };
+		const rows = [['alice', 1000], ['kid', 500], ['bob', 200]];
+		await db.collection(TRX).insertMany(rows.map(([delegator, steem_power]) => ({ delegator, steem_power, tx_date: longAgo, vesting_shares: steem_power + ' VESTS' })));
+		await db.collection(ACT).insertMany(rows.map(([delegator, steem_power]) => ({ _id: delegator, delegator, steem_power, tx_date: longAgo })));
+		await db.collection(ag.COLLECTION).insertOne({ _id: 'kid', under18: true, seen_at: new Date().toISOString(), source: 'app_signal' });
+		jest.spyOn(utils, 'rewardCap').mockReturnValue(1600 / 2); // 2 days x 800 = 1600 < 1700 HP: multiplier < 1
+		logs = [];
+		jest.spyOn(console, 'log').mockImplementation((...a) => { logs.push(a.join(' ')); });
+	});
+	afterEach(() => { jest.restoreAllMocks(); delete utils.getConfig().age_gate_enabled; });
+
+	test('the flagged delegator is skipped; the others get exactly what they would have', async () => {
+		const r = await d.computeDelegationRewards('HIVE', fakeNode, TRX, ACT, start, end, 2);
+		const by = Object.fromEntries(r.rows.map((x) => [x.orig_account, x.token_count]));
+		expect(by.kid).toBeUndefined();
+		// multiplier from ALL chain HP (1700), so nobody else's share moves
+		expect(r.multiplier).toBeCloseTo(800 / 1700, 6);
+		expect(by.alice).toBeCloseTo(+(2000 * 800 / 1700).toFixed(3), 3);
+		expect(by.bob).toBeCloseTo(+(400 * 800 / 1700).toFixed(3), 3);
+		expect(logs).toContain('delegator rewards: skipped 1 age-restricted account(s)');
+		expect(logs.join('\n')).not.toMatch(/\bkid\b.*age|age.*\bkid\b/);
+		// nothing deleted, moved or written for the flagged account
+		expect(await db.collection('token_transactions').countDocuments({})).toBe(0);
+		expect(await db.collection(ag.COLLECTION).countDocuments({ _id: 'kid' })).toBe(1);
+	});
+
+	test('a flagged ALT beneficiary is skipped too', async () => {
+		const alt = d.ALT_BENEFICIARIES.find((a) => a.reward_benefit === '1');
+		if (!alt) return; // the pinned list has no AFIT redirect
+		chainHp[alt.delegator] = 300;
+		await db.collection(TRX).insertOne({ delegator: alt.delegator, steem_power: 300, tx_date: longAgo, vesting_shares: '300 VESTS' });
+		await db.collection(ACT).insertOne({ _id: alt.delegator, delegator: alt.delegator, steem_power: 300, tx_date: longAgo });
+		await db.collection(ag.COLLECTION).insertOne({ _id: alt.alt_account, under18: true });
+		const r = await d.computeDelegationRewards('HIVE', fakeNode, TRX, ACT, start, end, 2);
+		expect(r.rows.map((x) => x.orig_account)).not.toContain(alt.delegator);
+	});
+
+	test('age_gate_enabled: false pays the flagged account as before', async () => {
+		utils.getConfig().age_gate_enabled = false;
+		const r = await d.computeDelegationRewards('HIVE', fakeNode, TRX, ACT, start, end, 2);
+		expect(r.rows.map((x) => x.orig_account).sort()).toEqual(['alice', 'bob', 'kid']);
+	});
+});
+
+describe('daily AFIT -> Hive-Engine move skips flagged accounts (order left as it is)', () => {
+	const KEY = dhive.PrivateKey.fromSeed('age-gate-afit-move').toString();
+	const CONFIG = { account: 'actifit', active_key: KEY, max_afit_to_se_day: 5000, free_movable_afit_day: 300, afitx_afit_move_ratio: 100, afit_powerdown_days: 7 };
+
+	test('the flagged account is skipped and nothing is sent for it', async () => {
+		const db = createMockDb();
+		d.__setTestDb(db);
+		db.collection('user_tokens').__seed([{ _id: 'kid', user: 'kid', tokens: 1000 }]);
+		const order = { _id: new ObjectId(), user: 'kid', daily_afit_transfer: 100, date: new Date() };
+		db.collection('powering_down_he').__seed([order]);
+		db.collection(ag.COLLECTION).__seed([{ _id: 'kid', under18: true }]);
+		const hsc = { findOne: jest.fn(async () => ({ balance: '10000' })), getTransactionInfo: jest.fn(async () => null) };
+		const hiveClient = new dhive.Client('http://127.0.0.1:1');
+		hiveClient.broadcast.send = jest.fn(async () => ({ id: 'x' }));
+		const spy = jest.spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			const out = await d.processAfitMoves(true, { config: CONFIG, hsc, ssc: null, hiveClient, sleep: async () => {}, gapMs: 0, resolveOpts: { now: () => 0, attempts: 1 } });
+			expect(out.sent).toBe(0);
+			expect(out.skipped).toBe(1);
+			expect(hiveClient.broadcast.send).not.toHaveBeenCalled();
+			expect(db.collection('powering_down_he').__data()).toHaveLength(1);
+			expect(db.collection('user_tokens').__data()[0].tokens).toBe(1000);
+			expect(spy.mock.calls.map((c) => c.join(' '))).toContain('AFIT move: age-restricted account. Skip');
+		} finally { spy.mockRestore(); }
+	});
+});

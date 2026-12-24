@@ -265,7 +265,9 @@ function nextOccurrence(ch, nowMs, officialAccount = DEFAULT_OFFICIAL_ACCOUNT) {
  * it, settle/recurrence are skipped and only Merits/results/events are written.
  *
  * @param {object} db
- * @param {object} [opts] { now, asOf, limit, officialAccount, broadcastOp, log, testAccounts }
+ * @param {object} [opts] { now, asOf, limit, officialAccount, broadcastOp, log, testAccounts, restrictedAmong }
+ *   restrictedAmong: async (entities) -> Set of the age-restricted (18+) accounts among them
+ *   (age_gate.js). They are left out of the settle entirely: no place, prize or badge.
  *   testAccounts: config arena_test_accounts as read for this sweep (default list when
  *   not an array, [] = nobody is internal).
  * @returns {Promise<{ok, processed, resolved, settled, recurred, failed, skipped}>}
@@ -382,11 +384,21 @@ async function resolveDueChallenges(db, opts = {}) {
 				});
 				const board = await db.collection('standings').findOne({ id: ch.id });
 				const rows = (board && Array.isArray(board.rows)) ? board.rows : [];
-				const boardStandings = rows.map((r) => ({
+				let boardStandings = rows.map((r) => ({
 					entity: r.entity,
 					rank: r.rank,
 					score_verified: r.score != null ? r.score : (r.points != null ? r.points : 0),
 				}));
+				// Age assurance (18+): flagged accounts leave the board before anything is drawn.
+				// Only new resolutions: one already recorded is never redone.
+				if (typeof opts.restrictedAmong === 'function' && boardStandings.length) {
+					const restricted = await opts.restrictedAmong(boardStandings.map((r) => r.entity));
+					if (restricted && restricted.size) {
+						const before = boardStandings.length;
+						boardStandings = boardStandings.filter((r) => !restricted.has(String(r.entity).toLowerCase()));
+						log(`arena resolve: ${ch.id} left out ${before - boardStandings.length} age-restricted account(s)`);
+					}
+				}
 				// Our own test accounts (arena_test_accounts) never take a place, an AFIT
 				// prize or a podium badge: they leave the ranking BEFORE prizes are drawn,
 				// so the real finishers move up and every place is filled. They stay in the

@@ -340,6 +340,49 @@ a race past the last copy is logged as OVERSOLD, not undone. Activation ids must
 hex (`isGadgetId`), and the friend's copy is decided under the friend's own `gadget-activate`
 lock (busy = it waits as bought).
 
+## Age assurance (18+) (`age_gate.js`)
+
+Actifit is 18+ worldwide (owner, 2026-12-24). The apps read the OS age bracket and send it;
+this bot is the single gate (the website relies on it). Published
+contract, do not change names, values or status codes:
+- Optional body field `age_bracket` on `POST /app/signupQuote`, `/app/signupWithKeys`,
+  `/loginChallenge`, `/loginVerify`, `/loginAuth`: `under_13` | `13_15` | `16_17` | `18_plus`.
+  The first three are under 18. Missing/null = no signal (as before); any other value = no
+  signal too (only a count is logged, never the value).
+- `POST /app/ageSignal` (checkHdrs, rate-limited per IP), body `{age_bracket}`: under 18 flags
+  the account, ends ALL its sessions (`user_login_token` deleteMany {user}) and answers
+  `403 {"error":"age_restricted"}`; 18_plus / no signal answers `200 {"ok": true}`.
+- Signup under 18: `403 {"accountCreated": false, "reason": "age_restricted", "retryable": false}`,
+  checked FIRST in quote and submit (before settings, slots, claims, broadcast, delegation);
+  nothing is stored.
+- Login under 18 flags the account only AFTER the key/signature proved control of it (a bracket
+  sent with `/loginChallenge` is kept on the nonce as `age_under18: true` until `/loginVerify`),
+  then `403 {"error":"age_restricted"}`, no session. A flagged account is refused at login
+  whatever the bracket, and checkHdrs answers it `403 {"error":"age_restricted"}` on every
+  session route.
+
+Storage: `age_restrictions` `{_id: <account, lowercase>, under18: true, seen_at: <ISO, FIRST
+signal>, source: 'app_signal'}`, upserted. The bracket is never stored, logged or forwarded
+(analytics, Meta CAPI, notifications). An 18_plus signal NEVER clears a flag: support clears it
+by hand (delete the row; other processes see it within the 60s cache). Lookups are cached 60s
+in-process; flagging updates that process's cache at once.
+
+Also refused / skipped for a flagged account: gadget buys and `/productBuyCheck` (purchase rule
+`account_restricted`, a neutral reason since these answers are public; HIVE buys follow the
+`refund_pending` pattern), gadget activation (also as the friend), web vote/edit/comment AFIT
+rewards, ad rewards (`/ssv-verify`), earned-code redemption of a flagged owner, the Arena tailer
+(`join`, `checkin`, `challenge_create` refused as `signer is age-restricted`, after the
+idempotency checks), settlement (left out of the settle: no place, prize or badge), Spotlight,
+Sleigh Bell and Spotlight Star (like a banned account), and in delegations.js the daily
+delegator AFIT, the weekly HIVE/HBD file, the AFIT -> H-E move and the gadget buy prize draw.
+Reward runs only SKIP (count logged, no names): the owner has not decided what happens to
+pending rewards, so nothing is deleted, forfeited or moved (`ageRestrictedSet` /
+`ageGate.skipRestricted`). AFIT for reports is paid by the actifit-voter repo, not here: it needs
+its own change.
+
+`age_gate_enabled` (default true): `false` turns every check off; `/app/ageSignal` still
+answers 200 ok and stores nothing.
+
 ## Gemini (AI) — the key lives only here
 
 `ai_proxy.js` serves the apps' AI features (`/ai/chat`, `/ai/workoutPlan`,

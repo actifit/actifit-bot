@@ -1,0 +1,206 @@
+/**
+ * Age assurance (18+) through the real app.js routes, against a real MongoDB (set
+ * MONGO_TEST_URI): /loginAuth, /loginChallenge + /loginVerify, POST /app/ageSignal, the
+ * checkHdrs gate on every session route, the signup routes, and age_gate_enabled: false.
+ * Chain reads are stubbed (as in signed-login.test.js).
+ */
+
+const path = require('path');
+
+const MONGO_URI = process.env.MONGO_TEST_URI;
+const DB_NAME = 'age_gate_routes_test_' + Date.now();
+
+for (const m of ['node:fs', 'fs']) {
+	jest.doMock(m, () => {
+		const actual = jest.requireActual('fs');
+		return {
+			...actual,
+			readFileSync: jest.fn((p, o) => {
+				if (path.basename(p) !== 'config.json') return actual.readFileSync(p, o);
+				const cfg = JSON.parse(actual.readFileSync(path.join(__dirname, '../test-config.json'), 'utf8'));
+				Object.assign(cfg, { mongo_uri: MONGO_URI, mongo_local: MONGO_URI, db_name: DB_NAME });
+				return JSON.stringify(cfg);
+			}),
+		};
+	});
+}
+const appClients = [];
+jest.doMock('mongodb', () => {
+	const actual = jest.requireActual('mongodb');
+	class TrackedClient extends actual.MongoClient {
+		constructor(...args) { super(...args); appClients.push(this); }
+	}
+	return { ...actual, MongoClient: TrackedClient };
+});
+jest.doMock('firebase-admin', () => ({ initializeApp: jest.fn(), credential: { cert: jest.fn() }, messaging: jest.fn(() => ({})) }));
+jest.doMock('@hiveio/dhive', () => {
+	const actual = jest.requireActual('@hiveio/dhive');
+	return { ...actual, Client: jest.fn(() => ({ database: { call: jest.fn(async () => []) } })) };
+});
+jest.doMock('web3', () => { const W = jest.fn(() => ({ eth: { Contract: jest.fn(() => ({ methods: {} })), accounts: { wallet: { add: jest.fn(), create: jest.fn() } } }, utils: {} })); W.Web3 = W; return W; });
+jest.doMock('sscjs', () => jest.fn(() => ({ find: jest.fn(() => Promise.resolve([])) })));
+
+const dhive = jest.requireActual('@hiveio/dhive');
+const KEY = dhive.PrivateKey.fromSeed('age-gate-routes-key');
+const OTHER = dhive.PrivateKey.fromSeed('age-gate-routes-other');
+const pub = (k) => k.createPublic().toString();
+const sign = (k, msg) => k.sign(dhive.cryptoUtils.sha256(Buffer.from(msg, 'utf8'))).toString();
+const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [], key_auths: [[pub(KEY), 1]] } });
+
+(MONGO_URI ? describe : describe.skip)('age assurance (real app, real MongoDB)', () => {
+	const request = require('supertest');
+	const { MongoClient } = jest.requireActual('mongodb');
+	let app, mc, db, cfg, ageGate;
+
+	beforeAll(async () => {
+		const origSetTimeout = global.setTimeout;
+		jest.spyOn(global, 'setTimeout').mockImplementation((fn, d) => ((typeof d === 'number' && d > 20000) ? null : origSetTimeout(fn, d)));
+		jest.spyOn(global, 'setInterval').mockImplementation(() => null);
+		const express = require('express');
+		const listen = express.application.listen;
+		express.application.listen = jest.fn(() => ({ setTimeout: jest.fn(), close: jest.fn() }));
+		app = require('../../app');
+		express.application.listen = listen;
+		const utils = require('../../utils');
+		cfg = utils.getConfig();
+		ageGate = require('../../age_gate');
+		utils.getAccountData = jest.fn(async (u) => ({ HIVE: acct(u) }));
+		utils.validateAccountLogin = jest.fn(async (u, k) => {
+			let ok = false;
+			try { ok = dhive.PrivateKey.fromString(k).createPublic().toString() === pub(KEY); } catch (e) { /* not a key */ }
+			return { result: ok, account: acct(u) };
+		});
+		mc = await MongoClient.connect(MONGO_URI);
+		db = mc.db(DB_NAME);
+		for (let i = 0; i < 60; i++) {
+			const r = await request(app).get('/userSettings/nobody');
+			if (r.status === 200) break;
+			await new Promise((res) => origSetTimeout(res, 500));
+		}
+	}, 120000);
+	afterAll(async () => {
+		if (db) await db.dropDatabase();
+		if (mc) await mc.close();
+		await Promise.all(appClients.map((c) => c.close().catch(() => {})));
+	});
+	beforeEach(async () => {
+		delete cfg.age_gate_enabled;
+		ageGate.resetCache();
+		await db.collection('age_restrictions').deleteMany({});
+		await db.collection('user_login_token').deleteMany({});
+	});
+
+	const loginAuth = (username, extra = {}) => request(app).post('/loginAuth').send({ username, ppkey: KEY.toString(), ...extra });
+	const flagged = async (u) => db.collection('age_restrictions').countDocuments({ _id: u, under18: true });
+	const sessions = async (u) => db.collection('user_login_token').countDocuments({ user: u });
+	// a checkHdrs route that answers 200 with a known body for a session that gets through
+	const sessionRoute = (token) => request(app).get('/myFreeSignupLinks/').set('x-acti-token', token);
+
+	test('/loginAuth: under-18 bracket after a valid key -> flagged, 403, no session', async () => {
+		const r = await loginAuth('kidauth', { age_bracket: '13_15' });
+		expect(r.status).toBe(403);
+		expect(r.body).toEqual({ error: 'age_restricted' });
+		expect(await flagged('kidauth')).toBe(1);
+		expect(await sessions('kidauth')).toBe(0);
+		const row = await db.collection('age_restrictions').findOne({ _id: 'kidauth' });
+		expect(Object.keys(row).sort()).toEqual(['_id', 'seen_at', 'source', 'under18']);
+		// already flagged: refused with no bracket, and with 18_plus
+		expect((await loginAuth('kidauth')).status).toBe(403);
+		expect((await loginAuth('kidauth', { age_bracket: '18_plus' })).body).toEqual({ error: 'age_restricted' });
+		expect(await flagged('kidauth')).toBe(1);
+	});
+
+	test('/loginAuth: a wrong key never flags the named account', async () => {
+		const r = await request(app).post('/loginAuth').send({ username: 'victim', ppkey: OTHER.toString(), age_bracket: 'under_13' });
+		expect(r.status).toBe(403);
+		expect(r.body).not.toEqual({ error: 'age_restricted' });
+		expect(await flagged('victim')).toBe(0);
+	});
+
+	test('/loginAuth: 18_plus, junk or no signal logs in as before', async () => {
+		for (const age_bracket of ['18_plus', 'what', undefined]) {
+			const r = await loginAuth('adultauth', age_bracket === undefined ? {} : { age_bracket });
+			expect(r.status).toBe(200);
+			expect(r.body.success).toBe(true);
+		}
+		expect(await db.collection('age_restrictions').countDocuments({})).toBe(0);
+	});
+
+	test('/loginChallenge + /loginVerify: bracket at the challenge, flagged only after the signature', async () => {
+		const ch = await request(app).post('/loginChallenge').send({ username: 'kidsigned', age_bracket: 'under_13' });
+		expect(ch.status).toBe(200);
+		expect(await flagged('kidsigned')).toBe(0);
+		const bad = await request(app).post('/loginVerify').send({ username: 'kidsigned', nonce: ch.body.nonce, signature: sign(OTHER, ch.body.message) });
+		expect(bad.status).toBe(403);
+		expect(await flagged('kidsigned')).toBe(0);
+		const ch2 = await request(app).post('/loginChallenge').send({ username: 'kidsigned', age_bracket: 'under_13' });
+		const ok = await request(app).post('/loginVerify').send({ username: 'kidsigned', nonce: ch2.body.nonce, signature: sign(KEY, ch2.body.message), method: 'keychain' });
+		expect(ok.status).toBe(403);
+		expect(ok.body).toEqual({ error: 'age_restricted' });
+		expect(await flagged('kidsigned')).toBe(1);
+		expect(await sessions('kidsigned')).toBe(0);
+	});
+
+	test('/app/ageSignal: under 18 flags, ends ALL sessions and 403; next session request is refused at once (cache invalidated)', async () => {
+		const l1 = await loginAuth('kidsignal');
+		expect(l1.status).toBe(200);
+		// a second session row (another device)
+		await db.collection('user_login_token').insertOne({ user: 'kidsignal', token_hash: 'other-device' });
+		// a session request first, so "not flagged" is in the cache
+		expect((await sessionRoute(l1.body.token)).body).toEqual({ error: 'no current free signup links' });
+		const s = await request(app).post('/app/ageSignal').set('x-acti-token', l1.body.token).send({ age_bracket: '16_17' });
+		expect(s.status).toBe(403);
+		expect(s.body).toEqual({ error: 'age_restricted' });
+		expect(await flagged('kidsignal')).toBe(1);
+		expect(await sessions('kidsignal')).toBe(0);
+		// a session row written meanwhile (e.g. by the other server) is refused by checkHdrs, within the cache time
+		const jwt = require('jsonwebtoken');
+		const token = jwt.sign({ username: 'kidsignal' }, cfg.secret, { expiresIn: '1h' });
+		await db.collection('user_login_token').insertOne({ user: 'kidsignal', token_hash: require('../../session_token').hashToken(token) });
+		const gated = await sessionRoute(token);
+		expect(gated.status).toBe(403);
+		expect(gated.body).toEqual({ error: 'age_restricted' });
+		// and so is the age signal route itself (an 18_plus signal never clears)
+		const again = await request(app).post('/app/ageSignal').set('x-acti-token', token).send({ age_bracket: '18_plus' });
+		expect(again.status).toBe(403);
+		expect(await flagged('kidsignal')).toBe(1);
+	});
+
+	test('/app/ageSignal: 18_plus or no signal -> 200 {ok: true}; needs a session', async () => {
+		const l = await loginAuth('adultsignal');
+		for (const body of [{ age_bracket: '18_plus' }, {}, { age_bracket: 'x' }]) {
+			const r = await request(app).post('/app/ageSignal').set('x-acti-token', l.body.token).send(body);
+			expect(r.status).toBe(200);
+			expect(r.body).toEqual({ ok: true });
+		}
+		expect(await db.collection('age_restrictions').countDocuments({})).toBe(0);
+		expect((await sessionRoute(l.body.token)).body).toEqual({ error: 'no current free signup links' });
+		const none = await request(app).post('/app/ageSignal').send({ age_bracket: 'under_13' });
+		expect(none.body).toMatchObject({ success: false, message: 'Auth token is not provided' });
+		expect(await db.collection('age_restrictions').countDocuments({})).toBe(0);
+	});
+
+	test('signup routes refuse an under-18 bracket with the published body', async () => {
+		for (const p of ['/app/signupQuote', '/app/signupWithKeys']) {
+			const r = await request(app).post(p).send({ new_account: 'newkid', age_bracket: 'under_13' });
+			expect(r.status).toBe(403);
+			expect(r.body).toEqual({ accountCreated: false, reason: 'age_restricted', retryable: false });
+		}
+		expect(await db.collection('signup_claims').countDocuments({})).toBe(0);
+		expect(await db.collection('age_restrictions').countDocuments({})).toBe(0);
+	});
+
+	test('age_gate_enabled: false turns every check off', async () => {
+		await db.collection('age_restrictions').insertOne({ _id: 'kidoff', under18: true, seen_at: new Date().toISOString(), source: 'app_signal' });
+		cfg.age_gate_enabled = false;
+		const l = await loginAuth('kidoff', { age_bracket: 'under_13' });
+		expect(l.status).toBe(200);
+		expect((await sessionRoute(l.body.token)).status).toBe(200);
+		const s = await request(app).post('/app/ageSignal').set('x-acti-token', l.body.token).send({ age_bracket: 'under_13' });
+		expect(s.status).toBe(200);
+		expect(s.body).toEqual({ ok: true });
+		expect(await db.collection('age_restrictions').countDocuments({})).toBe(1); // nothing new stored
+		const q = await request(app).post('/app/signupQuote').send({ new_account: 'newkid', age_bracket: 'under_13' });
+		expect(q.body.reason).not.toBe('age_restricted');
+	});
+});

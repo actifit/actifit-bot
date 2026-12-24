@@ -5,6 +5,7 @@ const utils = require('./utils')
 const afitBalance = require('./afit_balance')
 const afitTransfers = require('./afit_transfers')
 const mail = require('./mail')
+const ageGate = require('./age_gate')
 
 const config = utils.getConfig()
 
@@ -90,6 +91,15 @@ const JOB_PAUSED = {
 	gadgetPrize: true,
 	bscBridge: true,
 };
+// Age assurance (18+, age_gate.js): the reward and payout runs below SKIP flagged accounts
+// and log a count, never names. Only skipped: what happens to a flagged account's pending
+// rewards is not decided yet, so nothing is deleted, forfeited or moved (change it here and
+// in ageGate.skipRestricted). Off with age_gate_enabled: false. A failed read throws: the
+// run pays nothing rather than paying a flagged account.
+async function ageRestrictedSet() {
+	return ageGate.enabledIn(config) ? ageGate.allFlagged(db) : new Set();
+}
+
 function payoutsPaused(job) {
 	if (process.env.NODE_ENV === 'test') return false;
 	if (JOB_PAUSED[job] !== false) {
@@ -516,6 +526,12 @@ async function processGadgetBuyPrize() {
 			console.log('kick off draw reward');
 			//fetch list of ticket holders
 			let entries = await utils.getGadgetBuyTickets(db);
+			// age assurance (18+): flagged accounts are not in the draw
+			if (Array.isArray(entries)) {
+				const ageSkip = ageGate.skipRestricted(entries, await ageRestrictedSet());
+				if (ageSkip.skipped) console.log('gadget buy prize: skipped ' + ageSkip.skipped + ' age-restricted ticket(s)');
+				entries = ageSkip.kept;
+			}
 			console.log(entries);
 			
 			//randomly pick winner and send rewards
@@ -801,6 +817,7 @@ async function processAfitMoves(testMode, deps = {}){
 
 		const poweringDown = await db.collection('powering_down_he').find().toArray();
 		const banned = new Set((await db.collection('banned_accounts').find({ban_status:"active"}).toArray()).map((b) => b.user));
+		const ageRestricted = await ageRestrictedSet();
 		const today = moment().utc().format('YYYY-MM-DD');
 		const winStart = moment().utc().startOf('date').toDate();
 		const expiryCutoff = moment(winStart).subtract(cfg.afit_powerdown_days || 7, 'days').toDate();
@@ -822,6 +839,12 @@ async function processAfitMoves(testMode, deps = {}){
 			}
 			if (banned.has(entry.user)){
 				console.log('user ' + entry.user + ' is banned. Skip');
+				summary.skipped++;
+				continue;
+			}
+			// age assurance (18+): skipped (the order stays as it is), no name logged
+			if (ageRestricted.has(ageGate.accountKey(entry.user))){
+				console.log('AFIT move: age-restricted account. Skip');
 				summary.skipped++;
 				continue;
 			}
@@ -1220,6 +1243,8 @@ async function airdropAFITX(){
 			
 			//let's also fetch banned accounts, to ensure they dont receive an airdrop
 			let banned_users = await db.collection('banned_accounts').find({ban_status:"active"}).toArray();
+			// age assurance (18+): flagged accounts are skipped like banned ones
+			const ageRestricted = await ageRestrictedSet();
 			
 			let delay = 0;
 			
@@ -1243,6 +1268,7 @@ async function airdropAFITX(){
 						break;
 					}
 				}
+				if (ageRestricted.has(ageGate.accountKey(entry.user))) user_banned = true;
 				if (!user_banned){
 				
 					setTimeout(function(){
@@ -1683,7 +1709,7 @@ async function computeDelegationRewards (chain, nodeLink, delTrxCol, activeDelCo
 	const multiplier = chainTotalSP > weekly_rewd_cap ? weekly_rewd_cap / chainTotalSP : 1;
 	console.log('chain-backed HP: ' + chainTotalSP.toFixed(3) + ', cap: ' + weekly_rewd_cap + ', multiplier: ' + multiplier);
 
-	const rows = backed.map((u) => {
+	const computed = backed.map((u) => {
 		let reward_user = u.user;
 		let reward_activity = 'Delegation';
 		const alt = _.find(ALT_BENEFICIARIES, { delegator: u.user, reward_benefit: '1' });
@@ -1701,6 +1727,11 @@ async function computeDelegationRewards (chain, nodeLink, delTrxCol, activeDelCo
 			date: end
 		};
 	}).filter((r) => r.token_count > 0);
+	// age assurance (18+): a flagged payee or delegator is skipped (see ageRestrictedSet); the
+	// multiplier above is unchanged, so nobody else's reward moves
+	const ageSkip = ageGate.skipRestricted(computed, await ageRestrictedSet(), (r) => [r.user, r.orig_account]);
+	const rows = ageSkip.kept;
+	if (ageSkip.skipped) console.log('delegator rewards: skipped ' + ageSkip.skipped + ' age-restricted account(s)');
 
 	const total = rows.reduce((a, r) => a + r.token_count, 0);
 	const maxTotal = DAILY_TOTAL_TOLERANCE * days * weekly_rewd_cap;
@@ -1760,7 +1791,12 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
     if (!(totalDelegatedSteem > 0)) throw new Error('weekly file: no chain-backed delegator; file not written')
     const rewardPerSteem = steemRewards / totalDelegatedSteem
 	const rewardPerSBD = sbdRewards / totalDelegatedSteem
-    const rewards = _.map(activeDelegations, function (o) {
+    // Age assurance (18+): a flagged delegator (or its alt account) is skipped AFTER the per-HP
+    // share is worked out, so its share is simply not paid and nobody else's moves.
+    const altOf = (u) => { const e = _.find(ALT_BENEFICIARIES, {'delegator': u, 'steem_reward_benefit': '1'}); return e ? e.alt_account : null }
+    const weeklyAge = ageGate.skipRestricted(activeDelegations, await ageRestrictedSet(), (o) => [o.user, altOf(o.user)])
+    if (weeklyAge.skipped) console.log('weekly file: skipped ' + weeklyAge.skipped + ' age-restricted account(s)')
+    const rewards = _.map(weeklyAge.kept, function (o) {
 	 //skip opt out users from reward
 		var user_opted_out = false;
 		for (var n = 0; n < config.exclude_rewards.length; n++) {
@@ -2337,6 +2373,7 @@ module.exports = {
 	updateUserTokens,
 	upsertRewardTransaction,
 	chainBackedShares,
+	processSteemRewards,
 	ALT_BENEFICIARIES,
 	payoutsPaused,
 	JOB_PAUSED,

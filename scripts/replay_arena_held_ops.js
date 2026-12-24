@@ -25,6 +25,7 @@ const { MongoClient } = require('mongodb');
 const config = require('../config.json');
 const keyRotation = require('../key_rotation');
 const tailer = require('../arena_tailer');
+const ageGate = require('../age_gate');
 
 const APPLY = process.argv.includes('--apply');
 
@@ -43,6 +44,8 @@ const APPLY = process.argv.includes('--apply');
 			apply: APPLY,
 			keyRotationCheck: tracker.checkChainOp,
 			officialAccount: config.arena_official_account || config.account || 'actifit',
+			// same age assurance (18+) refusals as the tailer
+			isAgeRestricted: (u) => ageGate.enabledIn(config) && ageGate.isFlagged(db, u),
 		});
 		for (const r of results) {
 			console.log([r.status.padEnd(12), String(r.block_num).padStart(10), r.trx_id, r.reason || (r.result && (r.result.action || r.result.reason)) || ''].join('  '));

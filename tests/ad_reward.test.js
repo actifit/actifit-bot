@@ -210,6 +210,13 @@ describe('payIntent', () => {
 		expect(db.tx).toHaveLength(0);
 	});
 
+	test('an async check (ban list or age assurance, 18+) is awaited: a flagged user is not paid', async () => {
+		const db = fakeDb();
+		const { id } = await ar.createIntent(db, 'alice', 1, at(T0));
+		expect(await ar.payIntent(db, q(id), async (u) => u === 'alice', () => {}, at(T0))).toEqual({ error: 'Account banned from rewards' });
+		expect(db.tx).toHaveLength(0);
+	});
+
 	test('a failed payment write frees the day slot, puts the intent back and throws', async () => {
 		const db = fakeDb({ failTxInsert: true });
 		const log = jest.spyOn(console, 'log').mockImplementation(() => {});
