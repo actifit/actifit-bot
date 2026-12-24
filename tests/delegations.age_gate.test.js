@@ -6,11 +6,14 @@
 
 const path = require('path');
 
+// the weekly HIVE/HBD file is written with fs.writeFile: captured here, never written to disk
+const written = [];
 for (const m of ['node:fs', 'fs']) {
 	jest.doMock(m, () => {
 		const actual = jest.requireActual('fs');
 		return {
 			...actual,
+			writeFile: jest.fn((name, data, cb) => { written.push({ name, data }); if (typeof cb === 'function') cb(null); }),
 			readFileSync: jest.fn((p, o) => (path.basename(p) === 'config.json'
 				? actual.readFileSync(path.join(__dirname, 'test-config.json'), o)
 				: actual.readFileSync(p, o))),
@@ -87,6 +90,38 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		await db.collection(ag.COLLECTION).insertOne({ _id: alt.alt_account, under18: true });
 		const r = await d.computeDelegationRewards('HIVE', fakeNode, TRX, ACT, start, end, 2);
 		expect(r.rows.map((x) => x.orig_account)).not.toContain(alt.delegator);
+	});
+
+	test('weekly HIVE/HBD file: the flagged payee is skipped, the others get exactly what they would have', async () => {
+		const start = new Date('2026-10-22T00:00:00Z');
+		const ts = (d) => new Date(d).toISOString().slice(0, 19);
+		const node = {
+			database: {
+				getDynamicGlobalProperties: async () => ({ total_vesting_fund_hive: '1.000 HIVE', total_vesting_shares: '1.000000 VESTS' }),
+				call: async (method, params) => {
+					if (method === 'get_vesting_delegations') return fakeNode.database.call(method, params);
+					// oldest first, as the node answers: one benefactor reward in the week, one older entry
+					return [
+						[1, { timestamp: ts(start.getTime() - 30 * 86400000), op: ['transfer', {}] }],
+						[2, { timestamp: ts(start.getTime() - 3 * 86400000), op: ['comment_benefactor_reward', { vesting_payout: '100.000000 VESTS', hive_payout: '0.000 HIVE', hbd_payout: '10.000 HBD' }] }],
+					];
+				},
+			},
+		};
+		const run = async () => {
+			written.length = 0;
+			await d.processSteemRewards('HIVE', 1000, node, null, TRX, ACT, start);
+			expect(written).toHaveLength(1);
+			return JSON.parse(written[0].data);
+		};
+		utils.getConfig().age_gate_enabled = false;
+		const all = await run();
+		delete utils.getConfig().age_gate_enabled;
+		const gated = await run();
+		expect(all.map((r) => r.user).sort()).toEqual(['alice', 'bob', 'kid']);
+		expect(all.find((r) => r.user === 'alice').steem).toBeGreaterThan(0);
+		expect(gated).toEqual(all.filter((r) => r.user !== 'kid'));
+		expect(logs).toContain('weekly file: skipped 1 age-restricted account(s)');
 	});
 
 	test('age_gate_enabled: false pays the flagged account as before', async () => {

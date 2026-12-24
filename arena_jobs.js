@@ -390,8 +390,9 @@ async function resolveDueChallenges(db, opts = {}) {
 					score_verified: r.score != null ? r.score : (r.points != null ? r.points : 0),
 				}));
 				// Age assurance (18+): flagged accounts leave the board before anything is drawn.
-				// Only new resolutions: one already recorded is never redone.
-				if (typeof opts.restrictedAmong === 'function' && boardStandings.length) {
+				// Only new resolutions: one already recorded is never redone. User entities only (a
+				// squad id is not an account).
+				if (typeof opts.restrictedAmong === 'function' && boardStandings.length && (ch.participants_kind || 'user') === 'user') {
 					const restricted = await opts.restrictedAmong(boardStandings.map((r) => r.entity));
 					if (restricted && restricted.size) {
 						const before = boardStandings.length;

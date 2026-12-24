@@ -104,12 +104,16 @@ async function flag(db, user, { now = Date.now } = {}) {
 	return true;
 }
 
-/** Whether an account is marked under 18 (cached CACHE_MS). Throws when the DB read fails. */
-async function isFlagged(db, user, { now = Date.now } = {}) {
+/**
+ * Whether an account is marked under 18 (cached CACHE_MS; `fresh` always reads the DB, for
+ * logins, so another process can never issue a session from a stale answer). Throws when the
+ * DB read fails.
+ */
+async function isFlagged(db, user, { now = Date.now, fresh = false } = {}) {
 	const u = accountKey(user);
 	if (!u) return false;
 	const nowMs = now();
-	const hit = cached(u, nowMs);
+	const hit = fresh ? undefined : cached(u, nowMs);
 	if (hit !== undefined) return hit;
 	const row = await db.collection(COLLECTION).findOne({ _id: u, under18: true }, { projection: { _id: 1 } });
 	remember(u, !!row, nowMs);
@@ -193,7 +197,7 @@ function createAgeGate({ getDb, getConfig, log = console.log, now = Date.now }) 
 				await gate.restrict(username);
 				return true;
 			}
-			return gate.isFlagged(username);
+			return isFlagged(getDb(), username, { now, fresh: true });
 		},
 
 		/** Express handler for POST /app/ageSignal (behind checkHdrs: req.user._id is the account). */

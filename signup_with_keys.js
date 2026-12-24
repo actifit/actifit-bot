@@ -615,8 +615,36 @@ function createSignupWithKeys(deps) {
 			$unset: { lease_until: '', lease_token: '', expires_at: '' } });
 	}
 
+	// Age assurance (18+): an under-18 submit for a PAID claim whose payment already arrived flags
+	// that claim for a refund (support's existing list). The claim is looked up read-only and must
+	// match the submitted details (memo); none is created, and the bracket is never stored.
+	// Never throws: the refusal is answered whatever happens here.
+	async function flagAgeRefund(body) {
+		try {
+			const parsed = parseSignupRequest(body, deps);
+			if (parsed.error || parsed.fields.promo_code) return;
+			const memo = signupMemo(parsed.fields);
+			if (parsed.fields.memo !== memo) return;
+			const claim = await claimsCol().findOne({ _id: memo, path: 'paid' });
+			if (!claim || claim.status === 'created' || claim.refund_reason === 'age_restricted') return;
+			if (!claim.payment_trx_id) {
+				await transfers().refresh();
+				if (!transfers().transfersFor(memo).length) return;
+			}
+			const set = flagRefund({ needs_refund: true, refund_reason: 'age_restricted', updated_at: new Date(now()) });
+			await claimsCol().updateOne({ _id: memo, status: { $ne: 'created' } },
+				{ $set: set, $unset: Object.assign({ expires_at: '' }, refundUnset(set)) });
+			log('signup needs refund: claim ' + memo + ' (age_restricted)');
+		} catch (err) {
+			log('signup: refund flag for a refused submit failed - ' + (err && err.message));
+		}
+	}
+
 	async function submit(body, ip, ctx = {}) {
-		if (ageRefused(body)) return AGE_REFUSAL();
+		if (ageRefused(body)) {
+			await flagAgeRefund(body);
+			return AGE_REFUSAL();
+		}
 		const s = await settings();
 		if (!s.enabled) return { status: 503, body: { accountCreated: false, reason: 'signup_disabled', retryable: true } };
 		const parsed = parseSignupRequest(body, deps);

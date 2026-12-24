@@ -1417,6 +1417,58 @@ describe('POST /app/signupWithKeys (promo)', () => {
 
 // ---- settings cache ------------------------------------------------------------------------
 
+describe('age assurance (18+): a refused paid submit flags its paid claim for a refund', () => {
+	const ag = require('../age_gate');
+	const kid = (over = {}) => ({ ...base(over), age_bracket: '13_15' });
+	beforeEach(() => { deps.ageGate = ag.createAgeGate({ getDb: () => db, getConfig: () => ({}), log: () => {} }); });
+	const REFUSED = { accountCreated: false, reason: 'age_restricted', retryable: false };
+
+	it('payment arrived: 403, the claim is flagged (no bracket stored), nothing broadcast or delegated', async () => {
+		await submit(base()); // the claim, still unpaid
+		pay({ memo: memoOf(base()) });
+		later(); // past the index refresh interval
+		const res = await submit(kid());
+		expect(res.status).toBe(403);
+		expect(res.body).toEqual(REFUSED);
+		const c = claimOf(base());
+		expect(c).toMatchObject({ needs_refund: true, refund_reason: 'age_restricted', status: 'pending' });
+		expect(c.refund_flagged_at).toBeInstanceOf(Date);
+		expect(c.expires_at).toBeUndefined();
+		expect(JSON.stringify(c)).not.toMatch(/13_15|age_bracket/);
+		expect(created).toHaveLength(0);
+		expect(delegated).toHaveLength(0);
+		expect(recorded).toHaveLength(0);
+	});
+
+	it('unpaid claim: 403 and nothing written', async () => {
+		await submit(base());
+		const before = JSON.stringify(claimOf(base()));
+		later();
+		expect((await submit(kid())).body).toEqual(REFUSED);
+		expect(JSON.stringify(claimOf(base()))).toBe(before);
+	});
+
+	it('no claim: 403, no claim is created', async () => {
+		pay({ memo: memoOf(base()) });
+		expect((await submit(kid())).body).toEqual(REFUSED);
+		expect(db.cols.signup_claims.docs).toHaveLength(0);
+		expect(created).toHaveLength(0);
+	});
+
+	it('a memo for other details flags nothing; a created claim is left alone', async () => {
+		await submit(base());
+		pay({ memo: memoOf(base()) });
+		const wrong = await request(app).post('/app/signupWithKeys').send({ ...kid({ email: 'other@example.com' }), memo: memoOf(base()) });
+		expect(wrong.body).toEqual(REFUSED);
+		expect(claimOf(base()).needs_refund).toBeUndefined();
+		later();
+		expect((await submit(base())).body).toMatchObject({ accountCreated: true });
+		expect((await submit(kid())).body).toEqual(REFUSED);
+		expect(claimOf(base())).toMatchObject({ status: 'created' });
+		expect(claimOf(base()).refund_reason).toBeUndefined();
+	});
+});
+
 describe('kill switch', () => {
 	it('takes effect within the cache window on every server', async () => {
 		expect((await quote(base())).status).toBe(200);

@@ -354,7 +354,7 @@ contract, do not change names, values or status codes:
   `403 {"error":"age_restricted"}`; 18_plus / no signal answers `200 {"ok": true}`.
 - Signup under 18: `403 {"accountCreated": false, "reason": "age_restricted", "retryable": false}`,
   checked FIRST in quote and submit (before settings, slots, claims, broadcast, delegation);
-  nothing is stored.
+  nothing is stored (except the refund mark on an already-paid claim, below).
 - Login under 18 flags the account only AFTER the key/signature proved control of it (a bracket
   sent with `/loginChallenge` is kept on the nonce as `age_under18: true` until `/loginVerify`),
   then `403 {"error":"age_restricted"}`, no session. A flagged account is refused at login
@@ -367,21 +367,41 @@ signal>, source: 'app_signal'}`, upserted. The bracket is never stored, logged o
 by hand (delete the row; other processes see it within the 60s cache). Lookups are cached 60s
 in-process; flagging updates that process's cache at once.
 
-Also refused / skipped for a flagged account: gadget buys and `/productBuyCheck` (purchase rule
-`account_restricted`, a neutral reason since these answers are public; HIVE buys follow the
-`refund_pending` pattern), gadget activation (also as the friend), web vote/edit/comment AFIT
-rewards, ad rewards (`/ssv-verify`), earned-code redemption of a flagged owner, the Arena tailer
-(`join`, `checkin`, `challenge_create` refused as `signer is age-restricted`, after the
-idempotency checks), settlement (left out of the settle: no place, prize or badge), Spotlight,
-Sleigh Bell and Spotlight Star (like a banned account), and in delegations.js the daily
-delegator AFIT, the weekly HIVE/HBD file, the AFIT -> H-E move and the gadget buy prize draw.
+Also refused / skipped for a flagged account (public routes answer the same for every
+account until the signed transaction or payment is verified; only then is the flag checked,
+and the answer is one those routes already give):
+- gadget buys: AFIT buys answer the usual `inactive` product refusal; HIVE buys follow the
+  `refund_pending` pattern with that reason; `/productBuyCheck` has no age rule.
+- gadget activation: the user gets `Product not found`, a flagged friend the same answer as an
+  invalid friend name.
+- friend routes (`/addFriend*`, `/acceptFriend*`; cancel and drop stay allowed): a flagged
+  signer (userA) gets `403 {"error":"age_restricted"}`; a flagged userB gets the route's usual
+  failure answer.
+- web vote/edit/comment AFIT rewards, ad rewards (`/ssv-verify`; a failed lookup puts the
+  intent back for a retry), earned-code redemption of a flagged owner.
+- the Arena tailer: `join`, `checkin`, `challenge_create` refused as `signer not eligible`
+  (`arena.NOT_ELIGIBLE`, after the idempotency checks), logged without the trx id, as is the
+  held-ops replay output.
+- settlement: flagged users left out of the settle (no place, prize or badge); only
+  `participants_kind: 'user'` challenges are filtered (a squad id is not an account).
+- Spotlight, Sleigh Bell and Spotlight Star (like a banned account).
+- paid signup: a refused submit whose memo matches a PAID claim with its payment arrived marks
+  that claim `needs_refund: true`, `refund_reason: 'age_restricted'`, `refund_flagged_at`
+  (read-only lookup: no claim is ever created); the answer stays the 403.
+- delegations.js reward runs: the daily delegator AFIT, the weekly HIVE/HBD file, the AFIT ->
+  H-E move, the gadget buy prize draw, the AFITX airdrop, the AFIT HIVE airdrop and the BSC
+  bridge.
+
 Reward runs only SKIP (count logged, no names): the owner has not decided what happens to
 pending rewards, so nothing is deleted, forfeited or moved (`ageRestrictedSet` /
 `ageGate.skipRestricted`). AFIT for reports is paid by the actifit-voter repo, not here: it needs
 its own change.
 
-`age_gate_enabled` (default true): `false` turns every check off; `/app/ageSignal` still
-answers 200 ok and stores nothing.
+Lookups: checkHdrs and the routes above use the 60s cache (checkHdrs answers 503 when the
+lookup fails); login always reads the DB fresh.
+
+`age_gate_enabled` (default true): only `false` / `"false"` turn every check off;
+`/app/ageSignal` then still answers 200 ok and stores nothing.
 
 ## Gemini (AI) — the key lives only here
 

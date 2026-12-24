@@ -210,6 +210,18 @@ describe('payIntent', () => {
 		expect(db.tx).toHaveLength(0);
 	});
 
+	test('a failed ban/age lookup puts the intent back, so the retry still pays', async () => {
+		const db = fakeDb();
+		const { id } = await ar.createIntent(db, 'alice', 1, at(T0));
+		const spy = jest.spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			await expect(ar.payIntent(db, q(id), async () => { throw new Error('db down'); }, () => {}, at(T0))).rejects.toThrow('db down');
+		} finally { spy.mockRestore(); }
+		expect(db.tx).toHaveLength(0);
+		expect(await ar.payIntent(db, q(id), notBanned, () => {}, at(T0 + 1000))).toMatchObject({ status: 'success', user: 'alice' });
+		expect(db.tx).toHaveLength(1);
+	});
+
 	test('an async check (ban list or age assurance, 18+) is awaited: a flagged user is not paid', async () => {
 		const db = fakeDb();
 		const { id } = await ar.createIntent(db, 'alice', 1, at(T0));

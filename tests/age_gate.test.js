@@ -13,6 +13,7 @@ const lc = require('../login_challenge');
 const swk = require('../signup_with_keys');
 const gadgetRules = require('../gadget_rules');
 const arena = require('../arena');
+const tailer = require('../arena_tailer');
 const jobs = require('../arena_jobs');
 const afit = require('../arena_afit');
 const { createMockDb } = require('./helpers/mock-db');
@@ -170,25 +171,10 @@ describe('signup: refused first, before any side effect', () => {
 	});
 });
 
-describe('gadget purchase rules', () => {
-	const product = { _id: 'p1', name: 'Shoe', active: true };
-	test('a flagged account is refused first (neutral reason)', async () => {
-		const deps = { isAgeRestricted: async (u) => u === 'kid' };
-		expect(await gadgetRules.purchaseCheck(null, 'kid', product, 1, deps, Date.now()))
-			.toEqual({ ok: false, reason: 'account_restricted', error: gadgetRules.ERRORS.account_restricted });
-		expect(gadgetRules.ERRORS.account_restricted).not.toMatch(/age|18|minor/i);
-	});
-	test('a failed lookup refuses as retryable (answered before the payment is used)', async () => {
-		const deps = { isAgeRestricted: async () => { throw new Error('db down'); } };
-		const spy = jest.spyOn(console, 'log').mockImplementation(() => {});
-		try {
-			expect((await gadgetRules.purchaseCheck(null, 'alice', product, 1, deps, Date.now())).reason).toBe('requirements_unavailable');
-		} finally { spy.mockRestore(); }
-	});
-	test('not flagged, or no hook: the other rules decide', async () => {
-		expect((await gadgetRules.ageCheck('alice', { isAgeRestricted: async () => false })).ok).toBe(true);
-		expect((await gadgetRules.ageCheck('alice', {})).ok).toBe(true);
-		expect((await gadgetRules.ageCheck('alice', undefined)).ok).toBe(true);
+describe('gadget purchase rules (public /productBuyCheck)', () => {
+	test('carry no age rule: the public check answers the same for every account', () => {
+		expect(gadgetRules.ageCheck).toBeUndefined();
+		expect(Object.keys(gadgetRules.ERRORS).join(' ')).not.toMatch(/restricted|age/);
 	});
 });
 
@@ -219,7 +205,7 @@ describe('arena tailer (indexArenaOp): flagged signers are refused', () => {
 
 	test('join', async () => {
 		const r = await arena.indexArenaOp(db, chainOp({ op: 'join', challenge_id: 'open1' }, 'kid'), restrictedKid);
-		expect(r).toEqual({ ok: false, reason: 'signer is age-restricted' });
+		expect(r).toEqual({ ok: false, reason: arena.NOT_ELIGIBLE });
 		expect(await db.collection('challenge_participants').findOne({ challenge_id: 'open1', entity: 'kid' })).toBeNull();
 		// another signer still joins
 		expect((await arena.indexArenaOp(db, chainOp({ op: 'join', challenge_id: 'open1' }, 'alice'), restrictedKid)).ok).toBe(true);
@@ -227,7 +213,7 @@ describe('arena tailer (indexArenaOp): flagged signers are refused', () => {
 
 	test('checkin', async () => {
 		const r = await arena.indexArenaOp(db, chainOp({ op: 'checkin', v: 1, challenge_id: 'mob' }, 'kid'), restrictedKid);
-		expect(r).toEqual({ ok: false, reason: 'signer is age-restricted' });
+		expect(r).toEqual({ ok: false, reason: arena.NOT_ELIGIBLE });
 		expect(await db.collection('routine_completions').find({ entity: 'kid' }).toArray()).toEqual([]);
 	});
 
@@ -235,9 +221,25 @@ describe('arena tailer (indexArenaOp): flagged signers are refused', () => {
 		const body = { op: 'challenge_create', v: 1, id: 'kid_duel', type: 'duel', origin_tier: 'friendly',
 			window: { start: '2026-08-25T00:00:00Z', end: '2026-08-26T00:00:00Z' }, entry: { mode: 'free' },
 			scoring: { metric: 'activity_count', rule: 'head_to_head' } };
-		expect(await arena.indexArenaOp(db, chainOp(body, 'kid'), restrictedKid)).toEqual({ ok: false, reason: 'signer is age-restricted' });
+		expect(await arena.indexArenaOp(db, chainOp(body, 'kid'), restrictedKid)).toEqual({ ok: false, reason: arena.NOT_ELIGIBLE });
 		expect(await db.collection('challenges').findOne({ id: 'kid_duel' })).toBeNull();
 		expect((await arena.indexArenaOp(db, chainOp(body, 'alice'), restrictedKid)).ok).toBe(true);
+	});
+
+	test('the reason is generic, and the tailer logs it without the trx id', async () => {
+		expect(arena.NOT_ELIGIBLE).toBe('signer not eligible');
+		const op = chainOp({ op: 'join', challenge_id: 'open1' }, 'kid', { trx_id: 'secret_trx' });
+		const block = { timestamp: op.timestamp, transactions: [{ operations: [['custom_json', { id: op.id, json: op.json, required_posting_auths: ['kid'], required_auths: [] }]] }], transaction_ids: ['secret_trx'] };
+		const logs = [];
+		const res = await tailer.processArenaBlock(db, block, 100, { ...restrictedKid, log: (m) => logs.push(m) });
+		expect(res[0]).toMatchObject({ ok: false, reason: 'signer not eligible' });
+		expect(logs).toEqual(['arena blk 100: REJECTED signer not eligible']);
+		// other refusals keep their trx id in the log
+		const other = chainOp({ op: 'join', challenge_id: 'nope' }, 'alice', { trx_id: 'other_trx' });
+		const b2 = { timestamp: other.timestamp, transactions: [{ operations: [['custom_json', { id: other.id, json: other.json, required_posting_auths: ['alice'], required_auths: [] }]] }], transaction_ids: ['other_trx'] };
+		logs.length = 0;
+		await tailer.processArenaBlock(db, b2, 101, { ...restrictedKid, log: (m) => logs.push(m) });
+		expect(logs[0]).toMatch(/other_trx/);
 	});
 
 	test('an op indexed before the flag re-tails as the same no-op (idempotency first)', async () => {
@@ -284,6 +286,14 @@ describe('arena settlement: flagged accounts take no place, prize or badge', () 
 		expect(Object.fromEntries(op.standings.map((s) => [s.entity, s.rank]))).toMatchObject({ alice: 1, bob: 2, carol: 3 });
 		expect(await afit.balanceOf(db, 'kid')).toBe(0);
 		expect(await afit.balanceOf(db, 'alice')).toBe(100);
+	});
+
+	test('a squad challenge is not filtered (a squad id is not an account)', async () => {
+		const db = seed();
+		await db.collection('challenges').updateOne({ id: 'def_weekly_step_league' }, { $set: { participants_kind: 'squad' } });
+		const restrictedAmong = jest.fn(async () => new Set(['kid']));
+		await settle(db, { restrictedAmong });
+		expect(restrictedAmong).not.toHaveBeenCalled();
 	});
 
 	test('without the hook (or nobody flagged) settlement is unchanged', async () => {
@@ -355,6 +365,13 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		expect(await isBlocked('kid1')).toBe(true);
 		expect(await isBlocked('phisher')).toBe(true);
 		expect(await isBlocked('alice')).toBe(false);
+	});
+
+	test('loginRefused reads fresh: a flag written by another process is seen at once', async () => {
+		expect(await gate.isFlagged('otherproc')).toBe(false); // cached "not flagged"
+		await db.collection(ag.COLLECTION).insertOne({ _id: 'otherproc', under18: true, seen_at: 'x', source: 'app_signal' });
+		expect(await gate.isFlagged('otherproc')).toBe(false); // session checks may use the cache
+		expect(await gate.loginRefused('otherproc', {})).toBe(true); // logins never do
 	});
 
 	test('gate off: a stored flag is ignored', async () => {

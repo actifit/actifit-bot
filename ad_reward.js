@@ -258,9 +258,10 @@ async function payReward(db, { user, tier, amount, note, ssv }, notify, nowMs) {
 async function payIntent(db, ssv, banned, notify, now = Date.now) {
 	const intent = await consumeIntent(db, parseV1(ssv.custom_data), now);
 	if (!intent) return { error: 'Unknown or expired reward' };
-	if (await banned(intent.user)) return { error: 'Account banned from rewards' };
 	const amount = rewardAmount(intent.tier);
 	try {
+		// inside the try: a failed ban/age lookup puts the intent back like a failed payment
+		if (await banned(intent.user)) return { error: 'Account banned from rewards' };
 		return await payReward(db, {
 			user: intent.user, tier: intent.tier, amount, ssv,
 			note: 'Rewarded ' + amount + ' AFIT in app gadget prize for tier ' + intent.tier,

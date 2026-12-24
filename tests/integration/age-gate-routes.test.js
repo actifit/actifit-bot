@@ -1,7 +1,8 @@
 /**
  * Age assurance (18+) through the real app.js routes, against a real MongoDB (set
  * MONGO_TEST_URI): /loginAuth, /loginChallenge + /loginVerify, POST /app/ageSignal, the
- * checkHdrs gate on every session route, the signup routes, and age_gate_enabled: false.
+ * checkHdrs gate on every session route, the signup routes, the public gadget and friend
+ * routes, and age_gate_enabled: false.
  * Chain reads are stubbed (as in signed-login.test.js).
  */
 
@@ -202,5 +203,114 @@ const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [
 		expect(await db.collection('age_restrictions').countDocuments({})).toBe(1); // nothing new stored
 		const q = await request(app).post('/app/signupQuote').send({ new_account: 'newkid', age_bracket: 'under_13' });
 		expect(q.body.reason).not.toBe('age_restricted');
+	});
+
+	test('checkHdrs answers 503 when the flag lookup fails', async () => {
+		const l = await loginAuth('adultlookup');
+		expect(l.status).toBe(200);
+		ageGate.resetCache();
+		const { Collection } = jest.requireActual('mongodb');
+		const orig = Collection.prototype.findOne;
+		const spy = jest.spyOn(Collection.prototype, 'findOne').mockImplementation(function (...args) {
+			if (this.collectionName === 'age_restrictions') return Promise.reject(new Error('db down'));
+			return orig.apply(this, args);
+		});
+		try {
+			const r = await sessionRoute(l.body.token);
+			expect(r.status).toBe(503);
+			expect(r.body).toEqual({ error: 'Please try again shortly' });
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	describe('public gadget and friend routes', () => {
+		const utils = require('../../utils');
+		const gadgetRules = require('../../gadget_rules');
+		const saved = {};
+		let gid;
+		const verifyGadget = jest.fn(async () => false);
+		const verifyFriend = jest.fn(async () => false);
+		beforeAll(() => {
+			for (const k of ['verifyGadgetTransaction', 'verifyFriendTransaction', 'sendNotification']) saved[k] = utils[k];
+			utils.verifyGadgetTransaction = verifyGadget;
+			utils.verifyFriendTransaction = verifyFriend;
+			utils.sendNotification = jest.fn(async () => {});
+		});
+		afterAll(() => { Object.assign(utils, saved); });
+		beforeEach(async () => {
+			verifyGadget.mockImplementation(async () => false);
+			verifyFriend.mockImplementation(async () => false);
+			for (const c of ['products', 'user_tokens', 'user_gadgets', 'user_requests', 'friends']) await db.collection(c).deleteMany({});
+			gid = (await db.collection('products').insertOne({ type: 'ingame', active: true, price: [{ price: 10, currency: 'AFIT' }], benefits: { time_span: 3 } })).insertedId;
+			for (const u of ['kidpub', 'adultpub']) {
+				await db.collection('user_tokens').insertOne({ _id: u, tokens: 100 });
+				await db.collection('user_gadgets').insertOne({ user: u, gadget: gid, status: 'bought' });
+			}
+			for (const u of ['kidpub', 'kidfriend']) {
+				await db.collection('age_restrictions').insertOne({ _id: u, under18: true, seen_at: new Date().toISOString(), source: 'app_signal' });
+			}
+		});
+		const get = (p) => request(app).get(p);
+		// the same answer for a flagged and an unflagged account
+		const same = async (a, b) => {
+			const [ra, rb] = [await get(a), await get(b)];
+			expect(ra.status).toBe(rb.status);
+			expect(ra.body).toEqual(rb.body);
+			return ra;
+		};
+
+		test('before the signed transaction is verified, every account gets the same answer', async () => {
+			const check = await same(`/productBuyCheck/kidpub/${gid}`, `/productBuyCheck/adultpub/${gid}`);
+			expect(check.body).toEqual({ ok: true });
+			const buy = await same(`/buyGadget/kidpub/${gid}/1/trx1/HIVE`, `/buyGadget/adultpub/${gid}/1/trx1/HIVE`);
+			expect(buy.body).toEqual({ error: 'error verifying trx' });
+			await same(`/activateGadget/kidpub/${gid}/1/trx2/HIVE`, `/activateGadget/adultpub/${gid}/1/trx2/HIVE`);
+			await same(`/activateGadget/adultpub/${gid}/1/trx3/HIVE/kidfriend`, `/activateGadget/adultpub/${gid}/1/trx3/HIVE/adultfriend`);
+			await same('/addFriend/kidpub/adultfriend/1/trx4/HIVE', '/addFriend/adultpub/adultfriend/1/trx4/HIVE');
+			await same('/addFriend/adultpub/kidfriend/1/trx5/HIVE', '/addFriend/adultpub/adultfriend/1/trx5/HIVE');
+			await same('/acceptFriend/kidpub/adultfriend/1/trx6/HIVE', '/acceptFriend/adultpub/adultfriend/1/trx6/HIVE');
+			await same('/acceptFriend/adultpub/kidfriend/1/trx7/HIVE', '/acceptFriend/adultpub/adultfriend/1/trx7/HIVE');
+			expect(await db.collection('user_tokens').findOne({ _id: 'kidpub' })).toMatchObject({ tokens: 100 });
+		});
+
+		test('after the transaction is verified, a flagged account gets an existing generic answer and nothing changes', async () => {
+			verifyGadget.mockImplementation(async () => true);
+			const buy = await get(`/buyGadget/kidpub/${gid}/1/trx8/HIVE`);
+			expect(buy.body).toEqual({ error: gadgetRules.ERRORS.inactive, reason: 'inactive' });
+			expect(await db.collection('user_tokens').findOne({ _id: 'kidpub' })).toMatchObject({ tokens: 100 });
+			expect(await db.collection('user_gadgets').countDocuments({ user: 'kidpub' })).toBe(1);
+			const own = await get(`/activateGadget/kidpub/${gid}/1/trx9/HIVE`);
+			expect(own.body).toEqual({ error: 'Product not found' });
+			const friend = await get(`/activateGadget/adultpub/${gid}/1/trx10/HIVE/kidfriend`);
+			expect(friend.body).toEqual({ error: 'Friend account name is not valid', reason: 'invalid' });
+			expect(await db.collection('user_gadgets').countDocuments({ status: 'active' })).toBe(0);
+		});
+
+		test('friend add/accept: a flagged signer is refused, a flagged other side gets the usual failure', async () => {
+			verifyFriend.mockImplementation(async () => true);
+			const kidAdd = await get('/addFriend/kidpub/adultfriend/1/trx11/HIVE');
+			expect(kidAdd.status).toBe(403);
+			expect(kidAdd.body).toEqual({ error: 'age_restricted' });
+			const toKid = await get('/addFriend/adultpub/kidfriend/1/trx12/HIVE');
+			expect(toKid.status).toBe(200);
+			expect(toKid.body).toEqual({ status: 'error' });
+			expect(await db.collection('user_requests').countDocuments({})).toBe(0);
+
+			await db.collection('user_requests').insertOne({ initiator: 'kidfriend', target: 'adultpub', request: 'friendship', status: 'pending', date: new Date() });
+			await db.collection('user_requests').insertOne({ initiator: 'adultfriend', target: 'kidpub', request: 'friendship', status: 'pending', date: new Date() });
+			const kidAccept = await get('/acceptFriend/kidpub/adultfriend/1/trx13/HIVE');
+			expect(kidAccept.status).toBe(403);
+			expect(kidAccept.body).toEqual({ error: 'age_restricted' });
+			const acceptKid = await get('/acceptFriend/adultpub/kidfriend/1/trx14/HIVE');
+			expect(acceptKid.status).toBe(200);
+			expect(acceptKid.body).toEqual({ status: 'error', message: 'No matching request found' });
+			expect(await db.collection('user_requests').countDocuments({ status: 'pending' })).toBe(2);
+			expect(await db.collection('friends').countDocuments({})).toBe(0);
+
+			// an unflagged pair still goes through
+			const ok = await get('/addFriend/adultpub/adultfriend/1/trx15/HIVE');
+			expect(ok.body).toEqual({ status: 'success' });
+		});
 	});
 });

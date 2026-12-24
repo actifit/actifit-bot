@@ -367,9 +367,10 @@ function validateArenaOp(op) {
  *          what "counts" even though anyone can post a raw custom_json.
  */
 // Age assurance (18+, age_gate.js): opts.isAgeRestricted(signer) -> true refuses a join, checkin or
-// challenge_create from that signer. A lookup that throws fails the op's indexing (the tailer
-// retries the block), never lets it through.
-const AGE_REFUSED = 'signer is age-restricted';
+// challenge_create from that signer, with a generic reason (it is stored and logged next to
+// public trx ids). A lookup that throws fails the op's indexing (the tailer retries the
+// block), never lets it through.
+const NOT_ELIGIBLE = 'signer not eligible';
 async function ageRestricted(opts, signer) {
 	return typeof opts.isAgeRestricted === 'function' && !!(await opts.isAgeRestricted(signer));
 }
@@ -441,7 +442,7 @@ async function indexArenaOp(db, chainOp, opts = {}) {
 			}
 			// Age assurance (18+): a flagged signer cannot create. A live lookup, so it runs after
 			// the idempotency check (a re-tailed op stays a no-op), like the tier gate.
-			if (await ageRestricted(opts, signer)) return { ok: false, reason: AGE_REFUSED };
+			if (await ageRestricted(opts, signer)) return { ok: false, reason: NOT_ELIGIBLE };
 			// AUTHORITATIVE §7.4 tier gate (Trello #180): derive the SIGNER's real
 			// tier server-side and reject a create the signer isn't entitled to —
 			// e.g. a friendly account broadcasting a community challenge or attaching
@@ -571,7 +572,7 @@ async function indexArenaOp(db, chainOp, opts = {}) {
 				return { ok: false, reason: 'already joined' };
 			}
 			// age assurance (18+): after the replay check, so a re-tailed join stays a no-op
-			if (await ageRestricted(opts, signer)) return { ok: false, reason: AGE_REFUSED };
+			if (await ageRestricted(opts, signer)) return { ok: false, reason: NOT_ELIGIBLE };
 
 			try {
 				await participants.insertOne({
@@ -630,7 +631,7 @@ async function indexArenaOp(db, chainOp, opts = {}) {
 				return { ok: false, reason: 'check-ins are not supported on squad challenges' };
 			}
 			// age assurance (18+): after the replay check, so a re-tailed check-in stays a no-op
-			if (await ageRestricted(opts, signer)) return { ok: false, reason: AGE_REFUSED };
+			if (await ageRestricted(opts, signer)) return { ok: false, reason: NOT_ELIGIBLE };
 			// Same live-state gate as join, plus: never write after scoring. Settlement
 			// of a routine challenge waits for the tailer to index past window.end
 			// (arena_jobs.resolveDueChallenges), so an in-window check-in is normally
@@ -789,6 +790,7 @@ async function ensureArenaIndexes(db) {
 
 module.exports = {
 	chainTime,
+	NOT_ELIGIBLE,
 	ARENA_JSON_ID,
 	OPS,
 	OP_NAMES,
