@@ -1440,16 +1440,18 @@ describe('age assurance (18+): a paid claim refused for age is never created', (
 		return trx;
 	};
 
-	it('an under-18 submit marks a paid claim with age_refused_at only, and answers 403', async () => {
+	it('an under-18 submit marks a paid claim with age_refused_at, takes away its expiry, and answers 403', async () => {
 		await paidClaim();
-		const before = claimOf(base());
+		const { expires_at: exp, ...before } = claimOf(base());
+		expect(exp).toBeInstanceOf(Date);
 		const res = await submit(kid());
 		expect(res.status).toBe(403);
 		expect(res.body).toEqual(REFUSED);
 		const after = claimOf(base());
 		expect(after.age_refused_at).toBeInstanceOf(Date);
-		const { age_refused_at: _a, ...rest } = after;
-		expect(rest).toEqual(before);
+		const rest = { ...after };
+		delete rest.age_refused_at;
+		expect(rest).toEqual(before); // nothing else changed, and no expires_at
 		// the first time is kept
 		later();
 		await submit(kid());
@@ -1470,6 +1472,7 @@ describe('age assurance (18+): a paid claim refused for age is never created', (
 	it('an unpaid claim is marked too, without reading the chain, and is never created once paid', async () => {
 		await submit(base());
 		const before = claimOf(base());
+		delete before.expires_at;
 		later();
 		const hive = deps.hiveCall;
 		const calls = [];
@@ -1483,6 +1486,67 @@ describe('age assurance (18+): a paid claim refused for age is never created', (
 		later();
 		expect((await submit(base())).body).toEqual(REFUSED);
 		expect(created).toHaveLength(0);
+	});
+
+	// what the TTL index does: drop every claim whose expires_at has passed
+	const sweep = () => db.cols.signup_claims.deleteMany({ expires_at: { $lt: new Date(svcNow) } });
+
+	it('a marked claim paid only on chain never expires; a later submit is refused and the payment never used', async () => {
+		await paidClaim(); // payment in the index only
+		expect(claimOf(base()).payment_trx_id).toBeUndefined();
+		await submit(kid());
+		later(40 * DAY_MS_T);
+		await sweep();
+		expect(claimOf(base())).toMatchObject({ status: 'pending' });
+		expect(claimOf(base()).age_refused_at).toBeInstanceOf(Date);
+		// an unmarked open claim is swept as before
+		await submit(base({ new_account: 'otherguy' }));
+		later(40 * DAY_MS_T);
+		await sweep();
+		expect(claimOf(base({ new_account: 'otherguy' }))).toBeFalsy();
+		expect((await submit(base())).body).toEqual(REFUSED);
+		expect(claimOf(base()).payment_trx_id).toBeUndefined();
+		expect(created).toHaveLength(0);
+	});
+
+	it('only an open claim is marked: never a created or failed one, nor one whose account was already created', async () => {
+		await paidClaim();
+		expect((await submit(base())).body.reason).toBe('created');
+		later();
+		await submit(kid());
+		expect(claimOf(base()).age_refused_at).toBeUndefined();
+		build(); withGate();
+		await paidClaim();
+		createOutcomes.push('invalid_keys');
+		await submit(base());
+		expect(claimOf(base()).status).toBe('failed');
+		later();
+		await submit(kid());
+		expect(claimOf(base()).age_refused_at).toBeUndefined();
+		build(); withGate();
+		await paidClaim();
+		Object.assign(db.cols.signup_claims.docs[0], { status: 'processing', account_created_at: new Date(svcNow) });
+		await submit(kid());
+		expect(claimOf(base()).age_refused_at).toBeUndefined();
+	});
+
+	it('a mark landing while the signup is recorded: account flagged, no delegation, no reward on the claim', async () => {
+		await paidClaim();
+		deps.recordSignup = async (s) => { recorded.push(s); await mark(); return true; };
+		expect((await submit(base())).body).toEqual(REFUSED);
+		expect(claimOf(base())).toMatchObject({ status: 'created', reward_amount: 0, reward_pending: false });
+		expect(claimOf(base()).lease_token).toBeUndefined();
+		expect(delegated).toHaveLength(0);
+		expect(flagged()).toEqual(['newguy']);
+	});
+
+	it('a mark landing during the delegation: account flagged, no reward on the claim', async () => {
+		await paidClaim();
+		deps.delegate = async (name) => { delegated.push(name); await mark(); return true; };
+		expect((await submit(base())).body).toEqual(REFUSED);
+		expect(claimOf(base())).toMatchObject({ status: 'created', reward_amount: 0, reward_pending: false });
+		expect(claimOf(base()).lease_token).toBeUndefined();
+		expect(flagged()).toEqual(['newguy']);
 	});
 
 	it('a missing claim, other details or a promo claim get no mark', async () => {

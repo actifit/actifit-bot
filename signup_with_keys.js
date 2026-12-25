@@ -38,8 +38,8 @@
  *
  * Age assurance (18+): an under-18 `age_bracket` in the quote or submit body is refused first
  * (403 {accountCreated: false, reason: 'age_restricted', retryable: false}), via `deps.ageGate`.
- * An existing paid claim that gets such a submit is marked `age_refused_at`: it is never
- * created after that, and support decides any refund (signup_watch.js).
+ * An open paid claim that gets such a submit is marked `age_refused_at` and no longer expires:
+ * it is never created after that, and support reviews it (signup_watch.js).
  *
  * Load-time safe: requires only node built-ins and recaptcha.js. Every external effect comes in via `deps`,
  * so the routes can be tested on a bare Express app.
@@ -450,9 +450,10 @@ function createSignupWithKeys(deps) {
 	const AGE_REFUSAL = () => ({ status: 403, body: { accountCreated: false, reason: 'age_restricted', retryable: false } });
 	const AGE_OUTCOME = 'age_restricted';
 
-	// An under-18 submit for an existing PAID claim marks it `age_refused_at` (the first time
-	// only); nothing else on the claim changes. The claim is only looked up (none is created) and
-	// must match the submitted details. Never throws.
+	// An under-18 submit for an existing PAID claim that is still open (pending or processing,
+	// no account created) marks it `age_refused_at` (the first time only) and takes away its
+	// expiry, so what it was paid stays on record for support; nothing else changes. The claim
+	// is only looked up (none is created) and must match the submitted details. Never throws.
 	async function markAgeRefused(body) {
 		try {
 			const parsed = parseSignupRequest(body, deps);
@@ -460,9 +461,11 @@ function createSignupWithKeys(deps) {
 			const memo = signupMemo(parsed.fields);
 			if (parsed.fields.memo !== memo) return;
 			const claim = await claimsCol().findOne({ _id: memo, path: 'paid' });
-			if (!claim || claim.status === 'created' || claim.age_refused_at) return;
-			await claimsCol().updateOne({ _id: memo, age_refused_at: { $exists: false } }, { $set: { age_refused_at: new Date(now()) } });
-			log('signup: claim ' + memo + ' refused (age assurance)');
+			if (!claim || claim.age_refused_at) return;
+			const res = await claimsCol().updateOne({ _id: memo, status: { $in: ['pending', 'processing'] },
+				account_created_at: { $exists: false }, age_refused_at: { $exists: false } },
+			{ $set: { age_refused_at: new Date(now()) }, $unset: { expires_at: '' } });
+			if (res && res.matchedCount) log('signup: claim ' + memo + ' refused (age assurance)');
 		} catch (err) {
 			log('signup: age refusal mark failed - ' + (err && err.message));
 		}
@@ -618,20 +621,11 @@ function createSignupWithKeys(deps) {
 	async function finalize(claim, f, extra) {
 		// a request that lost its lease leaves rewards and delegation to the one holding it
 		if (!(await guarded(claim, { $set: { account_created_at: new Date(now()) } }))) return false;
-		// Age assurance (18+): refused for age after its broadcast went out: the account is
-		// flagged, with no signup reward, referrer reward or delegation. Answers true.
-		if (((await claimsCol().findOne({ _id: claim._id })) || {}).age_refused_at) {
-			try {
-				if (deps.ageGate) await deps.ageGate.restrict(f.new_account);
-			} catch (err) {
-				log('!!! signup: account flag not written for ' + f.new_account + ' - ' + (err && err.message));
-			}
-			await guarded(claim, {
-				$set: { status: 'created', finalized_at: new Date(now()), updated_at: new Date(now()), reward_amount: 0, reward_pending: false },
-				$unset: { lease_until: '', lease_token: '', expires_at: '' } });
-			log('signup: claim ' + claim._id + ' created after an age refusal (no reward)');
-			return true;
-		}
+		// Age assurance (18+): a claim refused for age after its broadcast went out. Checked here,
+		// before the delegation and by the final write, so a mark landing at any point stops what
+		// has not run yet; the account is flagged in every case.
+		const refused = async () => !!((await claimsCol().findOne({ _id: claim._id })) || {}).age_refused_at;
+		if (await refused()) return finishRefused(claim, f);
 		const reward = extra.afit_reward;
 		// always record the signup; an unavailable amount is recorded as 0 and flagged for payout
 		const amountMissing = !(reward > 0) && extra.reward_expected;
@@ -644,6 +638,7 @@ function createSignupWithKeys(deps) {
 		}
 		const rewardRecorded = recorded && !amountMissing;
 		if (!rewardRecorded) log('signup reward pending for ' + f.new_account + ' (claim ' + claim._id + ')');
+		if (await refused()) return finishRefused(claim, f);
 		if (extra.delegate && claim.delegated !== true) {
 			try {
 				// utils.delegateToAccount answers false instead of throwing
@@ -651,10 +646,25 @@ function createSignupWithKeys(deps) {
 				else log('signup delegation not done (account created): ' + f.new_account);
 			} catch (err) { log('signup delegation failed (account created): ' + (err && err.message)); }
 		}
-		await guarded(claim, {
+		const done = await claimsCol().updateOne({ _id: claim._id, status: 'processing', lease_token: claim.lease_token, age_refused_at: { $exists: false } }, {
 			$set: { status: 'created', finalized_at: new Date(now()), updated_at: new Date(now()),
 				reward_amount: reward > 0 ? reward : 0, reward_pending: !rewardRecorded },
 			$unset: { lease_until: '', lease_token: '', expires_at: '' } });
+		if (!(done && done.matchedCount) && await refused()) return finishRefused(claim, f);
+	}
+
+	/** finalize() for a claim refused for age: flag the account, mark it created with no reward. Answers true. */
+	async function finishRefused(claim, f) {
+		try {
+			if (deps.ageGate) await deps.ageGate.restrict(f.new_account);
+		} catch (err) {
+			log('!!! signup: account flag not written for ' + f.new_account + ' - ' + (err && err.message));
+		}
+		await guarded(claim, {
+			$set: { status: 'created', finalized_at: new Date(now()), updated_at: new Date(now()), reward_amount: 0, reward_pending: false },
+			$unset: { lease_until: '', lease_token: '', expires_at: '' } });
+		log('signup: claim ' + claim._id + ' created after an age refusal (no reward)');
+		return true;
 	}
 
 	async function submit(body, ip, ctx = {}) {

@@ -6,9 +6,8 @@
  *   - refunds owed: claims flagged `needs_refund` (underpaid, extra transfers, or the name
  *     was taken after payment). Reported again whenever the claim is flagged again
  *     (`refund_flagged_at` changes), since what is owed may have grown;
- *   - age refusals (age assurance, 18+): a paid claim marked `age_refused_at` that is not
- *     created is owed back; support checks the chain first when a broadcast was attempted.
- *     One created after an age refusal is listed once (no refund, the account is flagged);
+ *   - age refusals (age assurance, 18+): a paid claim marked `age_refused_at`, with what it
+ *     received, for a person to review on chain. Listed again whenever what it shows changes;
  *   - paid but not created: a matched payment whose account still isn't created an hour
  *     after the payment was matched (no claimed token, node down, unknown outcome);
  *   - rewards not recorded: created claims with `reward_pending`;
@@ -34,6 +33,7 @@
 'use strict';
 
 const { createTransferIndex } = require('./signup_with_keys');
+const ageGate = require('./age_gate');
 
 const HOUR_MS = 60 * 60 * 1000;
 const UNMATCHED_AFTER_MS = HOUR_MS; // give the app time to submit after paying
@@ -67,7 +67,8 @@ function owedTrx(c) {
 	return [...new Set(ids.filter(Boolean))];
 }
 
-const AGE_CHECK_NOTE = 'Age refusal: check the chain before refunding (a broadcast may have landed)';
+const AGE_REVIEW_NOTE = 'Check the chain: if the account exists, make sure it is flagged and do not refund the signup payment;'
+	+ ' if it does not exist, refund the transfers not already refunded.';
 
 const paidText = (c) => (c.payment_trx_id
 	? 'paid ' + fmtAmount(c.verified_amount, c.verified_currency) + ' from @' + c.payment_from + ' in ' + c.payment_trx_id : '');
@@ -90,11 +91,10 @@ function createSignupWatch(deps) {
 
 	/**
 	 * A digest section over claims, marked by `field`. `markFilter` narrows the mark to what was
-	 * reported; `markAlways` is an update applied to every mailed row even when that mark misses;
-	 * `keep` drops rows that are not to be reported yet (they stay unmarked).
+	 * reported; `markAlways` is an update applied to every mailed row even when that mark misses.
 	 */
-	async function claimSection(title, q, field, line, markFilter = () => ({}), markAlways = null, keep = () => true) {
-		const rows = (await findClaims(Object.assign({}, q, { [field]: { $exists: false } }))).filter(keep);
+	async function claimSection(title, q, field, line, markFilter = () => ({}), markAlways = null) {
+		const rows = await findClaims(Object.assign({}, q, { [field]: { $exists: false } }));
 		return {
 			title, lines: rows.map(line),
 			mark: async () => {
@@ -125,23 +125,52 @@ function createSignupWatch(deps) {
 	// what this mail named counts as reported even if the claim was flagged again meanwhile
 	(c) => ({ $addToSet: { watch_refund_trx: { $each: owedTrx(c) } } }));
 
-	// Age assurance (18+): a claim refused for age is never created by the signup, so a payment
-	// it received is owed back: the recorded one, or the memo's transfers from the index. One
-	// with no payment is not listed (it expires like any unpaid claim) until a payment shows up.
-	async function ageRefundSection() {
-		if (deps.getConfig().signup_account) await transfers().refresh();
-		const seen = (c) => (c.payment_trx_id ? [] : (deps.getConfig().signup_account ? transfers().transfersFor(c._id) : []));
-		return claimSection('Refunds owed (age refusal)', { age_refused_at: { $exists: true }, status: { $in: ['pending', 'processing'] } }, 'watch_age_at', (c) => {
-			const trx = seen(c);
-			return '@' + c.new_account + ' (' + c.status + ')'
-				+ (c.payment_trx_id ? ', ' + paidText(c) : ', ' + trx.map((t) => fmtAmount(t.amount, t.currency) + ' from @' + t.from + ' in ' + t.trx_id).join(', '))
-				+ ', memo ' + c._id + (c.broadcast_attempted === true ? '. ' + AGE_CHECK_NOTE : '');
-		}, () => ({}), (c) => ({ $addToSet: { watch_age_trx: { $each: [c.payment_trx_id].concat(seen(c).map((t) => t.trx_id)).filter(Boolean) } } }),
-		(c) => !!c.payment_trx_id || seen(c).length > 0);
+	// Age assurance (18+): a claim marked `age_refused_at` may or may not have an account (a
+	// broadcast may have landed), so a person decides. Listed each time what it shows changes
+	// (status, broadcast, flag, transfers), only once it received something. The recorded ids
+	// are used even when the transfer index can't be read. Transfers in the refund section
+	// are named, so nothing is refunded twice.
+	async function ageReviewSection(listed) {
+		let fromIndex = () => [];
+		let indexNote = '';
+		if (deps.getConfig().signup_account) {
+			try {
+				await transfers().refresh();
+				fromIndex = (memo) => transfers().transfersFor(memo);
+			} catch (err) {
+				log('signup watch: age refusals: transfer index not read: ' + (err && err.message));
+				indexNote = ' (transfer index unreadable this run: recorded transfers only)';
+			}
+		}
+		const rows = [];
+		for (const c of await claimsCol().find({ age_refused_at: { $exists: true } }).sort({ updated_at: 1 }).toArray()) {
+			const trx = new Map();
+			if (c.payment_trx_id) trx.set(c.payment_trx_id, paidText(c));
+			for (const t of fromIndex(c._id)) if (!trx.has(t.trx_id)) trx.set(t.trx_id, fmtAmount(t.amount, t.currency) + ' from @' + t.from + ' in ' + t.trx_id);
+			for (const id of owedTrx(c)) if (!trx.has(id)) trx.set(id, 'transfer ' + id);
+			if (!trx.size) continue;
+			const inRefunds = new Set(owedTrx(c).concat(c.watch_refund_trx || []));
+			const flagged = await ageGate.isFlagged(deps.getDb(), c.new_account, { now, fresh: true });
+			const ids = [...trx.keys()].sort();
+			const sig = JSON.stringify([c.status, c.broadcast_attempted === true, flagged, ids, ids.filter((id) => inRefunds.has(id))]);
+			if (c.watch_age_sig === sig) continue;
+			const yes = (b) => (b ? 'yes' : 'no');
+			rows.push({ c, sig, ids, line: 'claim ' + c._id + ', @' + c.new_account + ', ' + c.status
+				+ ', broadcast attempted ' + yes(c.broadcast_attempted === true) + ', account flagged ' + yes(flagged)
+				+ '; transfers' + indexNote + ': ' + ids.map((id) => trx.get(id) + (inRefunds.has(id) ? ' (in Refunds owed)' : '')).join(', ')
+				+ '. ' + AGE_REVIEW_NOTE });
+			if (c.status === 'pending' || c.status === 'processing') ids.forEach((id) => listed.add(c._id + '/' + id));
+			if (rows.length >= MAX_PER_KIND) break;
+		}
+		return {
+			title: 'Age refusals: review by hand', lines: rows.map((r) => r.line),
+			mark: async () => {
+				for (const r of rows) {
+					await claimsCol().updateOne({ _id: r.c._id }, { $set: { watch_age_sig: r.sig }, $addToSet: { watch_age_trx: { $each: r.ids } } });
+				}
+			},
+		};
 	}
-
-	const ageCreatedSection = () => claimSection('Created after an age refusal', { age_refused_at: { $exists: true }, status: 'created' },
-		'watch_age_created_at', (c) => '@' + c.new_account + ', memo ' + c._id + ': created after an age refusal: no refund, account flagged');
 
 	const stuckSection = () => claimSection('Paid, account not created',
 		// paid_at, not updated_at: every re-check by the app bumps updated_at; age refusals are listed above
@@ -153,7 +182,7 @@ function createSignupWatch(deps) {
 	const rewardSection = () => claimSection('Rewards not recorded', { status: 'created', reward_pending: true }, 'watch_reward_at',
 		(c) => '@' + c.new_account + (c.referrer ? ' (referrer @' + c.referrer + ')' : '') + ', memo ' + c._id);
 
-	async function unmatchedSection() {
+	async function unmatchedSection(ageListed) {
 		if (!deps.getConfig().signup_account) return null;
 		await transfers().refresh();
 		const old = transfers().all().filter((t) => now() - t.timestamp.getTime() >= UNMATCHED_AFTER_MS);
@@ -165,8 +194,9 @@ function createSignupWatch(deps) {
 			// extra and underpaid transfers are already in the refunds section
 			return !!c && (c.payment_trx_id === t.trx_id || c.insufficient_trx_id === t.trx_id
 				|| (Array.isArray(c.extra_transfers) && c.extra_transfers.includes(t.trx_id))
-				// an age refusal lists its transfers itself (until mailed; a later one is unmatched)
-				|| (!!c.age_refused_at && (!c.watch_age_at || (Array.isArray(c.watch_age_trx) && c.watch_age_trx.includes(t.trx_id)))));
+				// an open age refusal lists its transfers itself: those it mailed, or mails in this digest
+				|| (!!c.age_refused_at && (c.status === 'pending' || c.status === 'processing')
+					&& ((Array.isArray(c.watch_age_trx) && c.watch_age_trx.includes(t.trx_id)) || ageListed.has(c._id + '/' + t.trx_id))));
 		};
 		const open = old.filter((t) => !accounted(t)).map((t) => Object.assign({ ref: t.trx_id + '/' + t.memo }, t));
 		if (!open.length) return null;
@@ -219,8 +249,9 @@ function createSignupWatch(deps) {
 	async function doRun() {
 		const sections = [];
 		const errors = [];
-		for (const [name, fn] of [['refunds', refundSection], ['age refunds', ageRefundSection], ['age created', ageCreatedSection],
-			['stuck', stuckSection], ['unmatched', unmatchedSection],
+		const ageListed = new Set(); // claim/trx pairs the age section mails in this digest
+		for (const [name, fn] of [['refunds', refundSection], ['age refusals', () => ageReviewSection(ageListed)],
+			['stuck', stuckSection], ['unmatched', () => unmatchedSection(ageListed)],
 			['rewards', rewardSection], ['tokens', tokenSection], ['created', createdSection]]) {
 			try {
 				const s = await fn();
