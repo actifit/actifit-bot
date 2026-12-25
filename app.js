@@ -3043,6 +3043,8 @@ app.post('/loginAuth', loginRateLimit, async function (req, res) {
 		ppkey = req.body.ppkey;
 	}
 	// same username rule as /loginVerify: a non-string or malformed name never reaches the DB or the chain
+	// ('Name' or '@name ' is read as 'name', as Hive names are)
+	if (typeof username === 'string') username = username.trim().replace(/^@/, '').toLowerCase();
 	if (username !== null && !loginChallenge.validUsername(username)) {
 		return res.status(400).send({ success: false, message: 'Authentication failed! Please check the request' });
 	}

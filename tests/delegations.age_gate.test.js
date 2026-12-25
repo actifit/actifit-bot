@@ -128,7 +128,8 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		const kid = all.find((r) => r.user === 'kid');
 		await run();
 		const held = await db.collection(ag.HELD_COLLECTION).find({}).sort({ _id: 1 }).toArray();
-		const day = new Date(Date.now()).toISOString().slice(0, 10);
+		// keyed on the week's Monday (the run's start is Thursday 2026-10-22), not on the day it ran
+		const day = '2026-10-19';
 		expect(held.map((h) => [h._id, h.user, h.kind, h.amount, h.currency, h.status])).toEqual([
 			['weekly_reward:HIVE:' + day + ':kid:HBD', 'kid', 'weekly_delegation_reward', kid.sbd, 'HBD', 'held'],
 			['weekly_reward:HIVE:' + day + ':kid:HIVE', 'kid', 'weekly_delegation_reward', kid.steem, 'HIVE', 'held'],

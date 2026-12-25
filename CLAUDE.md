@@ -371,8 +371,10 @@ signal>, source: 'app_signal'}`, upserted. The bracket is never stored, logged o
 (ISO), `cleared_by` (`'app_18_plus'` or the support name), `cleared_source` (`'app_signal'` /
 `'support'`). Only an `'app_signal'` flag is cleared by an 18_plus login; a `'support'` flag
 only by support. A cleared account that signals under 18 again is flagged again (source
-`'app_signal'`, new `seen_at`). Lookups are cached 60s in-process; flagging and clearing update
-that process's cache at once (other processes within 60s; logins always read the DB).
+`'app_signal'`, new `seen_at`; the earlier `cleared_*`, `flagged_by` and `flagged_at` go). Only a
+"not flagged" answer is cached (60s, in-process); a "flagged" one is always read again, so a clear
+is seen everywhere at once. A flag written by another process is seen within 60s (logins always
+read the DB).
 
 Support (scripts, read `config.json` at run time; no HTTP route):
 - `node scripts/age_flag.js <account> --by <name>`: sets a support flag (source `'support'`,
@@ -384,7 +386,7 @@ Support (scripts, read `config.json` at run time; no HTTP route):
 - `node scripts/age_held_rewards.js <account> [--mark-paid <id> --by <name>]`: lists the held
   rewards; `--mark-paid` marks one paid by hand (refused while the account is flagged). Nothing
   is paid automatically.
-- The three scripts refuse to act on an unknown option, an option where a value belongs, a
+- Each script takes only its own options (another script's `--dry-run` or `--mark-paid` is refused). The three scripts refuse to act on an unknown option, an option where a value belongs, a
   `--by` that is not a simple name (letters, digits, `.`, `_`, `-`, up to 32) or anything but
   exactly one valid account. `age_flag.js` warns (and still flags) an account with no balance,
   session or age record. A flag set again (app or support) drops the previous `cleared_*` fields.
@@ -435,7 +437,7 @@ paid is recorded in `age_held_rewards` `{_id: <key per payout>, user, kind, amou
 ref, held_at, status: 'held'}` (upsert on the key, so a rerun never records it twice), then the
 payment is skipped as before:
 - `delegation_reward:<chain>:<day>:<delegator>` (daily AFIT, written with the run's rows, not in
-  a test run), `weekly_reward:<chain>:<day>:<delegator>:<HIVE|HBD>` (the weekly file's sums);
+  a test run), `weekly_reward:<chain>:<week Monday>:<delegator>:<HIVE|HBD>` (the weekly file's sums);
   `user` is the payee (an alt account when the rewards go there), `ref.orig_account` the
   delegator;
 - `arena_prize:<challenge>:<account>`: the AFIT the place on the full board would have paid
@@ -451,8 +453,12 @@ Not held: the AFIT -> H-E move and the BSC bridge (the account's own funds; the 
 stays as it is), and the random draws (the gadget buy prize draw, Spotlight): a flagged account
 is not in the draw, so there is no amount it would have been paid. AFIT for reports is paid by
 the actifit-voter repo, not here: it needs its own change.
+Rollback note: code from before the held rewards (master before #306) does not know them. Within
+its lookback (Spotlight Star 14 days) it would grant the copies held here to an account whose flag
+was cleared, and leave the held items marked held: after such a rollback, check `age_held_rewards`
+against `user_gadgets` (`reward_key`) by hand before marking anything paid.
 
-Lookups: checkHdrs and the routes above use the 60s cache; login always reads the DB fresh. A
+Lookups: checkHdrs and the routes above use that cache; login always reads the DB fresh. A
 failed lookup refuses (retryable where the route has a retry path).
 
 `age_gate_enabled` (default true): only `false` / `"false"` turn every check off;

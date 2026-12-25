@@ -10,7 +10,7 @@ const ageGate = require('../age_gate');
 const { parseArgs, main } = require('./age_support');
 
 async function run(db, args, print = console.log) {
-	const a = parseArgs(args);
+	const a = parseArgs(args, ['--by']);
 	if (a.error) print('error: ' + a.error);
 	if (!a.account || !a.by) { print('usage: node scripts/age_flag.js <account> --by <name>'); return 2; }
 	// a warning only (support may flag ahead of a first login): a typo usually shows up here

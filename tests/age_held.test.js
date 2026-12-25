@@ -250,6 +250,8 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			await ag.flag(db, 'again');
 			expect((await row('again')).source).toBe('app_signal');
 			expect(noClear(await row('again'))).toEqual([]);
+			expect(await row('again')).not.toHaveProperty('flagged_by');
+			expect(await row('again')).not.toHaveProperty('flagged_at');
 		});
 
 		test('gate off: 18_plus clears nothing', async () => {
@@ -261,6 +263,18 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 	});
 
 	describe('clearFlag / supportFlag', () => {
+		test('a cached "flagged" is read again: a clear made elsewhere is seen at once; "not flagged" stays cached', async () => {
+			await ag.flag(db, 'elsewhere');
+			expect(await ag.isFlagged(db, 'elsewhere')).toBe(true); // cached as flagged in this process
+			// another process clears it (its own cache only)
+			await db.collection(ag.COLLECTION).updateOne({ _id: 'elsewhere' }, { $set: { under18: false } });
+			expect(await ag.isFlagged(db, 'elsewhere')).toBe(false);
+			// now cached as not flagged: a flag written elsewhere waits for the cache (CACHE_MS), as before
+			await db.collection(ag.COLLECTION).updateOne({ _id: 'elsewhere' }, { $set: { under18: true } });
+			expect(await ag.isFlagged(db, 'elsewhere')).toBe(false);
+			expect(await ag.isFlagged(db, 'elsewhere', { now: () => Date.now() + 61000 })).toBe(true);
+		});
+
 		test('clearFlag needs by and source; onlySource limits it', async () => {
 			await ag.flag(db, 'kid1');
 			expect(await ag.clearFlag(db, 'kid1', { source: 'support' })).toBe(false);
@@ -417,7 +431,8 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		});
 
 		test('parseArgs is strict: a typo never acts', async () => {
-			const { parseArgs } = require('../scripts/age_support');
+			const { parseArgs: parse } = require('../scripts/age_support');
+			const parseArgs = (a) => parse(a, ['--by', '--dry-run', '--mark-paid']);
 			expect(parseArgs(['@Kid', '--by', 'help.er_1'])).toMatchObject({ account: 'kid', by: 'help.er_1', error: null });
 			for (const bad of [
 				['kid', '--by', 'helper', '--dryrun'], // mistyped --dry-run
@@ -447,6 +462,20 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			expect(await row('kid')).toEqual(before);
 			expect(await ageFlag.run(db, ['Bad Name!', 'other', '--by', 'helper'], out())).toBe(2);
 			expect(await row('other')).toBeNull();
+		});
+
+		test('each script takes only its own options: --dry-run never reaches a script without one', async () => {
+			let p = out();
+			expect(await ageFlag.run(db, ['kid', '--by', 'sam', '--dry-run'], p)).toBe(2);
+			expect(p.lines[0]).toMatch(/^error: unknown option --dry-run/);
+			expect(await row('kid')).toBeNull();
+			await ag.holdReward(db, { id: 'k9', user: 'kid', kind: 'ad_reward', amount: 2, currency: 'AFIT' });
+			p = out();
+			expect(await ageHeld.run(db, ['kid', '--mark-paid', 'k9', '--by', 'sam', '--dry-run'], p)).toBe(2);
+			expect((await db.collection(ag.HELD_COLLECTION).findOne({ _id: 'k9' })).status).toBe('held');
+			expect(await ageClear.run(db, ['kid', '--by', 'sam', '--mark-paid', 'k9'], out())).toBe(2);
+			expect(await ageFlag.run(db, ['kid', '--by', 'sam', '--mark-paid', 'k9'], out())).toBe(2);
+			expect(await row('kid')).toBeNull();
 		});
 	});
 

@@ -118,7 +118,9 @@ async function flag(db, user, { now = Date.now } = {}) {
 	if (!u) return false;
 	await db.collection(COLLECTION).updateOne(
 		{ _id: u, under18: false },
-		{ $set: { under18: true, seen_at: new Date(now()).toISOString(), source: SOURCE }, $unset: CLEARED_FIELDS });
+		// a new app signal: nothing of the earlier support flag or clear stays on the row
+		{ $set: { under18: true, seen_at: new Date(now()).toISOString(), source: SOURCE },
+			$unset: { ...CLEARED_FIELDS, flagged_by: '', flagged_at: '' } });
 	await db.collection(COLLECTION).updateOne(
 		{ _id: u },
 		{ $set: { under18: true }, $setOnInsert: { seen_at: new Date(now()).toISOString(), source: SOURCE } },
@@ -137,7 +139,10 @@ async function isFlagged(db, user, { now = Date.now, fresh = false } = {}) {
 	if (!u) return false;
 	const nowMs = now();
 	const hit = fresh ? undefined : cached(u, nowMs);
-	if (hit !== undefined) return hit;
+	// only "not flagged" is answered from the cache: a cached "flagged" is read again, so a clear
+	// made by another process is seen at once (an app that flags itself on age_restricted would
+	// otherwise lock the phone again). Flagged accounts are rare and have no session.
+	if (hit === false) return false;
 	const row = await db.collection(COLLECTION).findOne({ _id: u, under18: true }, { projection: { _id: 1 } });
 	remember(u, !!row, nowMs);
 	return !!row;

@@ -1813,9 +1813,10 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
     const altOf = (u) => { const e = _.find(ALT_BENEFICIARIES, {'delegator': u, 'steem_reward_benefit': '1'}); return e ? e.alt_account : null }
     const weeklyAge = ageGate.skipRestricted(activeDelegations, await ageRestrictedSet(), (o) => [o.user, altOf(o.user)])
     if (weeklyAge.skipped) console.log('weekly file: skipped ' + weeklyAge.skipped + ' age-restricted account(s)')
-    // what they would have been paid (the same sums as the file below), held: one key per file day, delegator and currency
+    // what they would have been paid (the same sums as the file below), held: one key per week (its Monday, so a
+    // rerun later that week finds the same key), delegator and currency
     // (an opted-out delegator never gets here: chainBackedShares drops it)
-    const fileDay = moment.utc().startOf('date').format('YYYY-MM-DD')
+    const fileDay = moment.utc(start).startOf('isoWeek').format('YYYY-MM-DD')
     for (const o of weeklyAge.left) {
       const payee = altOf(o.user) || o.user
       for (const [currency, perHp] of [['HIVE', rewardPerSteem], ['HBD', rewardPerSBD]]) {

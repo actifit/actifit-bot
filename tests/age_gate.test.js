@@ -359,13 +359,18 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		expect(reads).toHaveLength(1); // second answer from the cache
 		await ag.flag(countingDb, 'alice', { now });
 		expect(await ag.isFlagged(countingDb, 'alice', { now })).toBe(true); // not the stale cached false
-		expect(reads).toHaveLength(1);
-		// a row deleted by support is seen once the cache entry is older than CACHE_MS
+		expect(reads).toHaveLength(2); // a "flagged" answer is always read again
+		// so a row cleared or deleted elsewhere is seen at once
 		await db.collection(ag.COLLECTION).deleteOne({ _id: 'alice' });
-		expect(await ag.isFlagged(countingDb, 'alice', { now })).toBe(true);
-		t += ag.CACHE_MS + 1;
 		expect(await ag.isFlagged(countingDb, 'alice', { now })).toBe(false);
-		expect(reads).toHaveLength(2);
+		expect(reads).toHaveLength(3);
+		// a "not flagged" answer is cached CACHE_MS, as before
+		await db.collection(ag.COLLECTION).insertOne({ _id: 'alice', under18: true, seen_at: 'x', source: 'app_signal' });
+		expect(await ag.isFlagged(countingDb, 'alice', { now })).toBe(false);
+		t += ag.CACHE_MS + 1;
+		expect(await ag.isFlagged(countingDb, 'alice', { now })).toBe(true);
+		await db.collection(ag.COLLECTION).deleteOne({ _id: 'alice' });
+		expect(await ag.isFlagged(countingDb, 'alice', { now })).toBe(false);
 		// invalidate drops one entry
 		await db.collection(ag.COLLECTION).insertOne({ _id: 'alice', under18: true, seen_at: 'x', source: 'app_signal' });
 		ag.invalidate('Alice');

@@ -13,7 +13,7 @@ const ageGate = require('../age_gate');
 const { parseArgs, printHeld, main } = require('./age_support');
 
 async function run(db, args, print = console.log) {
-	const a = parseArgs(args);
+	const a = parseArgs(args, ['--by', '--dry-run']);
 	if (a.error) print('error: ' + a.error);
 	if (!a.account || !a.by) { print('usage: node scripts/age_clear.js <account> --by <name> [--dry-run]'); return 2; }
 	const row = await db.collection(ageGate.COLLECTION).findOne({ _id: a.account });

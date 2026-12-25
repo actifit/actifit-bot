@@ -171,7 +171,7 @@ const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [
 
 	test('/loginAuth: a malformed or non-string username is refused before any lookup (as /loginVerify)', async () => {
 		const before = await db.collection('age_restrictions').countDocuments({});
-		for (const username of ['Bad Name', 'UPPER', { $ne: null }, ['kidauth'], 'a']) {
+		for (const username of ['Bad Name', 'up per', '@@two', { $ne: null }, ['kidauth'], 'a']) {
 			// its own client IP, so these calls do not use up the other tests' login rate limit
 			const r = await request(app).post('/loginAuth').set('X-Forwarded-For', '203.0.113.9')
 				.send({ username, ppkey: KEY.toString(), age_bracket: 'under_13' });
@@ -180,6 +180,18 @@ const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [
 			if (typeof username === 'string') expect(r.body).toEqual({ success: false, message: 'Authentication failed! Please check the request' });
 		}
 		expect(await db.collection('age_restrictions').countDocuments({})).toBe(before);
+	});
+
+	test('/loginAuth: \'KidCase\' and \'@kidcase \' are read as kidcase (session and flag on the lower-case name)', async () => {
+		const r = await request(app).post('/loginAuth').set('X-Forwarded-For', '203.0.113.10')
+			.send({ username: ' @KidCase ', ppkey: KEY.toString(), age_bracket: 'under_13' });
+		expect(r.status).toBe(403);
+		expect(r.body).toEqual({ error: 'age_restricted' });
+		expect(await flagged('kidcase')).toBe(1);
+		const a = await request(app).post('/loginAuth').set('X-Forwarded-For', '203.0.113.10')
+			.send({ username: 'AdultCase', ppkey: KEY.toString() });
+		expect(a.status).toBe(200);
+		expect(await db.collection('user_login_token').countDocuments({ user: 'adultcase' })).toBe(1);
 	});
 
 	test('/loginAuth: 18_plus, junk or no signal logs in as before', async () => {
