@@ -359,7 +359,9 @@ contract, do not change names, values or status codes:
   sent with `/loginChallenge` is kept on the nonce as `age_under18: true` until `/loginVerify`),
   then `403 {"error":"age_restricted"}`, no session. A flagged account is refused at login
   whatever the bracket, and checkHdrs answers it `403 {"error":"age_restricted"}` on every
-  session route.
+  session route. checkHdrs checks this right after the token is verified and before the session
+  lookup, so a session that flagging ended still gets this answer (a bad or expired token keeps
+  its old answer and the flag is never read for it).
 
 Storage: `age_restrictions` `{_id: <account, lowercase>, under18: true, seen_at: <ISO, FIRST
 signal>, source: 'app_signal'}`, upserted. The bracket is never stored, logged or forwarded

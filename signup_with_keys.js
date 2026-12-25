@@ -450,6 +450,15 @@ function createSignupWithKeys(deps) {
 	const AGE_REFUSAL = () => ({ status: 403, body: { accountCreated: false, reason: 'age_restricted', retryable: false } });
 	const AGE_OUTCOME = 'age_restricted';
 
+	// flag an account created for a claim refused for age; a failed write is logged, never thrown
+	async function flagAccount(name) {
+		try {
+			if (deps.ageGate) await deps.ageGate.restrict(name);
+		} catch (err) {
+			log('!!! signup: account flag not written for ' + name + ' - ' + (err && err.message));
+		}
+	}
+
 	// An under-18 submit for an existing PAID claim that is still open (pending or processing,
 	// even mid-finalize: finalize then flags the account and skips what has not run yet) marks it
 	// `age_refused_at` (the first time only) and takes away its expiry, so what it was paid stays
@@ -468,13 +477,7 @@ function createSignupWithKeys(deps) {
 			if (!(res && res.matchedCount)) return;
 			log('signup: claim ' + memo + ' refused (age assurance)');
 			// its account was created already (a finalize may have stopped part-way): flag it now
-			if (claim.account_created_at && deps.ageGate) {
-				try {
-					await deps.ageGate.restrict(claim.new_account);
-				} catch (err) {
-					log('!!! signup: account flag not written for ' + claim.new_account + ' - ' + (err && err.message));
-				}
-			}
+			if (claim.account_created_at) await flagAccount(claim.new_account);
 		} catch (err) {
 			log('signup: age refusal mark failed - ' + (err && err.message));
 		}
@@ -670,11 +673,7 @@ function createSignupWithKeys(deps) {
 	 * is, for support to decide (nothing is reversed here). Answers true.
 	 */
 	async function finishRefused(claim, f, credited = null) {
-		try {
-			if (deps.ageGate) await deps.ageGate.restrict(f.new_account);
-		} catch (err) {
-			log('!!! signup: account flag not written for ' + f.new_account + ' - ' + (err && err.message));
-		}
+		await flagAccount(f.new_account);
 		await guarded(claim, {
 			$set: Object.assign({ status: 'created', finalized_at: new Date(now()), updated_at: new Date(now()),
 				reward_amount: credited ? credited.amount : 0, reward_pending: false },
