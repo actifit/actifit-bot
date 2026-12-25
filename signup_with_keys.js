@@ -451,9 +451,10 @@ function createSignupWithKeys(deps) {
 	const AGE_OUTCOME = 'age_restricted';
 
 	// An under-18 submit for an existing PAID claim that is still open (pending or processing,
-	// no account created) marks it `age_refused_at` (the first time only) and takes away its
-	// expiry, so what it was paid stays on record for support; nothing else changes. The claim
-	// is only looked up (none is created) and must match the submitted details. Never throws.
+	// even mid-finalize: finalize then flags the account and skips what has not run yet) marks it
+	// `age_refused_at` (the first time only) and takes away its expiry, so what it was paid stays
+	// on record for support; nothing else changes. The claim is only looked up (none is created)
+	// and must match the submitted details. Never throws.
 	async function markAgeRefused(body) {
 		try {
 			const parsed = parseSignupRequest(body, deps);
@@ -462,8 +463,7 @@ function createSignupWithKeys(deps) {
 			if (parsed.fields.memo !== memo) return;
 			const claim = await claimsCol().findOne({ _id: memo, path: 'paid' });
 			if (!claim || claim.age_refused_at) return;
-			const res = await claimsCol().updateOne({ _id: memo, status: { $in: ['pending', 'processing'] },
-				account_created_at: { $exists: false }, age_refused_at: { $exists: false } },
+			const res = await claimsCol().updateOne({ _id: memo, status: { $in: ['pending', 'processing'] }, age_refused_at: { $exists: false } },
 			{ $set: { age_refused_at: new Date(now()) }, $unset: { expires_at: '' } });
 			if (res && res.matchedCount) log('signup: claim ' + memo + ' refused (age assurance)');
 		} catch (err) {

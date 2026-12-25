@@ -253,7 +253,7 @@ describe('signup watch: age refusals (18+)', () => {
 		await t.watch.run();
 		expect(t.mails[0].body).toContain('@indexkid, pending, broadcast attempted no, account flagged no; transfers: 40.000 HIVE from @kidpayer in trx0. ');
 		expect(t.mails[0].subject).not.toMatch(/unmatched/);
-		expect(t.claims.docs[0].watch_age_trx).toEqual(['trx0']);
+		expect(t.claims.docs[0].watch_age_sig).toEqual(expect.any(String));
 		t.chain.pay({ memo: MEMO_A, from: 'again' }); // trx1
 		await next(t);
 		expect(t.mails[1].subject).toMatch(TITLE);
@@ -326,6 +326,72 @@ describe('signup watch: age refusals (18+)', () => {
 		expect(t.mails[1].subject).not.toMatch(/unmatched/);
 	});
 
+	test('a flag that cannot be read shows as unknown, keeps the transfer out of unmatched, and is retried', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A, from: 'kidpayer' }); // trx0, two hours old
+		t.addClaim({ _id: MEMO_A, new_account: 'indexkid', status: 'pending', age_refused_at: new Date(NOW) });
+		const flags = t.db.collection('age_restrictions');
+		const read = flags.findOne;
+		flags.findOne = async () => { throw new Error('db hiccup'); };
+		const r = await t.watch.run();
+		expect(r.errors).toEqual([]);
+		expect(t.mails[0].body).toContain('@indexkid, pending, broadcast attempted no, account flagged unknown (not read); transfers: 3.000 HIVE from @kidpayer in trx0. ');
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
+		expect(t.claims.docs[0].watch_age_sig).toBeUndefined();
+		flags.findOne = read;
+		await next(t);
+		expect(t.mails[1].body).toContain('@indexkid, pending, broadcast attempted no, account flagged no;');
+		expect(t.mails[1].subject).not.toMatch(/unmatched/);
+		await next(t);
+		expect(t.mails).toHaveLength(2);
+	});
+
+	test('more marked claims than fit in one digest: the rest come next time, never as unmatched', async () => {
+		const t = setup();
+		for (let i = 0; i < 55; i++) {
+			const memo = 'signup:' + String(i).padStart(24, '0');
+			t.chain.pay({ memo });
+			t.addClaim({ _id: memo, new_account: 'kid' + i, status: 'pending', age_refused_at: new Date(NOW), updated_at: new Date(NOW + i) });
+		}
+		await t.watch.run();
+		expect(t.mails[0].subject.match(TITLE)[1]).toBe('50');
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
+		await next(t);
+		expect(t.mails[1].subject.match(TITLE)[1]).toBe('5');
+		expect(t.mails[1].subject).not.toMatch(/unmatched/);
+		await next(t);
+		expect(t.mails).toHaveLength(2);
+	});
+
+	test('one digest never names a transfer both here and under unmatched', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A });
+		t.chain.pay({ memo: MEMO_A, from: 'late' }); // trx1, two hours old
+		t.addClaim(paidClaim({ age_refused_at: new Date(NOW), reward_amount: 0, watch_created_at: new Date(NOW) }));
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('in trx1. ');
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
+		await next(t);
+		expect(t.mails[1].subject).toMatch(/unmatched payments: 1/);
+		expect(t.mails[1].subject).not.toMatch(TITLE);
+	});
+
+	test('a claim already reported is not mailed again while the index is unreadable', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A }); // trx0, the recorded payment
+		t.chain.pay({ memo: MEMO_A, from: 'again' }); // trx1, only in the index
+		t.addClaim(refused({ paid_at: new Date(NOW) }));
+		await t.watch.run();
+		expect(t.mails).toHaveLength(1);
+		expect(t.mails[0].body).toContain('in trx0, 3.000 HIVE from @again in trx1. ');
+		t.deps.hiveCall = async (m) => { if (m === 'get_account_history') throw new Error('node down'); return t.chain.call(m, [['actifit']]); };
+		t.deps.clock += 10 * 60 * 1000;
+		await t.watch.run();
+		t.deps.hiveCall = (m, p) => t.chain.call(m, p);
+		await next(t);
+		expect(t.mails.filter((m) => TITLE.test(m.subject))).toHaveLength(1);
+	});
+
 	test('another transfer to a created refused claim is still reported as unmatched', async () => {
 		const t = setup();
 		t.chain.pay({ memo: MEMO_A });
@@ -333,7 +399,7 @@ describe('signup watch: age refusals (18+)', () => {
 		t.addClaim(paidClaim({ age_refused_at: new Date(NOW), reward_amount: 0, watch_created_at: new Date(NOW) }));
 		await t.watch.run();
 		expect(t.mails[0].body).toContain('@newguy, created, broadcast attempted no, account flagged no; transfers: paid 3.000 HIVE from @payer in trx0, 3.000 HIVE from @late in trx1. ');
-		expect(t.claims.docs[0].watch_age_trx).toEqual(['trx0', 'trx1']);
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
 		t.deps.clock += UNMATCHED_AFTER_MS;
 		await t.watch.run();
 		expect(t.mails[1].subject).toMatch(/unmatched payments: 1/);

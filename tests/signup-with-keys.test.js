@@ -1509,7 +1509,7 @@ describe('age assurance (18+): a paid claim refused for age is never created', (
 		expect(created).toHaveLength(0);
 	});
 
-	it('only an open claim is marked: never a created or failed one, nor one whose account was already created', async () => {
+	it('only an open claim is marked: never a created or failed one', async () => {
 		await paidClaim();
 		expect((await submit(base())).body.reason).toBe('created');
 		later();
@@ -1523,11 +1523,62 @@ describe('age assurance (18+): a paid claim refused for age is never created', (
 		later();
 		await submit(kid());
 		expect(claimOf(base()).age_refused_at).toBeUndefined();
-		build(); withGate();
+	});
+
+	// a real under-18 submit with the same details, sent while the adult submit is finalizing
+	const kidDuring = () => { const out = {}; out.run = async () => { out.res = await submit(kid()); }; return out; };
+	const expectRefusedLate = (adult, kidSub) => {
+		expect(kidSub.res.status).toBe(403);
+		expect(kidSub.res.body).toEqual(REFUSED);
+		expect(adult.status).toBe(403);
+		expect(adult.body).toEqual(REFUSED);
+		expect(claimOf(base())).toMatchObject({ status: 'created', reward_amount: 0, reward_pending: false });
+		expect(claimOf(base()).lease_token).toBeUndefined();
+		expect(delegated).toHaveLength(0);
+		expect(flagged()).toEqual(['newguy']);
+	};
+
+	it('an under-18 submit right after the account is created: flagged, nothing recorded, no delegation', async () => {
 		await paidClaim();
-		Object.assign(db.cols.signup_claims.docs[0], { status: 'processing', account_created_at: new Date(svcNow) });
-		await submit(kid());
-		expect(claimOf(base()).age_refused_at).toBeUndefined();
+		const kidSub = kidDuring();
+		const col = db.cols.signup_claims;
+		const update = col.updateOne;
+		col.updateOne = async (q, u, o) => {
+			const r = await update(q, u, o);
+			if (u.$set && u.$set.account_created_at) await kidSub.run();
+			return r;
+		};
+		const adult = await submit(base());
+		expectRefusedLate(adult, kidSub);
+		expect(recorded).toHaveLength(0);
+	});
+
+	it('an under-18 submit while the signup is being recorded: flagged, no delegation, no reward on the claim', async () => {
+		await paidClaim();
+		const kidSub = kidDuring();
+		deps.recordSignup = async (s) => { await kidSub.run(); recorded.push(s); return true; };
+		const adult = await submit(base());
+		expectRefusedLate(adult, kidSub);
+		expect(recorded).toHaveLength(1); // already in flight when the mark landed
+	});
+
+	it('a mark landing between taking the lease and renewing the expiry never brings the expiry back', async () => {
+		await submit(base()); // not paid yet: this submit keeps the claim open
+		later();
+		const kidSub = kidDuring();
+		const col = db.cols.signup_claims;
+		const take = col.findOneAndUpdate;
+		col.findOneAndUpdate = async (q, u, o) => {
+			const r = await take(q, u, o);
+			if (r && r.status === 'processing') { col.findOneAndUpdate = take; await kidSub.run(); }
+			return r;
+		};
+		expect((await submit(base())).body.reason).toBe('payment_pending');
+		expect(kidSub.res.body).toEqual(REFUSED);
+		expect(claimOf(base())).toMatchObject({ status: 'pending' });
+		expect(claimOf(base()).age_refused_at).toBeInstanceOf(Date);
+		expect(claimOf(base())).not.toHaveProperty('expires_at');
+		expect(created).toHaveLength(0);
 	});
 
 	it('a mark landing while the signup is recorded: account flagged, no delegation, no reward on the claim', async () => {
