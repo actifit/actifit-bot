@@ -117,6 +117,9 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		utils.getConfig().age_gate_enabled = false;
 		const all = await run();
 		delete utils.getConfig().age_gate_enabled;
+		// the file's record lists everyone: dropped here, so kid reads as not paid this week
+		expect(await db.collection(ag.WEEKLY_PAYEES).countDocuments({})).toBe(3);
+		await db.collection(ag.WEEKLY_PAYEES).deleteMany({});
 		const gated = await run();
 		expect(all.map((r) => r.user).sort()).toEqual(['alice', 'bob', 'kid']);
 		expect(all.find((r) => r.user === 'alice').steem).toBeGreaterThan(0);
@@ -173,6 +176,80 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			amount: kidWould, currency: 'AFIT', status: 'held', ref: { chain: 'HIVE', date: '2026-10-22', orig_account: 'kid' } })]);
 		expect(await db.collection('token_transactions').countDocuments({ user: 'kid' })).toBe(0);
 		expect(await db.collection('token_transactions').countDocuments({ user: 'alice' })).toBe(1);
+	});
+
+	const weeklyNode = { database: {
+		getDynamicGlobalProperties: async () => ({ total_vesting_fund_hive: '1.000 HIVE', total_vesting_shares: '1.000000 VESTS' }),
+		call: async (method, params) => (method === 'get_vesting_delegations' ? fakeNode.database.call(method, params)
+			: [[1, { timestamp: '2026-09-22T00:00:00', op: ['transfer', {}] }],
+				[2, { timestamp: '2026-10-19T00:00:00', op: ['comment_benefactor_reward', { vesting_payout: '100.000000 VESTS', hive_payout: '0.000 HIVE', hbd_payout: '10.000 HBD' }] }]]),
+	} };
+	const weekly = async () => {
+		written.length = 0;
+		await d.processSteemRewards('HIVE', 1000, weeklyNode, null, TRX, ACT, new Date('2026-10-22T00:00:00Z'));
+		return JSON.parse(written[0].data).map((r) => r.user).sort();
+	};
+	const unflag = () => ag.clearFlag(db, 'kid', { by: 'helper', source: ag.SUPPORT_SOURCE });
+
+	test('weekly file rerun: listed in this week\'s file, then flagged: nothing held; held, then cleared: left out of the file', async () => {
+		await unflag();
+		expect(await weekly()).toEqual(['alice', 'bob', 'kid']);
+		expect(await db.collection(ag.WEEKLY_PAYEES).findOne({ _id: ag.weeklyPayeeId('HIVE', '2026-10-19', 'kid') })).toMatchObject({ user: 'kid', orig_account: 'kid', week: '2026-10-19' });
+		await ag.flag(db, 'kid');
+		expect(await weekly()).toEqual(['alice', 'bob']);
+		expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBe(0);
+		// a new week's record is not this one: held, then the clear does not put kid back in
+		await db.collection(ag.WEEKLY_PAYEES).deleteMany({});
+		expect(await weekly()).toEqual(['alice', 'bob']);
+		expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBeGreaterThan(0);
+		await unflag();
+		expect(await weekly()).toEqual(['alice', 'bob']);
+		expect(logs).toContain('weekly file: left out 1 delegator(s) with a held item');
+		expect(await db.collection(ag.WEEKLY_PAYEES).countDocuments({ orig_account: 'kid' })).toBe(0);
+	});
+
+	test('daily AFIT rerun the same day: paid, then flagged: nothing held, the row stays', async () => {
+		await unflag();
+		await d.processTokenRewards('HIVE', fakeNode, null, TRX, ACT, start, end, 2);
+		expect(await db.collection('token_transactions').countDocuments({ orig_account: 'kid' })).toBe(1);
+		await ag.flag(db, 'kid');
+		const r = await d.processTokenRewards('HIVE', fakeNode, null, TRX, ACT, start, end, 2);
+		expect(r.held).toHaveLength(1); // computed, but its payout record shows it paid
+		expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBe(0);
+		expect(await db.collection('token_transactions').countDocuments({ orig_account: 'kid' })).toBe(1);
+	});
+
+	test('daily AFIT rerun the same day: held, then cleared: the reward is left out (support pays it by hand)', async () => {
+		await d.processTokenRewards('HIVE', fakeNode, null, TRX, ACT, start, end, 2);
+		await unflag();
+		const r = await d.processTokenRewards('HIVE', fakeNode, null, TRX, ACT, start, end, 2);
+		expect(r.rows.map((x) => x.orig_account)).toContain('kid');
+		expect(await db.collection('token_transactions').countDocuments({ orig_account: 'kid' })).toBe(0);
+		expect(await db.collection('token_transactions').countDocuments({ orig_account: 'alice' })).toBe(1);
+		expect(logs).toContain('delegator rewards: left out 1 reward(s) with a held item');
+		expect(await db.collection(ag.HELD_COLLECTION).findOne({ _id: d.delegationHeldId('HIVE', '2026-10-22', 'kid') })).toMatchObject({ status: 'held' });
+	});
+
+	test('a failed held write is retried; three failures stop the day before anything is paid', async () => {
+		d.__setHoldRetryMs(1);
+		const real = ag.holdReward;
+		let fails = 2;
+		const spy = jest.spyOn(ag, 'holdReward').mockImplementation(async (...a) => { if (fails-- > 0) throw new Error('db down'); return real(...a); });
+		await d.processTokenRewards('HIVE', fakeNode, null, TRX, ACT, start, end, 2);
+		expect(spy).toHaveBeenCalledTimes(3);
+		expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBe(1);
+		expect(await db.collection('token_transactions').countDocuments({ orig_account: 'alice' })).toBe(1);
+		await db.dropDatabase();
+		await db.collection(ag.COLLECTION).insertOne({ _id: 'kid', under18: true, source: 'app_signal' });
+		const rows = [['alice', 1000], ['kid', 500], ['bob', 200]];
+		await db.collection(TRX).insertMany(rows.map(([delegator, steem_power]) => ({ delegator, steem_power, tx_date: longAgo, vesting_shares: steem_power + ' VESTS' })));
+		await db.collection(ACT).insertMany(rows.map(([delegator, steem_power]) => ({ _id: delegator, delegator, steem_power, tx_date: longAgo })));
+		fails = 3;
+		spy.mockClear();
+		await expect(d.processTokenRewards('HIVE', fakeNode, null, TRX, ACT, start, end, 2)).rejects.toThrow('db down');
+		expect(spy).toHaveBeenCalledTimes(3);
+		expect(await db.collection('token_transactions').countDocuments({})).toBe(0);
+		d.__setHoldRetryMs(500);
 	});
 
 	test('age_gate_enabled: false pays the flagged account as before', async () => {

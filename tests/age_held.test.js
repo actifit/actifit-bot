@@ -1,10 +1,11 @@
 /**
  * Age assurance (18+), round 9: turning 18 at login (an app-signal flag cleared once the key
  * is proven), support flags and clears (scripts/age_flag.js, age_clear.js), and held rewards
- * (age_held_rewards: arena prizes, Sleigh Bell, Spotlight Star, ad rewards; the delegation
+ * (age_held_rewards: Sleigh Bell, Spotlight Star, ad rewards, web rewards; the delegation
  * runs are in delegations.age_gate.test.js, the routes in integration/age-gate-routes.test.js).
  *
- * The arena part runs on the shared mock DB; the rest against a real MongoDB (MONGO_TEST_URI).
+ * The Arena part (no prize is held: the flagged player is set aside) runs on the shared mock
+ * DB; the rest against a real MongoDB (MONGO_TEST_URI).
  */
 
 const { ObjectId } = require('mongodb');
@@ -32,9 +33,10 @@ function mockRes() {
 	};
 }
 
-describe('arena settlement: the flagged player\'s prize is held, the settle is unchanged', () => {
+describe('arena settlement: a flagged player is set aside, nothing is held (owner decision)', () => {
 	const CLOSED = { start: '2026-08-01T00:00:00Z', end: '2026-08-08T00:00:00Z', tz: 'UTC' };
 	const NOW = '2026-08-10T00:00:00Z';
+	const LATER = '2026-08-11T00:00:00Z';
 	const post = (author, step_count) => ({ author, permlink: `p-${author}`, date: new Date('2026-08-03T10:00:00Z'), json_metadata: { step_count } });
 	const seed = () => {
 		const db = createMockDb();
@@ -44,83 +46,36 @@ describe('arena settlement: the flagged player\'s prize is held, the settle is u
 		db.collection('verified_posts').__seed([post('kid', 20000), post('alice', 9000), post('bob', 5000), post('carol', 1000)]);
 		return db;
 	};
-	const settle = async (db, extra = {}) => {
+	const settle = async (db, flagged, now = NOW) => {
 		const sent = [];
-		const res = await jobs.resolveDueChallenges(db, { now: NOW, indexedThrough: NOW, testAccounts: [], log: quiet,
-			broadcastOp: async (op) => { sent.push(op); return { id: 'trx_' + op.op }; }, restrictedAmong: async () => new Set(['kid']), ...extra });
-		return { res, op: sent.find((o) => o.op === 'settle') };
+		const res = await jobs.resolveDueChallenges(db, { now, indexedThrough: now, testAccounts: [], log: quiet,
+			broadcastOp: async (op) => { sent.push(op); return { id: 'trx_' + op.op + '_' + sent.length }; }, restrictedAmong: async () => new Set(flagged) });
+		return { res, sent, op: sent.find((o) => o.op === 'settle') };
 	};
-	const strip = (op) => JSON.parse(JSON.stringify(op));
 
-	test('kid would have won 1st: 100 AFIT held under a key per challenge + user; places and payouts as without the hook', async () => {
-		const held = [];
-		const a = await settle(seed(), { holdReward: async (item) => { held.push(item); } });
-		const b = await settle(seed());
-		expect(held).toEqual([{ id: 'arena_prize:def_weekly_step_league:kid', user: 'kid', kind: 'arena_prize', amount: 100, currency: 'AFIT',
-			ref: { challenge_id: 'def_weekly_step_league', rank: 1 } }]);
-		expect(strip(a.op)).toEqual(strip(b.op));
-		expect(a.op.standings.map((s) => s.entity)).not.toContain('kid');
-		expect(Object.fromEntries(a.op.standings.map((s) => [s.entity, s.rank]))).toMatchObject({ alice: 1, bob: 2, carol: 3 });
-	});
-
-	test('no payout to the flagged account; the others are paid as before', async () => {
+	test('kid would have won 1st: left out, everyone else moves up, the prizes go to the others', async () => {
 		const db = seed();
-		await settle(db, { holdReward: async () => {} });
+		const { op } = await settle(db, ['kid']);
+		expect(op.standings.map((s) => s.entity)).not.toContain('kid');
+		expect(Object.fromEntries(op.standings.map((s) => [s.entity, s.rank]))).toMatchObject({ alice: 1, bob: 2, carol: 3 });
 		expect(await afit.balanceOf(db, 'kid')).toBe(0);
 		expect(await afit.balanceOf(db, 'alice')).toBe(100);
+		// no Arena prize is held
+		expect(db.collection(ag.HELD_COLLECTION).__data()).toEqual([]);
+		expect(jobs.heldArenaPrizes).toBeUndefined();
 	});
 
-	test('a held item is recorded once across reruns (age_gate.holdReward on the key)', async () => {
+	test('clearing the flag after the round is settled brings back no place or prize for it', async () => {
 		const db = seed();
-		const holdReward = (item) => ag.holdReward(db, item, { now: () => T });
-		await settle(db, { holdReward });
-		await settle(db, { holdReward }); // already resolved: nothing redone
-		await ag.holdReward(db, { id: 'arena_prize:def_weekly_step_league:kid', user: 'kid', kind: 'arena_prize', amount: 999, currency: 'AFIT' });
-		const rows = db.collection(ag.HELD_COLLECTION).__data();
-		expect(rows).toHaveLength(1);
-		expect(rows[0]).toMatchObject({ _id: 'arena_prize:def_weekly_step_league:kid', user: 'kid', amount: 100, status: 'held', held_at: new Date(T).toISOString() });
-	});
-
-	test('a failed hold leaves the round unsettled (retried next tick), nothing paid', async () => {
-		const db = seed();
-		const { res, op } = await settle(db, { holdReward: async () => { throw new Error('db down'); } });
-		expect(op).toBeUndefined();
-		expect(res.resolved || 0).toBe(0);
-		expect(await afit.balanceOf(db, 'alice')).toBe(0);
-	});
-
-	test('a flagged player who left the challenge would not have been paid: nothing held', async () => {
-		const held = [];
-		const db = seed();
-		await db.collection('challenge_participants').updateOne({ challenge_id: 'def_weekly_step_league', entity: 'kid' }, { $set: { state: 'left' } });
-		await settle(db, { holdReward: async (i) => { held.push(i); } });
-		expect(held).toEqual([]);
-	});
-
-	test('heldArenaPrizes: a self-reported (check-in) round pays no AFIT, so nothing is held', async () => {
-		const db = createMockDb();
-		const board = [{ entity: 'kid', rank: 1, score_verified: 14 }, { entity: 'alice', rank: 2, score_verified: 10 }];
-		// a scheduled official id, so only the self-reported rule stands between it and a prize
-		const ch = { id: 'def_weekly_step_league', scoring: { metric: 'routine_completion', threshold: 10 }, origin_tier: 'official' };
-		expect(await jobs.heldArenaPrizes(db, ch, board, new Set(['kid']), [])).toEqual([]);
-		const steps = { ...ch, scoring: { metric: 'activity_count', rule: 'max' } };
-		expect((await jobs.heldArenaPrizes(db, steps, board, new Set(['kid']), [])).map((h) => h.user)).toEqual(['kid']);
-	});
-
-	test('a creator-funded pool: the held amount is the pool split for the place', async () => {
-		const held = [];
-		const db = seed();
-		await db.collection('challenges').updateOne({ id: 'def_weekly_step_league' }, { $set: { pool_ref: 'pool1' } });
-		db.collection('pools').__seed([{ id: 'pool1', budget: 1000, committed: 1000, paid: 0, funders: ['carol'] }]);
-		await settle(db, { holdReward: async (i) => { held.push(i); } });
-		expect(held.map((h) => [h.user, h.amount, h.ref.rank])).toEqual([['kid', 500, 1]]);
-		// a funder is never paid from its own pool: nothing held for it
-		const held2 = [];
-		const db2 = seed();
-		await db2.collection('challenges').updateOne({ id: 'def_weekly_step_league' }, { $set: { pool_ref: 'pool1' } });
-		db2.collection('pools').__seed([{ id: 'pool1', budget: 1000, committed: 1000, paid: 0, funders: ['kid'] }]);
-		await settle(db2, { holdReward: async (i) => { held2.push(i); } });
-		expect(held2).toEqual([]);
+		const first = await settle(db, ['kid']);
+		expect(first.op).toBeDefined();
+		const alice = await afit.balanceOf(db, 'alice');
+		// the flag is cleared: the resolve path runs again, with nobody flagged
+		const again = await settle(db, [], LATER);
+		expect(again.sent.filter((o) => o.op === 'settle')).toEqual([]);
+		expect(await afit.balanceOf(db, 'kid')).toBe(0);
+		expect(await afit.balanceOf(db, 'alice')).toBe(alice);
+		expect(db.collection(ag.HELD_COLLECTION).__data()).toEqual([]);
 	});
 });
 
@@ -305,8 +260,8 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			ref: { chain: 'HIVE', date: '2026-12-24', orig_account: 'kid' } }, extra);
 
 		test('holdReward: exact shape; idempotent on the key (a rerun with other values changes nothing)', async () => {
-			expect(await ag.holdReward(db, item(), { now: () => T })).toBe(true);
-			expect(await ag.holdReward(db, item({ amount: 99 }), { now: () => T + 1 })).toBe(true);
+			expect(await ag.holdReward(db, item(), { now: () => T })).toBe('held');
+			expect(await ag.holdReward(db, item({ amount: 99 }), { now: () => T + 1 })).toBe('held');
 			const rows = await db.collection(ag.HELD_COLLECTION).find({}).toArray();
 			expect(rows).toEqual([{ _id: 'delegation_reward:HIVE:2026-12-24:kid', user: 'kid', kind: 'delegation_reward', amount: 1.5, currency: 'AFIT',
 				ref: { chain: 'HIVE', date: '2026-12-24', orig_account: 'kid' }, held_at: new Date(T).toISOString(), status: 'held' }]);
@@ -342,6 +297,78 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			expect(await db.collection(ag.HELD_COLLECTION).findOne({ _id: 'b' })).toMatchObject({ status: 'paid', paid_by: 'helper', paid_at: new Date(T).toISOString() });
 			expect(await ag.markHeldPaid(db, 'b', { by: 'helper' })).toEqual({ ok: false, reason: 'already paid' });
 			expect(await ag.markHeldPaid(db, 'nope', { by: 'helper' })).toEqual({ ok: false, reason: 'no such item' });
+		});
+
+		// one payout record per kind, as the automatic run writes it
+		const ledgerCases = () => {
+			const day = new Date('2026-12-24T00:00:00Z');
+			const webDay = new Date('2026-12-24T05:00:00Z');
+			return [
+				[{ id: 'sleigh_bell:self:kid', kind: 'gadget_copy', ref: { reward_ref: 'c1' } },
+					() => db.collection('user_gadgets').insertOne({ user: 'kid', reward_key: 'sleigh_bell:self:kid' })],
+				[{ id: 'delegation_reward:HIVE:2026-12-24:kid', kind: 'delegation_reward', ref: { chain: 'HIVE', date: '2026-12-24', orig_account: 'kid' } },
+					() => db.collection('token_transactions').insertOne({ user: 'kid', chain: 'HIVE', date: day, reward_activity: 'Delegation', orig_account: 'kid', token_count: 1 })],
+				[{ id: 'weekly_reward:HIVE:2026-12-21:kid:HIVE', kind: 'weekly_delegation_reward', currency: 'HIVE', ref: { chain: 'HIVE', date: '2026-12-21', orig_account: 'kid' } },
+					() => db.collection(ag.WEEKLY_PAYEES).insertOne({ _id: ag.weeklyPayeeId('HIVE', '2026-12-21', 'kid'), user: 'kid' })],
+				[{ id: 'ad_reward:adreward:kid:3:2026-12-24', kind: 'ad_reward', ref: { row_id: 'adreward:kid:3:2026-12-24', tier: 3, day: '2026-12-24' } },
+					() => db.collection('token_transactions').insertOne({ _id: 'adreward:kid:3:2026-12-24', user: 'kid', reward_activity: 'Ad Reward', tier: '3', date: day })],
+				// an ad reward row from before the derived ids (ObjectId), same user, tier and day
+				[{ id: 'ad_reward:adreward:kid:2:2026-12-24', kind: 'ad_reward', ref: { row_id: 'adreward:kid:2:2026-12-24', tier: 2, day: '2026-12-24' } },
+					() => db.collection('token_transactions').insertOne({ user: 'kid', reward_activity: 'Ad Reward', tier: '2', date: new Date('2026-12-24T09:00:00Z') })],
+				[{ id: 'web_reward:Web Edit:' + webDay.toISOString() + ':kid', kind: 'web_reward', ref: { activity: 'Web Edit', reward_date: webDay.toISOString() } },
+					() => db.collection('token_transactions').insertOne({ user: 'kid', reward_activity: 'Web Edit', reward_date: webDay })],
+			].map(([it, pay]) => [Object.assign({ user: 'kid', amount: 1, currency: 'AFIT' }, it), pay]);
+		};
+
+		test('holdReward: not held when the payout record shows it paid already (each kind); held otherwise', async () => {
+			for (const [it, pay] of ledgerCases()) {
+				expect(await ag.paidInLedger(db, it)).toBe(false);
+				expect(await ag.holdReward(db, it)).toBe('held');
+				await db.collection(ag.HELD_COLLECTION).deleteMany({});
+				await pay();
+				expect([it.kind, await ag.paidInLedger(db, it)]).toEqual([it.kind, true]);
+				expect(await ag.holdReward(db, it)).toBe('paid');
+				expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBe(0);
+			}
+			// another day, tier, delegator or key is not the same payout
+			expect(await ag.paidInLedger(db, { ...ledgerCases()[1][0], ref: { chain: 'HIVE', date: '2026-12-25', orig_account: 'kid' } })).toBe(false);
+			expect(await ag.paidInLedger(db, { ...ledgerCases()[3][0], ref: { row_id: 'adreward:kid:1:2026-12-24', tier: 1, day: '2026-12-24' } })).toBe(false);
+			expect(await ag.paidInLedger(db, { id: 'x', kind: 'something_else', user: 'kid' })).toBe(false);
+		});
+
+		test('markHeldPaid is refused when the payout record shows it paid automatically (each kind)', async () => {
+			for (const [it, pay] of ledgerCases()) {
+				expect(await ag.holdReward(db, it)).toBe('held');
+				await pay();
+				expect(await ag.markHeldPaid(db, it.id, { by: 'helper' })).toEqual({ ok: false, reason: 'already paid automatically (see the payout records); nothing to pay by hand' });
+				expect((await db.collection(ag.HELD_COLLECTION).findOne({ _id: it.id })).status).toBe('held');
+			}
+		});
+
+		test('heldExists / heldIds: any status counts (the automatic run never pays it)', async () => {
+			await ag.holdReward(db, item({ id: 'h1' }));
+			await ag.holdReward(db, item({ id: 'h2' }));
+			await ag.markHeldPaid(db, 'h2', { by: 'helper' });
+			expect(await ag.heldExists(db, 'h1')).toBe(true);
+			expect(await ag.heldExists(db, 'h2')).toBe(true);
+			expect(await ag.heldExists(db, 'h3')).toBe(false);
+			expect(await ag.heldExists(db, '')).toBe(false);
+			expect([...(await ag.heldIds(db, ['h1', 'h2', 'h3', null]))].sort()).toEqual(['h1', 'h2']);
+		});
+
+		test('gate.holdIfRestricted: false when the payout record shows it paid; a function item is only called for a flagged account', async () => {
+			await ag.flag(db, 'kid');
+			const [[it, pay]] = ledgerCases();
+			await pay();
+			expect(await gate.holdIfRestricted('kid', it)).toBe(false);
+			expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBe(0);
+			const fn = jest.fn(async () => null);
+			expect(await gate.holdIfRestricted('alice', fn)).toBe(false);
+			expect(fn).not.toHaveBeenCalled();
+			// flagged, but nothing would have been paid: true (skip), nothing recorded
+			expect(await gate.holdIfRestricted('kid', fn)).toBe(true);
+			expect(fn).toHaveBeenCalledTimes(1);
+			expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBe(0);
 		});
 
 		test('gate.holdIfRestricted: records and answers true only for a flagged account; off with the gate', async () => {
@@ -387,18 +414,18 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 
 		test('age_clear.js: --dry-run changes nothing; a clear keeps the record and prints the held rewards and the app storage note', async () => {
 			await ag.flag(db, 'kid');
-			await ag.holdReward(db, { id: 'arena_prize:c1:kid', user: 'kid', kind: 'arena_prize', amount: 100, currency: 'AFIT', ref: { challenge_id: 'c1', rank: 1 } });
+			await ag.holdReward(db, { id: 'delegation_reward:HIVE:2026-12-24:kid', user: 'kid', kind: 'delegation_reward', amount: 100, currency: 'AFIT', ref: { chain: 'HIVE', date: '2026-12-24', orig_account: 'kid' } });
 			const before = await row('kid');
 			let p = out();
 			expect(await ageClear.run(db, ['kid', '--by', 'helper', '--dry-run'], p)).toBe(0);
 			expect(await row('kid')).toEqual(before);
 			expect(p.lines.join('\n')).toMatch(/dry run/);
-			expect(p.lines.join('\n')).toMatch(/arena_prize:c1:kid {2}arena_prize {2}100 AFIT {2}held/);
+			expect(p.lines.join('\n')).toMatch(/delegation_reward:HIVE:2026-12-24:kid {2}delegation_reward {2}100 AFIT {2}held/);
 			p = out();
 			expect(await ageClear.run(db, ['kid', '--by', 'helper'], p)).toBe(0);
 			expect(await row('kid')).toMatchObject({ under18: false, cleared_by: 'helper', cleared_source: 'support' });
 			expect(p.lines.join('\n')).toMatch(/clear the Actifit app's storage \(or reinstall the app\)/);
-			expect(p.lines.join('\n')).toMatch(/arena_prize:c1:kid/);
+			expect(p.lines.join('\n')).toMatch(/delegation_reward:HIVE:2026-12-24:kid/);
 			p = out();
 			expect(await ageClear.run(db, ['kid', '--by', 'helper'], p)).toBe(0);
 			expect(p.lines[0]).toMatch(/not flagged/);
@@ -487,7 +514,7 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		const DAY = 86400000;
 		const opts = (extra = {}) => Object.assign({ enabled: true, productId: String(productId), nowMs: NOW, maxActive: 6,
 			lock: async () => ({ release: async () => {} }), holdIfRestricted: gate.holdIfRestricted,
-			isBlocked: gate.orRestricted(() => false) }, extra);
+			isBlocked: async () => false }, extra);
 		const copies = (user) => db.collection('user_gadgets').countDocuments({ user });
 		const held = () => db.collection(ag.HELD_COLLECTION).find({}).sort({ _id: 1 }).toArray();
 
@@ -545,6 +572,86 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			expect((await held()).map((h) => [h._id, h.user, h.amount])).toEqual([['spotlight_star:def_weekly@a:kidwin', 'kidwin', 1]]);
 			await ss.runSpotlightStar(db, opts());
 			expect(await held()).toHaveLength(1);
+		});
+
+		const signup = (name, referrer) => db.collection('signup_transactions').insertOne({ account_name: name, account_created: true, date: new Date(NOW - 5 * DAY), referrer });
+		const round = async (id, finishers) => {
+			const end = new Date(NOW - 2 * DAY).toISOString();
+			await db.collection('challenges').insertOne({ id, origin_tier: 'official', scoring: { metric: 'steps' }, window: { start: new Date(NOW - 9 * DAY).toISOString(), end } });
+			await db.collection('challenge_resolutions').insertOne({ challenge_id: id, at: end, settle_trx: 'tx',
+				settlePayload: { standings: finishers.map((f) => ({ entity: f, score_verified: 1000 })) } });
+		};
+		const spotlightRound = async (id, winners) => {
+			await db.collection('challenges').insertOne({ id, origin_tier: 'official', scoring: { metric: 'steps' } });
+			const at = new Date(NOW - DAY).toISOString();
+			await db.collection('arena_spotlight').insertOne({ challenge_id: id, candidates: winners.map((username) => ({ username, status: 'voted', voted_at: at })) });
+		};
+
+		test('Sleigh Bell: refusals and the inviter cap come first: nothing held for a phishing-listed or over-cap flagged side', async () => {
+			await db.collection('products').insertOne(product);
+			await ag.flag(db, 'kidphish');
+			await ag.flag(db, 'kidref');
+			await signup('kidphish', 'alice');
+			await signup('bob', 'kidref');
+			await round('def_weekly@3', ['kidphish', 'bob']);
+			const s = await ir.runInviteRewards(db, opts({ isBlocked: async (u) => u === 'kidphish', maxPerInviterMonth: 0 }));
+			// kidphish: refused (phishing list); bob's inviter is flagged and over its cap: nobody gets one, nothing held
+			expect(s).toMatchObject({ refused: 1, held: 1, both: 0, invitee_only: 0 });
+			expect(await held()).toEqual([]);
+			for (const u of ['kidphish', 'alice', 'bob', 'kidref']) expect(await copies(u)).toBe(0);
+		});
+
+		test('Sleigh Bell: a side granted before the flag is never held; the side not granted yet is held', async () => {
+			await db.collection('products').insertOne(product);
+			await signup('bob', 'kidref');
+			await signup('kidinv', 'dana');
+			await round('def_weekly@4', ['bob', 'kidinv']);
+			// an earlier run granted the invitees' copies and stopped before the inviters'
+			for (const [inv, ref] of [['bob', 'kidref'], ['kidinv', 'dana']]) {
+				await db.collection('invite_rewards').insertOne({ _id: inv, inviter: ref, challenge_id: 'def_weekly@4', month: '2027-01', at: new Date(NOW), inviter_slot: true });
+				await db.collection('user_gadgets').insertOne({ user: inv, reward_key: 'sleigh_bell:self:' + inv, gadget: productId, status: 'bought' });
+			}
+			await ag.flag(db, 'kidref');
+			await ag.flag(db, 'kidinv');
+			await ir.runInviteRewards(db, opts());
+			expect((await held()).map((h) => h._id)).toEqual(['sleigh_bell:inviter:bob']);
+			expect(await copies('kidref')).toBe(0);
+			expect(await copies('bob')).toBe(1);
+			expect(await copies('kidinv')).toBe(1);
+			expect(await copies('dana')).toBe(1);
+		});
+
+		test('Sleigh Bell: a copy with a held item is not granted once the flag is gone (support grants it by hand)', async () => {
+			await db.collection('products').insertOne(product);
+			expect(await ag.holdReward(db, { ...ir.heldCopy(product, 'sleigh_bell:self:bob', 'def_weekly@5'), user: 'bob' })).toBe('held');
+			await signup('bob', 'dana');
+			await round('def_weekly@5', ['bob']);
+			await ir.runInviteRewards(db, opts());
+			expect(await copies('bob')).toBe(0);
+			expect(await copies('dana')).toBe(1);
+			expect((await held()).map((h) => [h._id, h.status])).toEqual([['sleigh_bell:self:bob', 'held']]);
+		});
+
+		test('Spotlight Star: held, then cleared: the next sweep does not grant it; held stays for support', async () => {
+			await db.collection('products').insertOne({ ...product, name: 'Spotlight Star' });
+			await ag.flag(db, 'kidwin');
+			await spotlightRound('def_weekly@b', ['kidwin']);
+			expect(await ss.runSpotlightStar(db, opts())).toMatchObject({ held: 1, granted: 0 });
+			await ag.clearFlag(db, 'kidwin', { by: 'helper', source: ag.SUPPORT_SOURCE });
+			expect(await ss.runSpotlightStar(db, opts())).toMatchObject({ held: 0, granted: 0 });
+			expect(await copies('kidwin')).toBe(0);
+			expect((await held()).map((h) => [h._id, h.status])).toEqual([['spotlight_star:def_weekly@b:kidwin', 'held']]);
+		});
+
+		test('Spotlight Star: granted before the flag: a later sweep holds nothing; a phishing-listed flagged winner has nothing held', async () => {
+			await db.collection('products').insertOne({ ...product, name: 'Spotlight Star' });
+			await spotlightRound('def_weekly@c', ['erin', 'kidphish']);
+			await ag.flag(db, 'kidphish');
+			expect(await ss.runSpotlightStar(db, opts({ isBlocked: async (u) => u === 'kidphish' }))).toMatchObject({ granted: 1, refused: 1, held: 0 });
+			await ag.flag(db, 'erin');
+			expect(await ss.runSpotlightStar(db, opts({ isBlocked: async (u) => u === 'kidphish' }))).toMatchObject({ granted: 0, held: 0 });
+			expect(await held()).toEqual([]);
+			expect(await copies('erin')).toBe(1);
 		});
 	});
 });

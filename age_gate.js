@@ -23,6 +23,11 @@
  * amount, currency, ref, held_at, status: 'held'}) and paid by hand once the flag is cleared
  * (scripts/age_held_rewards.js). Nothing is forfeited.
  *
+ * A reward is never both paid and held. An item is only recorded when the payout's own
+ * records (paidInLedger) show it was not paid already, and a held item owns its payout: the
+ * automatic run never pays a reward that has a held item (whatever its status), support pays
+ * it by hand. Marking an item paid is refused when the payout's own records show it paid.
+ *
  * `age_gate_enabled: false` in config turns every check off (POST /app/ageSignal still
  * answers 200 {ok: true}, and stores nothing).
  *
@@ -41,6 +46,9 @@ const SOURCE = 'app_signal';
 const SUPPORT_SOURCE = 'support';
 const APP_CLEAR = 'app_18_plus';
 const HELD_COLLECTION = 'age_held_rewards';
+// the weekly HIVE/HBD file's record of who was put in it (delegations.js): its payout ledger
+const WEEKLY_PAYEES = 'weekly_reward_payees';
+const DAY_MS = 24 * 3600 * 1000;
 const USER_RE = /^[a-z][a-z0-9.-]{2,15}$/;
 
 // the published answers (the apps are built against these)
@@ -183,15 +191,67 @@ async function supportFlag(db, user, { by, now = Date.now } = {}) {
 
 // ---- held rewards -------------------------------------------------------------------------
 
+/** The weekly file's ledger key for a delegator (delegations.js writes it with the file). */
+function weeklyPayeeId(chain, week, delegator) {
+	return chain + ':' + week + ':' + delegator;
+}
+
+const ONE = { projection: { _id: 1 } };
+const dayRange = (day) => {
+	const from = new Date(String(day) + 'T00:00:00Z');
+	return { $gte: from, $lt: new Date(from.getTime() + DAY_MS) };
+};
+
+/**
+ * Did the automatic run already pay the reward behind a held item? Read from the payout's own
+ * records (item {id or _id, user, kind, ref}). An unknown kind has no automatic payer: false.
+ */
+async function paidInLedger(db, item) {
+	const ref = (item && item.ref) || {};
+	const id = item && (item.id || item._id);
+	let q = null, col = 'token_transactions';
+	switch (item && item.kind) {
+		case 'gadget_copy': col = 'user_gadgets'; q = { reward_key: id }; break;
+		case 'delegation_reward':
+			q = { chain: ref.chain, orig_account: ref.orig_account, reward_activity: /^Delegation/, date: dayRange(ref.date) }; break;
+		case 'weekly_delegation_reward': col = WEEKLY_PAYEES; q = { _id: weeklyPayeeId(ref.chain, ref.date, ref.orig_account) }; break;
+		// the row of this user, tier and day, in either id format (older rows have ObjectIds)
+		case 'ad_reward':
+			q = { $or: [{ _id: ref.row_id }, { user: item.user, reward_activity: 'Ad Reward', tier: String(ref.tier), date: dayRange(ref.day) }] }; break;
+		case 'web_reward': q = { user: item.user, reward_activity: ref.activity, reward_date: new Date(ref.reward_date) }; break;
+		default: return false;
+	}
+	return !!(await db.collection(col).findOne(q, ONE));
+}
+
+/** Is there a held item (any status) for this payout key? Then the automatic run does not pay it. */
+async function heldExists(db, id) {
+	return !!(typeof id === 'string' && id && await db.collection(HELD_COLLECTION).findOne({ _id: id }, ONE));
+}
+
+/** The keys among `ids` that have a held item (any status). */
+async function heldIds(db, ids) {
+	const list = [...new Set((Array.isArray(ids) ? ids : []).filter((x) => typeof x === 'string' && x))];
+	const out = new Set();
+	for (let i = 0; i < list.length; i += 1000) {
+		const rows = await db.collection(HELD_COLLECTION).find({ _id: { $in: list.slice(i, i + 1000) } }, ONE).toArray();
+		for (const r of rows) out.add(r._id);
+	}
+	return out;
+}
+
 /**
  * Record a reward a flagged account would have been paid: item {id (the key per payout),
  * user, kind, amount, currency, ref}. A rerun with the same id changes nothing. Answers
- * whether the item is recorded (false for a bad item).
+ * 'held' (recorded now or before), 'paid' (the payout's own records show it already paid:
+ * nothing recorded) or false (a bad item).
  */
 async function holdReward(db, item, { now = Date.now } = {}) {
 	const u = accountKey(item && item.user);
 	const amount = Number(item && item.amount);
 	if (!u || typeof item.id !== 'string' || !item.id || !(amount > 0)) return false;
+	if (await heldExists(db, item.id)) return 'held';
+	if (await paidInLedger(db, Object.assign({}, item, { user: u }))) return 'paid';
 	try {
 		await db.collection(HELD_COLLECTION).updateOne({ _id: item.id }, {
 			$setOnInsert: {
@@ -203,7 +263,7 @@ async function holdReward(db, item, { now = Date.now } = {}) {
 	} catch (err) {
 		if (!(err && err.code === 11000)) throw err; // a parallel write of the same item
 	}
-	return true;
+	return 'held';
 }
 
 /** Every held item for an account (as payee, or as the delegator behind it), oldest first. */
@@ -214,8 +274,8 @@ async function heldRewards(db, user) {
 }
 
 /**
- * Mark a held item paid (support paid it by hand). Refused while the account is flagged.
- * Answers {ok} or {ok: false, reason}.
+ * Mark a held item paid (support paid it by hand). Refused while the account is flagged, and
+ * when the payout's own records show the automatic run paid it. Answers {ok} or {ok: false, reason}.
  */
 async function markHeldPaid(db, id, { by, now = Date.now } = {}) {
 	if (typeof id !== 'string' || !id || typeof by !== 'string' || !by) return { ok: false, reason: 'id and by are required' };
@@ -225,6 +285,7 @@ async function markHeldPaid(db, id, { by, now = Date.now } = {}) {
 	for (const u of [item.user, item.ref && item.ref.orig_account]) {
 		if (u && await isFlagged(db, u, { now, fresh: true })) return { ok: false, reason: 'the account is still flagged' };
 	}
+	if (await paidInLedger(db, item)) return { ok: false, reason: 'already paid automatically (see the payout records); nothing to pay by hand' };
 	const r = await db.collection(HELD_COLLECTION).updateOne({ _id: id, status: 'held' },
 		{ $set: { status: 'paid', paid_at: new Date(now()).toISOString(), paid_by: by } });
 	return r && r.matchedCount === 1 ? { ok: true } : { ok: false, reason: 'changed meanwhile' };
@@ -321,12 +382,20 @@ function createAgeGate({ getDb, getConfig, log = console.log, now = Date.now }) 
 		},
 
 		/**
-		 * Reward runs: when `user` is flagged, record `item` ({id, kind, amount, currency, ref})
-		 * as held for them and answer true (the caller skips the payment); else false.
+		 * Reward runs, AFTER their own ban, phishing and cap checks: when `user` is flagged,
+		 * record `item` ({id, kind, amount, currency, ref}) as held for them and answer true (the
+		 * caller skips the payment). `item` may be a function, called only for a flagged account,
+		 * answering the item or null (nothing would have been paid: nothing held, still true).
+		 * Answers false when not flagged, or when the payout's own records show the reward
+		 * already paid (nothing held; the payer's once-only check answers as before).
 		 */
 		async holdIfRestricted(user, item) {
 			if (!(await gate.isFlagged(user))) return false;
-			if (!(await holdReward(getDb(), Object.assign({}, item, { user }), opts))) log('age gate: held reward not recorded (bad item: ' + (item && item.kind) + ')');
+			const it = typeof item === 'function' ? await item() : item;
+			if (!it) return true;
+			const r = await holdReward(getDb(), Object.assign({}, it, { user }), opts);
+			if (r === 'paid') return false;
+			if (!r) log('age gate: held reward not recorded (bad item: ' + it.kind + ')');
 			return true;
 		},
 
@@ -353,10 +422,10 @@ function createAgeGate({ getDb, getConfig, log = console.log, now = Date.now }) 
 }
 
 module.exports = {
-	COLLECTION, BRACKETS, CACHE_MS, REFUSAL, SIGNUP_REFUSAL, SOURCE, SUPPORT_SOURCE, APP_CLEAR, HELD_COLLECTION,
+	COLLECTION, BRACKETS, CACHE_MS, REFUSAL, SIGNUP_REFUSAL, SOURCE, SUPPORT_SOURCE, APP_CLEAR, HELD_COLLECTION, WEEKLY_PAYEES,
 	parseBracket, isUnder18, under18Signal, accountKey, enabledIn,
 	flag, isFlagged, flaggedAmong, allFlagged, skipRestricted, invalidate, resetCache,
-	clearFlag, supportFlag, holdReward, heldRewards, markHeldPaid,
+	clearFlag, supportFlag, holdReward, heldRewards, markHeldPaid, paidInLedger, heldExists, heldIds, weeklyPayeeId,
 	createAgeGate,
 	_unrecognisedCount: () => unrecognised,
 };

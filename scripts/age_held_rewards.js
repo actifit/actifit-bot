@@ -1,7 +1,9 @@
 /**
  * age_held_rewards.js - age assurance (18+): lists the rewards held for an account (what it
  * would have been paid while flagged, age_held_rewards), and marks one paid once support has
- * paid it by hand. Marking is refused while the account is flagged. Nothing is paid here.
+ * paid it by hand. Marking is refused while the account is flagged, and when the payout's own
+ * records show it was paid automatically. Nothing is paid here. Run by support only after the
+ * owner has approved the case.
  *
  * USAGE (on a server with config.json):
  *   node scripts/age_held_rewards.js <account>

@@ -1193,10 +1193,12 @@ app.get('/ssv-verify', async (req, res) => {
 		const out = await adReward.handleCallback(db, q >= 0 ? req.originalUrl.slice(q + 1) : '', {
 			adUnits: config.admob_ad_units,
 			legacyUntil: config.ad_legacy_until,
-			// banned from rewards, or age-restricted (18+): for a flagged account the reward is
-			// recorded as held (age_held_rewards) and it gets the banned answer
-			banned: ageGate.orRestricted((user) => rewardBanList!=null && rewardBanList.includes(user)),
+			banned: (user) => rewardBanList!=null && rewardBanList.includes(user),
+			// age assurance (18+), after the ban check: for a flagged account the reward is
+			// recorded as held (age_held_rewards) and it gets the banned answer; the legacy
+			// format (no proof of the user) is refused for it, nothing held
 			hold: ageGate.holdIfRestricted,
+			restricted: (user) => ageGate.isFlagged(user),
 			notify: (user, amount, tier) => utils.sendNotification(db, user, 'actifit', 'receive_afit', 'payment', 'You received "' + amount + ' AFIT" via actifit app gadget prize in tier '+tier, 'https://actifit.io/'+user+'/wallet'),
 		});
 		return typeof out.body === 'string' ? res.status(out.status).end(out.body) : res.status(out.status).send(out.body);
@@ -1547,10 +1549,8 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 					// our own test accounts never take a place, prize or podium badge (default
 					// ['vevita', 'mynewtestsample'] when unset; [] = nobody)
 					testAccounts: config.arena_test_accounts,
-					// age assurance (18+): flagged accounts take no place, prize or badge; the AFIT
-					// their place would have paid is recorded as held (age_held_rewards)
+					// age assurance (18+): flagged accounts take no place, prize or badge
 					restrictedAmong: (users) => ageGate.flaggedAmong(users),
-					holdReward: (item) => ageGateLib.holdReward(db, item),
 					log: (m) => utils.log(m, 'arena'),
 				});
 				// The summary used to be DISCARDED here, which is why a fully stalled
@@ -1648,9 +1648,9 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 						const bell = await inviteRewards.runInviteRewards(db, Object.assign(
 							inviteRewards.optionsFromConfig(config),
 							{
-								// and age-restricted (18+) accounts, treated like banned ones; the copy is
-								// recorded as held for them (age_held_rewards)
-								isBlocked: ageGate.orRestricted((u) => phishingAccounts.isPhishingAccount(u)),
+								isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+								// age-restricted (18+) accounts, after the checks above: the copy is
+								// recorded as held for them (age_held_rewards), as for a refused side
 								holdIfRestricted: ageGate.holdIfRestricted,
 								blockListReady: () => phishingAccounts.isLoaded(),
 								lock: (u) => acquireUserLock('gadget-activate', u, 0),
@@ -1670,9 +1670,9 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 						const star = await spotlightStar.runSpotlightStar(db, Object.assign(
 							spotlightStar.optionsFromConfig(config),
 							{
-								// and age-restricted (18+) accounts, treated like banned ones; the copy is
+								isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+								// age-restricted (18+) accounts, after the checks above: the copy is
 								// recorded as held for them (age_held_rewards)
-								isBlocked: ageGate.orRestricted((u) => phishingAccounts.isPhishingAccount(u)),
 								holdIfRestricted: ageGate.holdIfRestricted,
 								blockListReady: () => phishingAccounts.isLoaded(),
 								lock: (u) => acquireUserLock('gadget-activate', u, 0),
@@ -2976,6 +2976,13 @@ async function completeLogin(req, res, username, account, loginsrc) {
 			user_tkn, 
 			{ upsert: true }
 		);
+
+		// age assurance (18+): a flag set while this login was in flight ends the session just
+		// written (read fresh: the session clean-up of the flag may have run before this write)
+		if (ageGate.enabled() && await ageGateLib.isFlagged(db, username, { fresh: true })) {
+			await db_col.deleteOne({ user: username, token_hash: user_tkn.token_hash });
+			return res.status(403).json(ageGateLib.REFUSAL);
+		}
 
 		// A flagged account just logged in with its new key: drop any other
 		// session rows, then clear the flag. If either step fails the flag stays.
@@ -9684,9 +9691,10 @@ const rewardActifitTokenWeb = async function (req, reward_activity) {
 		reward_date.setHours(0,0,0,0);
 
 		// age assurance (18+): a flagged account is not rewarded; the reward is recorded as held
-		// (one per account, activity and day, like the reward itself)
-		if (await ageGate.holdIfRestricted(req.params.user, { id: 'web_reward:' + reward_activity + ':' + reward_date.toISOString() + ':' + req.params.user,
-			kind: 'web_reward', amount: parseFloat(config.actifitWebEditRewardAmount), currency: 'AFIT', ref: { activity: reward_activity, url: req.query.url } })) {
+		// (one per account, activity and day, like the reward itself; not when already paid)
+		const heldId = 'web_reward:' + reward_activity + ':' + reward_date.toISOString() + ':' + req.params.user;
+		if (await ageGate.holdIfRestricted(req.params.user, { id: heldId, kind: 'web_reward', amount: parseFloat(config.actifitWebEditRewardAmount),
+			currency: 'AFIT', ref: { activity: reward_activity, reward_date: reward_date.toISOString(), url: req.query.url } })) {
 			console.log('rewardActifitTokenWeb: age-restricted account, not rewarded');
 			return rewarded;
 		}
@@ -9717,6 +9725,8 @@ const rewardActifitTokenWeb = async function (req, reward_activity) {
 		  //check if we have a match already to skip rewarding and/or notifying the user
 		  let user_pre_rewarded = await db.collection('token_transactions').findOne(query);
 		  if (user_pre_rewarded) return false;
+		  // a reward held (age assurance) for this day is paid by hand by support
+		  if (await ageGateLib.heldExists(db, heldId)) return false;
 		  console.log('first reward today');
 		  try{
 		    let transaction = await db.collection('token_transactions')

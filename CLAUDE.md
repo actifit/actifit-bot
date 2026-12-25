@@ -363,7 +363,9 @@ contract, do not change names, values or status codes:
   Any other flagged account is refused at login, and checkHdrs answers it
   `403 {"error":"age_restricted"}` on every session route. checkHdrs checks this right after the token is verified and before the session
   lookup, so a session that flagging ended still gets this answer (a bad or expired token keeps
-  its old answer and the flag is never read for it).
+  its old answer and the flag is never read for it). Every login reads the flag again (from the
+  DB) right after it writes the session; if the account was flagged meanwhile it deletes that
+  session and answers `403 {"error":"age_restricted"}`.
 
 Storage: `age_restrictions` `{_id: <account, lowercase>, under18: true, seen_at: <ISO, FIRST
 signal>, source: 'app_signal'}`, upserted. The bracket is never stored, logged or forwarded
@@ -376,6 +378,10 @@ only by support. A cleared account that signals under 18 again is flagged again 
 is seen everywhere at once. A flag written by another process is seen within 60s (logins always
 read the DB).
 
+Support: someone blocked by mistake contacts Actifit through info@actifit.io, Discord or
+Telegram (the existing public channels). Support (HiveData) runs the scripts below only after
+the owner has approved the case.
+
 Support (scripts, read `config.json` at run time; no HTTP route):
 - `node scripts/age_flag.js <account> --by <name>`: sets a support flag (source `'support'`,
   `flagged_by`, `flagged_at`) and ends the account's sessions.
@@ -384,8 +390,8 @@ Support (scripts, read `config.json` at run time; no HTTP route):
   tells the user to clear the Actifit app's storage (or reinstall the app), so the phone's own
   flag goes too.
 - `node scripts/age_held_rewards.js <account> [--mark-paid <id> --by <name>]`: lists the held
-  rewards; `--mark-paid` marks one paid by hand (refused while the account is flagged). Nothing
-  is paid automatically.
+  rewards; `--mark-paid` marks one paid by hand (refused while the account is flagged, and when
+  the payout's own records show it was paid automatically). Nothing is paid automatically.
 - Each script takes only its own options (another script's `--dry-run` or `--mark-paid` is refused). The three scripts refuse to act on an unknown option, an option where a value belongs, a
   `--by` that is not a simple name (letters, digits, `.`, `_`, `-`, up to 32) or anything but
   exactly one valid account. `age_flag.js` warns (and still flags) an account with no balance,
@@ -406,7 +412,10 @@ proof, with an answer the route already gives.
 - the Arena tailer: `join`, `checkin`, `challenge_create` (`arena.NOT_ELIGIBLE`, after the
   idempotency checks), logged without the trx id, as is the held-ops replay output.
 - settlement: flagged users left out of the settle (no place, prize or badge), matched by
-  `accountKey`; only `participants_kind: 'user'` challenges are filtered.
+  `accountKey`; only `participants_kind: 'user'` challenges are filtered. Owner decision
+  (2026-12-26): a flagged player is set aside: everyone else moves up and the prizes go to the
+  other participants, exactly as the settlement always worked. No Arena prize is held, and
+  clearing a flag later gives back no place or prize for a round already settled.
 - Spotlight, Sleigh Bell and Spotlight Star (like a banned account).
 - paid signup: a refused submit for an existing PAID claim that is still open (pending or
   processing, also while it is being finalized; paid or not yet) sets `age_refused_at` on it
@@ -432,22 +441,36 @@ proof, with an answer the route already gives.
   H-E move, the gadget buy prize draw and the BSC bridge queue (a flagged account's entries are
   held: they stay pending). The AFITX airdrop is commented-out code.
 
-Held rewards: a payout skipped for a flagged account is never forfeited. What it would have been
-paid is recorded in `age_held_rewards` `{_id: <key per payout>, user, kind, amount, currency,
-ref, held_at, status: 'held'}` (upsert on the key, so a rerun never records it twice), then the
-payment is skipped as before:
+Held rewards: a payout skipped for a flagged account is never forfeited (the Arena excepted,
+above). What it would have been paid is recorded in `age_held_rewards` `{_id: <key per payout>,
+user, kind, amount, currency, ref, held_at, status: 'held'}` (upsert on the key, so a rerun never
+records it twice), then the payment is skipped as before. Each run holds only after its own ban,
+phishing and cap checks (ad ban list and once per tier and day; Sleigh Bell refusals and the
+inviter's monthly cap; Spotlight Star exclusions, bans and phishing list), so an item is only
+held if it would really have been paid.
+A reward is never both paid and held (`age_gate.paidInLedger` reads each payout's own record):
+- nothing is held that its payout record shows paid already (`user_gadgets.reward_key`, the
+  day's `Delegation` row of that delegator, `weekly_reward_payees`, the day's ad reward row, the
+  day's web reward row);
+- a held item owns its payout: while it exists (any status) the automatic run never pays that
+  reward (the Sleigh Bell / Spotlight Star copy is not granted, the daily row and the weekly
+  file line are left out, the ad reward answers "already rewarded", the web reward is not
+  written). Support pays it by hand, under a record of its own (not the automatic run's key or
+  row), then marks it paid;
+- `--mark-paid` (`markHeldPaid`) is refused when the payout record shows it paid automatically.
+The weekly HIVE/HBD file's record is `weekly_reward_payees` `{_id: '<chain>:<week Monday>:<delegator>',
+chain, week, user, orig_account, steem, sbd, listed_at}`, written with the file (first listing kept).
+A held write in the daily delegation run and the weekly file is tried 3 times before the run
+stops (nothing paid; the rerun does both).
 - `delegation_reward:<chain>:<day>:<delegator>` (daily AFIT, written with the run's rows, not in
   a test run), `weekly_reward:<chain>:<week Monday>:<delegator>:<HIVE|HBD>` (the weekly file's sums);
   `user` is the payee (an alt account when the rewards go there), `ref.orig_account` the
   delegator;
-- `arena_prize:<challenge>:<account>`: the AFIT the place on the full board would have paid
-  (same prize table, payable rules and funder rule as the settlement, before the daily cap and
-  weekly budget). The settlement itself is unchanged: the flagged account still takes no place,
-  and nobody else's place or prize moves;
 - `sleigh_bell:self:<invitee>` / `sleigh_bell:inviter:<invitee>` and
   `spotlight_star:<challenge>:<account>`: the gadget copy (`amount: 1`, currency
   `gadget:<product id>`) for each flagged side (Sleigh Bell then refuses the claim as before);
-- `ad_reward:<transaction>` (v1 intents only: the legacy format names the user without proof)
+- `ad_reward:<reward row id>` (`ad_reward:adreward:<user>:<tier>:<UTC day>`; v1 intents only:
+  the legacy format names the user without proof, so it is refused for a flagged account)
   and `web_reward:<activity>:<day>:<account>`.
 Not held: the AFIT -> H-E move and the BSC bridge (the account's own funds; the order or entry
 stays as it is), and the random draws (the gadget buy prize draw, Spotlight): a flagged account

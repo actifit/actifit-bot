@@ -154,6 +154,54 @@ const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [
 		}
 	});
 
+	test('web reward: paid today, then flagged: nothing held; held, then cleared: not paid automatically', async () => {
+		const utils = require('../../utils');
+		const spies = [jest.spyOn(utils, 'hiveAccountExists').mockResolvedValue(true), jest.spyOn(utils, 'verifyPostSuppEdit').mockResolvedValue(true)];
+		cfg.actifitWebEditRewardAmount = '5';
+		const edit = (user, token) => request(app).get('/rewardActifitWebEdit/' + user).query({ web_edit_token: cfg.actifitWebEditToken, url: 'https://actifit.io/@' + user + '/p1' })
+			.set('x-acti-token', token);
+		try {
+			const paid = await request(app).post('/loginAuth').set('X-Forwarded-For', '203.0.113.21').send({ username: 'webpaid', ppkey: KEY.toString() });
+			expect((await edit('webpaid', paid.body.token)).body.rewarded).toBe(true);
+			await ageGate.flag(db, 'webpaid');
+			expect((await edit('webpaid', paid.body.token)).body.rewarded).toBe(false);
+			expect(await db.collection('age_held_rewards').countDocuments({ user: 'webpaid' })).toBe(0);
+			expect(await db.collection('token_transactions').countDocuments({ user: 'webpaid' })).toBe(1);
+
+			const cleared = await request(app).post('/loginAuth').set('X-Forwarded-For', '203.0.113.22').send({ username: 'webclear', ppkey: KEY.toString() });
+			const day = new Date();
+			day.setHours(0, 0, 0, 0);
+			await ageGate.holdReward(db, { id: 'web_reward:Web Edit:' + day.toISOString() + ':webclear', user: 'webclear', kind: 'web_reward', amount: 5, currency: 'AFIT',
+				ref: { activity: 'Web Edit', reward_date: day.toISOString() } });
+			expect((await edit('webclear', cleared.body.token)).body.rewarded).toBe(false);
+			expect(await db.collection('token_transactions').countDocuments({ user: 'webclear' })).toBe(0);
+		} finally {
+			spies.forEach((s) => s.mockRestore());
+			delete cfg.actifitWebEditRewardAmount;
+			await db.collection('age_held_rewards').deleteMany({});
+		}
+	});
+
+	test('/loginAuth: a flag set while the login is in flight ends the session it wrote (403 age_restricted)', async () => {
+		const real = ageGate.isFlagged;
+		// the flag lands right after the session row is written, before the re-read
+		const spy = jest.spyOn(ageGate, 'isFlagged').mockImplementationOnce(async (d, u, o) => {
+			await d.collection('age_restrictions').updateOne({ _id: u }, { $set: { under18: true, source: 'support' } }, { upsert: true });
+			return real(d, u, o);
+		});
+		try {
+			const r = await request(app).post('/loginAuth').set('X-Forwarded-For', '203.0.113.23').send({ username: 'inflight', ppkey: KEY.toString() });
+			expect(r.status).toBe(403);
+			expect(r.body).toEqual({ error: 'age_restricted' });
+			expect(spy).toHaveBeenCalledWith(expect.anything(), 'inflight', { fresh: true });
+			expect(await db.collection('user_login_token').countDocuments({ user: 'inflight' })).toBe(0);
+		} finally { spy.mockRestore(); }
+		// not flagged meanwhile: the login is as before
+		const ok = await request(app).post('/loginAuth').set('X-Forwarded-For', '203.0.113.23').send({ username: 'notinflight', ppkey: KEY.toString() });
+		expect(ok.status).toBe(200);
+		expect(await db.collection('user_login_token').countDocuments({ user: 'notinflight' })).toBe(1);
+	});
+
 	test('/loginAuth: a support flag is not cleared by 18_plus', async () => {
 		await ageGate.supportFlag(db, 'supported', { by: 'helper' });
 		const r = await loginAuth('supported', { age_bracket: '18_plus' });

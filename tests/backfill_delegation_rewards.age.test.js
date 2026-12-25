@@ -16,14 +16,18 @@ const runScript = async ({ argv, holdFails = false }) => {
 		upsertRewardTransaction: jest.fn(async (r) => { order.push('row:' + r.user); }),
 		updateUserTokens: jest.fn(async () => { order.push('balances'); }),
 	};
-	jest.doMock('../delegations', () => d);
-	jest.doMock('../utils', () => ({ getConfig: () => ({ account: 'actifit' }) }));
-	const holdReward = jest.fn(async (db, item) => {
+	// the daily job's own writer (held items first, then the rows without a held item)
+	const holdReward = jest.fn(async (item) => {
 		order.push('hold:' + item.id);
 		if (holdFails) throw new Error('db down');
-		return true;
 	});
-	jest.doMock('../age_gate', () => ({ holdReward }));
+	d.writeDelegationRewards = jest.fn(async (chain, r) => {
+		for (const item of r.held) await holdReward(item);
+		for (const row of r.rows) await d.upsertRewardTransaction(row);
+		return r.rows;
+	});
+	jest.doMock('../delegations', () => d);
+	jest.doMock('../utils', () => ({ getConfig: () => ({ account: 'actifit' }) }));
 	const exited = new Promise((resolve) => {
 		jest.spyOn(process, 'exit').mockImplementation((code) => { resolve(code); });
 	});
@@ -52,20 +56,22 @@ describe('backfill_delegation_rewards.js: held items (18+)', () => {
 		const r = await runScript({ argv: ['--from', '2026-11-03', '--to', '2026-11-03', '--apply'] });
 		expect(r.code).toBe(0);
 		expect(r.order).toEqual(['hold:delegation_reward:HIVE:2026-11-03:kid', 'row:alice', 'balances']);
+		expect(r.d.writeDelegationRewards).toHaveBeenCalledWith('HIVE', expect.objectContaining({ held: expect.any(Array) }));
 		expect(r.logs.join('\n')).toMatch(/held 1/);
+		expect(r.logs.join('\n')).toMatch(/wrote 1 rows/);
 	});
 
 	test('a failed hold stops the day before any row is written', async () => {
 		const r = await runScript({ argv: ['--from', '2026-11-03', '--to', '2026-11-03', '--apply'], holdFails: true });
 		expect(r.code).toBe(1);
-		expect(r.order).toEqual(['hold:delegation_reward:HIVE:2026-11-03:kid']);
+		expect(r.order.filter((o) => !o.startsWith('balances'))).toEqual(['hold:delegation_reward:HIVE:2026-11-03:kid']);
 		expect(r.d.upsertRewardTransaction).not.toHaveBeenCalled();
 	});
 
 	test('dry run: nothing held, nothing written', async () => {
 		const r = await runScript({ argv: ['--from', '2026-11-03', '--to', '2026-11-03'] });
 		expect(r.code).toBe(0);
-		expect(r.holdReward).not.toHaveBeenCalled();
+		expect(r.d.writeDelegationRewards).not.toHaveBeenCalled();
 		expect(r.order).toEqual([]);
 		expect(r.logs.join('\n')).toMatch(/held 1 .*\[dry run\]/);
 	});

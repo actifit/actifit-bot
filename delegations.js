@@ -95,9 +95,31 @@ const JOB_PAUSED = {
 // and log a count, never names. Nothing is deleted, forfeited or moved: a reward run records
 // what a flagged account would have been paid in age_held_rewards (ageGate.holdReward), to be
 // paid by hand once the flag is cleared. Off with age_gate_enabled: false. A failed read
-// throws: the run pays nothing rather than paying a flagged account.
+// throws: the run pays nothing rather than paying a flagged account. A reward is never both
+// paid and held: nothing is held that this run's records show paid, and a reward with a
+// held item is left out of the payment (support pays it by hand).
 async function ageRestrictedSet() {
 	return ageGate.enabledIn(config) ? ageGate.allFlagged(db) : new Set();
+}
+
+// a held item's write is tried a few times before the run gives up (and pays nothing)
+const HOLD_ATTEMPTS = 3;
+let holdRetryMs = 500;
+async function holdWithRetry(item) {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await ageGate.holdReward(db, item);
+		} catch (err) {
+			if (attempt >= HOLD_ATTEMPTS) throw err;
+			console.log('held reward write failed (attempt ' + attempt + ' of ' + HOLD_ATTEMPTS + '), retrying: ' + (err && err.message));
+			await new Promise((r) => setTimeout(r, holdRetryMs * attempt));
+		}
+	}
+}
+
+/** The held item key of a delegator's daily AFIT reward (one per chain, day and delegator). */
+function delegationHeldId(chain, day, delegator) {
+	return 'delegation_reward:' + chain + ':' + day + ':' + delegator;
 }
 
 // The pending BSC bridge entries to process, oldest first. A flagged account's entries are held
@@ -1744,7 +1766,7 @@ async function computeDelegationRewards (chain, nodeLink, delTrxCol, activeDelCo
 	// what they would have been paid, recorded as held by processTokenRewards (one key per day and delegator)
 	const day = moment.utc(end).format('YYYY-MM-DD');
 	const held = ageSkip.left.map((r) => ({
-		id: 'delegation_reward:' + chain + ':' + day + ':' + r.orig_account, user: r.user, kind: 'delegation_reward',
+		id: delegationHeldId(chain, day, r.orig_account), user: r.user, kind: 'delegation_reward',
 		amount: r.token_count, currency: 'AFIT', ref: { chain, date: day, orig_account: r.orig_account },
 	}));
 
@@ -1766,14 +1788,29 @@ async function computeDelegationRewards (chain, nodeLink, delTrxCol, activeDelCo
 	return { rows, total, maxTotal, multiplier, skipped, capped, end, held };
 }
 
+/**
+ * Writes a computed day (computeDelegationRewards): the held items first (each write retried;
+ * if one still fails, nothing is paid and the rerun does both; an item whose reward this
+ * day's rows already paid is not held), then the rows, leaving out any row whose reward has a
+ * held item (support pays it by hand). Answers the rows written.
+ */
+async function writeDelegationRewards (chain, result) {
+	for (const item of result.held) await holdWithRetry(item);
+	const day = moment.utc(result.end).format('YYYY-MM-DD');
+	const keyOf = (r) => delegationHeldId(chain, day, r.orig_account);
+	const heldNow = await ageGate.heldIds(db, result.rows.map(keyOf));
+	const rows = result.rows.filter((r) => !heldNow.has(keyOf(r)));
+	if (rows.length < result.rows.length) console.log('delegator rewards: left out ' + (result.rows.length - rows.length) + ' reward(s) with a held item');
+	// wait for every write, so the balance rebuild that follows sees them all
+	await Promise.all(rows.map(upsertRewardTransaction));
+	return rows;
+}
+
 async function processTokenRewards (chain, nodeLink, dbDelegLink, delTrxCol, activeDelColLink, start, end, days) {
 	const result = await computeDelegationRewards(chain, nodeLink, delTrxCol, activeDelColLink, start, end, days);
 	//only send out funds if not a test run
 	if (!testRun){
-		// held first: if recording fails, nothing is paid and the rerun does both
-		for (const item of result.held) await ageGate.holdReward(db, item);
-		// wait for every write, so the balance rebuild that follows sees them all
-		await Promise.all(result.rows.map(upsertRewardTransaction));
+		await writeDelegationRewards(chain, result);
 	}
 	return result;
 }
@@ -1816,15 +1853,22 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
     // what they would have been paid (the same sums as the file below), held: one key per week (its Monday, so a
     // rerun later that week finds the same key), delegator and currency
     // (an opted-out delegator never gets here: chainBackedShares drops it)
+    // (each write retried; an item is not held when this week's file already listed the delegator)
     const fileDay = moment.utc(start).startOf('isoWeek').format('YYYY-MM-DD')
+    const weeklyHeldId = (u, currency) => 'weekly_reward:' + chain + ':' + fileDay + ':' + u + ':' + currency
     for (const o of weeklyAge.left) {
       const payee = altOf(o.user) || o.user
       for (const [currency, perHp] of [['HIVE', rewardPerSteem], ['HBD', rewardPerSBD]]) {
-        await ageGate.holdReward(db, { id: 'weekly_reward:' + chain + ':' + fileDay + ':' + o.user + ':' + currency, user: payee, kind: 'weekly_delegation_reward',
+        await holdWithRetry({ id: weeklyHeldId(o.user, currency), user: payee, kind: 'weekly_delegation_reward',
           amount: +(o.totalSteem * perHp).toFixed(3), currency, ref: { chain, date: fileDay, orig_account: o.user } })
       }
     }
-    const rewards = _.map(weeklyAge.kept, function (o) {
+    // a delegator with a held item this week is left out of the file (support pays it by hand)
+    const heldNow = await ageGate.heldIds(db, weeklyAge.kept.flatMap((o) => [weeklyHeldId(o.user, 'HIVE'), weeklyHeldId(o.user, 'HBD')]))
+    const payable = weeklyAge.kept.filter((o) => !heldNow.has(weeklyHeldId(o.user, 'HIVE')) && !heldNow.has(weeklyHeldId(o.user, 'HBD')))
+    if (payable.length < weeklyAge.kept.length) console.log('weekly file: left out ' + (weeklyAge.kept.length - payable.length) + ' delegator(s) with a held item')
+    const listed = []
+    const rewards = _.map(payable, function (o) {
 	 //skip opt out users from reward
 		var user_opted_out = false;
 		for (var n = 0; n < config.exclude_rewards.length; n++) {
@@ -1853,6 +1897,7 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
 				steem: +(o.totalSteem * rewardPerSteem).toFixed(3),
 				sbd: +(o.totalSteem * rewardPerSBD).toFixed(3)
 			  }
+			listed.push(Object.assign({ orig_account: o.user }, reward))
 		}
 	
 	
@@ -1876,6 +1921,12 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
 	
 	var fs = require('fs');
 	
+	// the file's record (age assurance: a delegator listed in this week's file is never held for it)
+	if (listed.length) await db.collection(ageGate.WEEKLY_PAYEES).bulkWrite(listed.map((r) => ({ updateOne: {
+		filter: { _id: ageGate.weeklyPayeeId(chain, fileDay, r.orig_account) },
+		update: { $setOnInsert: { chain, week: fileDay, user: r.user, orig_account: r.orig_account, steem: r.steem, sbd: r.sbd, listed_at: new Date().toISOString() } },
+		upsert: true } })), { ordered: false })
+
 	var fileName = moment(moment().utc().startOf('date').toDate()).format('YYYY-MM-DD');
 	fileName = chain+"rewards"+fileName+".json";
 	console.log("fileName:"+fileName);
@@ -2400,6 +2451,9 @@ module.exports = {
 	updateProperties,
 	updateUserTokens,
 	upsertRewardTransaction,
+	writeDelegationRewards,
+	delegationHeldId,
+	__setHoldRetryMs: (ms) => { holdRetryMs = ms; },
 	chainBackedShares,
 	processSteemRewards,
 	bridgeEntriesToProcess,

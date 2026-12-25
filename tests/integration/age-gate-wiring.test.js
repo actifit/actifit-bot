@@ -1,9 +1,10 @@
 /**
  * Age assurance (18+): the app.js wiring of the held-reward hooks, booted as api2
  * (BOT_THREAD=SECOND_API) against a real MongoDB (set MONGO_TEST_URI). The modules are tested
- * on their own; this fails if app.js stops passing the hooks: /ssv-verify `hold`, the Arena
- * resolve tick's `holdReward` (and `restrictedAmong`), and `holdIfRestricted` for Sleigh Bell
- * and Spotlight Star. The resolve job is captured from node-schedule and run by hand; the job
+ * on their own; this fails if app.js stops passing the hooks: /ssv-verify `hold` (after a
+ * ban check that is not age-aware) and `restricted`, the Arena resolve tick's `restrictedAmong`
+ * (no prize is held: the flagged player is set aside), and `holdIfRestricted` for Sleigh Bell
+ * and Spotlight Star (whose isBlocked is the phishing list only, run first). The resolve job is captured from node-schedule and run by hand; the job
  * modules are spied on, so nothing is resolved, granted or broadcast.
  */
 
@@ -102,22 +103,25 @@ jest.doMock('sscjs', () => jest.fn(() => ({ find: jest.fn(() => Promise.resolve(
 		expect(await held('w:ad:kid')).toMatchObject({ user: 'adkid', amount: 5, status: 'held' });
 		expect(await opts.hold('adadult', item('w:ad:adult'))).toBe(false);
 		expect(await held('w:ad:adult')).toBeNull();
+		// the ban check runs before the hold: it is not age-aware; the legacy format's check is
+		expect(await opts.banned('adkid')).toBe(false);
+		expect(await opts.restricted('adkid')).toBe(true);
+		expect(await opts.restricted('adadult')).toBe(false);
 	});
 
-	test('the resolve tick passes holdReward / restrictedAmong to the settlement and holdIfRestricted to Sleigh Bell and Spotlight Star', async () => {
+	test('the resolve tick passes restrictedAmong (no holdReward) to the settlement and holdIfRestricted to Sleigh Bell and Spotlight Star', async () => {
 		const resolve = jobs.find((j) => j.spec === '35 * * * *');
 		expect(resolve).toBeTruthy();
 		await resolve.fn();
 		const r = seen.resolveDueChallenges;
-		expect(typeof r.holdReward).toBe('function');
-		expect(await r.holdReward({ ...item('w:arena:kid'), user: 'arenakid' })).toBe(true);
-		expect(await held('w:arena:kid')).toMatchObject({ user: 'arenakid', status: 'held' });
+		expect(r.holdReward).toBeUndefined();
 		await ageGate.flag(db, 'arenakid');
 		expect([...(await r.restrictedAmong(['arenakid', 'arenaadult']))]).toEqual(['arenakid']);
 		for (const [fn, who] of [['runInviteRewards', 'bellkid'], ['runSpotlightStar', 'starkid']]) {
 			const o = seen[fn];
 			expect(typeof o.holdIfRestricted).toBe('function');
 			await ageGate.flag(db, who);
+			expect(await o.isBlocked(who)).toBe(false);
 			expect(await o.holdIfRestricted(who, item('w:' + fn))).toBe(true);
 			expect(await held('w:' + fn)).toMatchObject({ user: who, status: 'held' });
 			expect(await o.holdIfRestricted('someadult', item('w:' + fn + ':adult'))).toBe(false);
