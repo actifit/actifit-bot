@@ -465,7 +465,16 @@ function createSignupWithKeys(deps) {
 			if (!claim || claim.age_refused_at) return;
 			const res = await claimsCol().updateOne({ _id: memo, status: { $in: ['pending', 'processing'] }, age_refused_at: { $exists: false } },
 			{ $set: { age_refused_at: new Date(now()) }, $unset: { expires_at: '' } });
-			if (res && res.matchedCount) log('signup: claim ' + memo + ' refused (age assurance)');
+			if (!(res && res.matchedCount)) return;
+			log('signup: claim ' + memo + ' refused (age assurance)');
+			// its account was created already (a finalize may have stopped part-way): flag it now
+			if (claim.account_created_at && deps.ageGate) {
+				try {
+					await deps.ageGate.restrict(claim.new_account);
+				} catch (err) {
+					log('!!! signup: account flag not written for ' + claim.new_account + ' - ' + (err && err.message));
+				}
+			}
 		} catch (err) {
 			log('signup: age refusal mark failed - ' + (err && err.message));
 		}
@@ -638,7 +647,9 @@ function createSignupWithKeys(deps) {
 		}
 		const rewardRecorded = recorded && !amountMissing;
 		if (!rewardRecorded) log('signup reward pending for ' + f.new_account + ' (claim ' + claim._id + ')');
-		if (await refused()) return finishRefused(claim, f);
+		// what the signup record has already credited, kept on the claim if the refusal lands now
+		const credited = recorded ? { amount: reward > 0 ? reward : 0, referrer: extra.referrer_reward && extra.referrer ? extra.referrer : null } : null;
+		if (await refused()) return finishRefused(claim, f, credited);
 		if (extra.delegate && claim.delegated !== true) {
 			try {
 				// utils.delegateToAccount answers false instead of throwing
@@ -650,20 +661,26 @@ function createSignupWithKeys(deps) {
 			$set: { status: 'created', finalized_at: new Date(now()), updated_at: new Date(now()),
 				reward_amount: reward > 0 ? reward : 0, reward_pending: !rewardRecorded },
 			$unset: { lease_until: '', lease_token: '', expires_at: '' } });
-		if (!(done && done.matchedCount) && await refused()) return finishRefused(claim, f);
+		if (!(done && done.matchedCount) && await refused()) return finishRefused(claim, f, credited);
 	}
 
-	/** finalize() for a claim refused for age: flag the account, mark it created with no reward. Answers true. */
-	async function finishRefused(claim, f) {
+	/**
+	 * finalize() for a claim refused for age: flag the account and mark it created. No reward
+	 * follows; one the signup record already credited (`credited`) is kept on the claim as it
+	 * is, for support to decide (nothing is reversed here). Answers true.
+	 */
+	async function finishRefused(claim, f, credited = null) {
 		try {
 			if (deps.ageGate) await deps.ageGate.restrict(f.new_account);
 		} catch (err) {
 			log('!!! signup: account flag not written for ' + f.new_account + ' - ' + (err && err.message));
 		}
 		await guarded(claim, {
-			$set: { status: 'created', finalized_at: new Date(now()), updated_at: new Date(now()), reward_amount: 0, reward_pending: false },
+			$set: Object.assign({ status: 'created', finalized_at: new Date(now()), updated_at: new Date(now()),
+				reward_amount: credited ? credited.amount : 0, reward_pending: false },
+			credited ? { reward_recorded_before_refusal: true, referral_credited_to: credited.referrer } : {}),
 			$unset: { lease_until: '', lease_token: '', expires_at: '' } });
-		log('signup: claim ' + claim._id + ' created after an age refusal (no reward)');
+		log('signup: claim ' + claim._id + ' created after an age refusal' + (credited ? ' (signup already recorded)' : ' (no reward)'));
 		return true;
 	}
 
@@ -1000,6 +1017,9 @@ async function ensureSignupIndexes(db, log = () => {}) {
 		// the arena tailer's JoinChallenge lookup: only consented campaign signups are in it
 		await claims.createIndex({ new_account: 1 }, { name: 'signup_capi_account',
 			partialFilterExpression: { promo_capi: { $exists: true } } });
+		// the signup watcher's scan of claims refused for age (age assurance, 18+)
+		await claims.createIndex({ age_refused_at: 1 }, { name: 'signup_age_refused',
+			partialFilterExpression: { age_refused_at: { $exists: true } } });
 		// JoinChallenge markers go with the browser ids (promo_campaigns CAPI_RETENTION_DAYS)
 		await db.collection('promo_capi_events').createIndex({ at: 1 }, { expireAfterSeconds: CAPI_RETENTION_DAYS * 24 * 3600, name: 'promo_capi_events_ttl' });
 	} catch (err) {

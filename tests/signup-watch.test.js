@@ -346,6 +346,55 @@ describe('signup watch: age refusals (18+)', () => {
 		expect(t.mails).toHaveLength(2);
 	});
 
+	test('while the flag cannot be read, an unknown listing waits an hour before it is mailed again', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A });
+		t.addClaim(refused({ paid_at: new Date(NOW) }));
+		const flags = t.db.collection('age_restrictions');
+		const read = flags.findOne;
+		flags.findOne = async () => { throw new Error('db hiccup'); };
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('account flagged unknown (not read)');
+		await next(t);
+		await next(t);
+		expect(t.mails).toHaveLength(1);
+		t.deps.clock += 60 * 60 * 1000;
+		await t.watch.run();
+		expect(t.mails).toHaveLength(2);
+		expect(t.mails[1].body).toContain('account flagged unknown (not read)');
+		flags.findOne = read; // works again: listed at once with the real state
+		await next(t);
+		expect(t.mails).toHaveLength(3);
+		expect(t.mails[2].body).toContain('account flagged no;');
+	});
+
+	test('a claim listed with an unknown flag is not mailed again with a partial list while the index is unreadable', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A }); // trx0, the recorded payment
+		t.chain.pay({ memo: MEMO_A, from: 'again' }); // trx1, only in the index
+		t.addClaim(refused({ paid_at: new Date(NOW) }));
+		const flags = t.db.collection('age_restrictions');
+		flags.findOne = async () => { throw new Error('db hiccup'); };
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('in trx0, 3.000 HIVE from @again in trx1. ');
+		t.deps.hiveCall = async (m) => { if (m === 'get_account_history') throw new Error('node down'); return t.chain.call(m, [['actifit']]); };
+		t.deps.clock += 2 * 60 * 60 * 1000; // past the unknown back-off
+		await t.watch.run();
+		expect(t.mails.filter((m) => TITLE.test(m.subject))).toHaveLength(1);
+	});
+
+	test('a signup reward credited before the refusal is named, with the referral', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A });
+		t.addClaim(paidClaim({ age_refused_at: new Date(NOW), reward_amount: 50, reward_recorded_before_refusal: true,
+			referral_credited_to: 'friend', watch_created_at: new Date(NOW) }));
+		t.addClaim(paidClaim({ _id: MEMO_B, new_account: 'solo', payment_trx_id: 'trxB', age_refused_at: new Date(NOW), reward_amount: 50,
+			reward_recorded_before_refusal: true, referral_credited_to: null, watch_created_at: new Date(NOW) }));
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('in trx0; signup reward 50 AFIT credited to @newguy; referral credited to @friend. ' + NOTE);
+		expect(t.mails[0].body).toContain('in trxB; signup reward 50 AFIT credited to @solo; no referrer. ' + NOTE);
+	});
+
 	test('more marked claims than fit in one digest: the rest come next time, never as unmatched', async () => {
 		const t = setup();
 		for (let i = 0; i < 55; i++) {

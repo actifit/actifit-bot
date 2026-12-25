@@ -224,6 +224,57 @@ const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [
 		}
 	});
 
+	describe('checkHdrs: the flag is answered before the session lookup', () => {
+		const jwt = require('jsonwebtoken');
+		const sign = (username, secret = cfg.secret) => jwt.sign({ username }, secret, { expiresIn: '1h' });
+		const ageLookups = () => {
+			const { Collection } = jest.requireActual('mongodb');
+			const orig = Collection.prototype.findOne;
+			const calls = [];
+			const spy = jest.spyOn(Collection.prototype, 'findOne').mockImplementation(function (...args) {
+				if (this.collectionName === 'age_restrictions') calls.push(args[0]);
+				return orig.apply(this, args);
+			});
+			return { calls, restore: () => spy.mockRestore() };
+		};
+
+		test('a flagged account whose sessions were ended gets 403 age_restricted on its old token', async () => {
+			const l = await loginAuth('kidold');
+			expect(l.status).toBe(200);
+			const s = await request(app).post('/app/ageSignal').set('x-acti-token', l.body.token).send({ age_bracket: '13_15' });
+			expect(s.status).toBe(403);
+			expect(await sessions('kidold')).toBe(0); // the sessions are still ended
+			ageGate.resetCache(); // as another server would see it
+			const r = await sessionRoute(l.body.token);
+			expect(r.status).toBe(403);
+			expect(r.body).toEqual({ error: 'age_restricted' });
+		});
+
+		test('an unflagged account is unchanged: a missing session is still "Key not found", a live one gets through', async () => {
+			const r = await sessionRoute(sign('adultnosession'));
+			expect(r.status).toBe(200);
+			expect(r.body).toEqual({ error: 'Authentication failed. Key not found' });
+			const l = await loginAuth('adultlive');
+			expect((await sessionRoute(l.body.token)).body).toEqual({ error: 'no current free signup links' });
+		});
+
+		test('a bad or expired token keeps its answer and never reads the flag', async () => {
+			await db.collection('age_restrictions').insertOne({ _id: 'kidprobe', under18: true, seen_at: new Date().toISOString(), source: 'app_signal' });
+			const probe = ageLookups();
+			try {
+				const forged = await sessionRoute(sign('kidprobe', 'not-the-secret'));
+				expect(forged.body).toEqual({ success: false, message: 'Token is not valid' });
+				const expired = await sessionRoute(jwt.sign({ username: 'kidprobe', exp: Math.floor(Date.now() / 1000) - 60 }, cfg.secret));
+				expect(expired.body).toEqual({ success: false, message: 'Token is not valid' });
+				const noName = await sessionRoute(jwt.sign({ other: 'kidprobe' }, cfg.secret, { expiresIn: '1h' }));
+				expect(noName.body).toEqual({ error: 'Invalid token payload' });
+				expect(probe.calls).toEqual([]);
+			} finally {
+				probe.restore();
+			}
+		});
+	});
+
 	describe('public gadget and friend routes', () => {
 		const utils = require('../../utils');
 		const gadgetRules = require('../../gadget_rules');

@@ -128,10 +128,11 @@ function createSignupWatch(deps) {
 	// Age assurance (18+): a claim marked `age_refused_at` may or may not have an account (a
 	// broadcast may have landed), so a person decides. Listed each time what it shows changes
 	// (status, broadcast, flag, transfers), only once it received something. The recorded ids
-	// are used even when the transfer index can't be read (a claim already reported then waits
+	// are used even when the transfer index can't be read (a claim already listed then waits
 	// for the index, so a partial list is not mailed again). Transfers in the refund section are
-	// named, so nothing is refunded twice. A flag that can't be read shows as unknown and the
-	// claim is listed again next run.
+	// named, so nothing is refunded twice. A flag that can't be read shows as unknown, and the
+	// claim is listed again once the read works, or an hour later. A signup reward the signup
+	// record credited before the refusal is named, so support can decide on it.
 	async function ageReviewSection(listed) {
 		let fromIndex = () => [];
 		let indexNote = '';
@@ -150,7 +151,7 @@ function createSignupWatch(deps) {
 			if (c.payment_trx_id) trx.set(c.payment_trx_id, paidText(c));
 			for (const t of fromIndex(c._id)) if (!trx.has(t.trx_id)) trx.set(t.trx_id, fmtAmount(t.amount, t.currency) + ' from @' + t.from + ' in ' + t.trx_id);
 			for (const id of owedTrx(c)) if (!trx.has(id)) trx.set(id, 'transfer ' + id);
-			if (!trx.size || (indexNote && c.watch_age_sig)) continue;
+			if (!trx.size || (indexNote && c.watch_age_listed_at)) continue;
 			const inRefunds = new Set(owedTrx(c).concat(c.watch_refund_trx || []));
 			let flagged = null;
 			try {
@@ -158,6 +159,7 @@ function createSignupWatch(deps) {
 			} catch (err) {
 				log('signup watch: age refusals: flag not read for claim ' + c._id + ': ' + (err && err.message));
 			}
+			if (flagged === null && c.watch_age_unknown_at instanceof Date && now() - c.watch_age_unknown_at.getTime() < HOUR_MS) continue;
 			const ids = [...trx.keys()].sort();
 			const sig = flagged === null ? null
 				: JSON.stringify([c.status, c.broadcast_attempted === true, flagged, ids, ids.filter((id) => inRefunds.has(id))]);
@@ -167,6 +169,8 @@ function createSignupWatch(deps) {
 				+ ', broadcast attempted ' + yes(c.broadcast_attempted === true)
 				+ ', account flagged ' + (flagged === null ? 'unknown (not read)' : yes(flagged))
 				+ '; transfers' + indexNote + ': ' + ids.map((id) => trx.get(id) + (inRefunds.has(id) ? ' (in Refunds owed)' : '')).join(', ')
+				+ (c.reward_recorded_before_refusal === true ? '; signup reward ' + (c.reward_amount || 0) + ' AFIT credited to @' + c.new_account
+					+ '; ' + (c.referral_credited_to ? 'referral credited to @' + c.referral_credited_to : 'no referrer') : '')
 				+ '. ' + AGE_REVIEW_NOTE });
 			ids.forEach((id) => listed.add(c._id + '/' + id));
 			if (rows.length >= MAX_PER_KIND) break;
@@ -174,7 +178,11 @@ function createSignupWatch(deps) {
 		return {
 			title: 'Age refusals: review by hand', lines: rows.map((r) => r.line),
 			mark: async () => {
-				for (const r of rows) if (r.sig) await claimsCol().updateOne({ _id: r.c._id }, { $set: { watch_age_sig: r.sig } });
+				const at = new Date(now());
+				for (const r of rows) {
+					await claimsCol().updateOne({ _id: r.c._id }, { $set: Object.assign({ watch_age_listed_at: at },
+						r.sig ? { watch_age_sig: r.sig } : { watch_age_unknown_at: at }) });
+				}
 			},
 		};
 	}

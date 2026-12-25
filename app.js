@@ -516,6 +516,15 @@ let checkHdrs = (req, res, next) => {
 			if (req.query && req.query.user && req.query.user !== user) {
 				return res.send({error: 'User mismatch'});
 			}
+			// age assurance (18+): a flagged account has no session routes. Checked before the
+			// session lookup: flagging ends the sessions, and the app must still get this answer.
+			// Only for a name from a verified token.
+			try {
+				if (await ageGate.isFlagged(user)) return res.status(403).send(ageGateLib.REFUSAL);
+			} catch (e) {
+				console.error('age gate: lookup failed - ' + (e && e.message ? e.message : e));
+				return res.status(503).send({error: 'Please try again shortly'});
+			}
 			//check if user is validated with stored encrypted posting key
 			let db_col = db.collection('user_login_token');
 			//find existing login entry in DB
@@ -523,13 +532,6 @@ let checkHdrs = (req, res, next) => {
 			if (!Array.isArray(user_tkn) || user_tkn.length == 0){
 				console.error('Authentication failed. Key not found');
 				return res.send({error: 'Authentication failed. Key not found'});
-			}
-			// age assurance (18+): a flagged account has no session routes
-			try {
-				if (await ageGate.isFlagged(user)) return res.status(403).send(ageGateLib.REFUSAL);
-			} catch (e) {
-				console.error('age gate: lookup failed - ' + (e && e.message ? e.message : e));
-				return res.status(503).send({error: 'Please try again shortly'});
 			}
 			req.user = { _id: user };
 			req.query.user = user; // ensure handlers always see the verified identity

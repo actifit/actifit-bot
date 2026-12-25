@@ -1527,12 +1527,12 @@ describe('age assurance (18+): a paid claim refused for age is never created', (
 
 	// a real under-18 submit with the same details, sent while the adult submit is finalizing
 	const kidDuring = () => { const out = {}; out.run = async () => { out.res = await submit(kid()); }; return out; };
-	const expectRefusedLate = (adult, kidSub) => {
+	const expectRefusedLate = (adult, kidSub, reward = 0) => {
 		expect(kidSub.res.status).toBe(403);
 		expect(kidSub.res.body).toEqual(REFUSED);
 		expect(adult.status).toBe(403);
 		expect(adult.body).toEqual(REFUSED);
-		expect(claimOf(base())).toMatchObject({ status: 'created', reward_amount: 0, reward_pending: false });
+		expect(claimOf(base())).toMatchObject({ status: 'created', reward_amount: reward, reward_pending: false });
 		expect(claimOf(base()).lease_token).toBeUndefined();
 		expect(delegated).toHaveLength(0);
 		expect(flagged()).toEqual(['newguy']);
@@ -1551,15 +1551,48 @@ describe('age assurance (18+): a paid claim refused for age is never created', (
 		const adult = await submit(base());
 		expectRefusedLate(adult, kidSub);
 		expect(recorded).toHaveLength(0);
+		expect(claimOf(base()).reward_recorded_before_refusal).toBeUndefined();
 	});
 
-	it('an under-18 submit while the signup is being recorded: flagged, no delegation, no reward on the claim', async () => {
+	it('an under-18 submit while the signup is being recorded: flagged, no delegation, and what was credited is on the claim', async () => {
 		await paidClaim();
 		const kidSub = kidDuring();
 		deps.recordSignup = async (s) => { await kidSub.run(); recorded.push(s); return true; };
 		const adult = await submit(base());
-		expectRefusedLate(adult, kidSub);
-		expect(recorded).toHaveLength(1); // already in flight when the mark landed
+		expectRefusedLate(adult, kidSub, 50); // the record already credited it: kept as it is, nothing reversed
+		expect(recorded).toHaveLength(1);
+		expect(claimOf(base())).toMatchObject({ reward_recorded_before_refusal: true, referral_credited_to: 'referrer1' });
+	});
+
+	it('a claim whose account was created before a stop part-way through finalize: the mark flags the account', async () => {
+		await paidClaim();
+		Object.assign(db.cols.signup_claims.docs[0], { status: 'processing', account_created_at: new Date(svcNow),
+			broadcast_attempted: true, lease_token: 'gone', lease_until: new Date(svcNow - 1000) });
+		const res = await submit(kid());
+		expect(res.body).toEqual(REFUSED);
+		expect(claimOf(base()).age_refused_at).toBeInstanceOf(Date);
+		expect(flagged()).toEqual(['newguy']);
+		// a failed flag write is logged and changes nothing in the answer
+		build(); withGate();
+		await paidClaim();
+		Object.assign(db.cols.signup_claims.docs[0], { status: 'processing', account_created_at: new Date(svcNow) });
+		deps.ageGate.restrict = async () => { throw new Error('db down'); };
+		expect((await submit(kid())).body).toEqual(REFUSED);
+		expect(claimOf(base()).age_refused_at).toBeInstanceOf(Date);
+	});
+
+	it('an open claim with no account yet is marked without flagging anyone', async () => {
+		await paidClaim();
+		await submit(kid());
+		expect(flagged()).toEqual([]);
+	});
+
+	it('creates a partial index for the watcher scan of refused claims', async () => {
+		const made = [];
+		const fakeDb = { collection: () => ({ createIndex: async (keys, opts) => { made.push({ keys, opts }); } }) };
+		await swk.ensureSignupIndexes(fakeDb);
+		expect(made).toContainEqual({ keys: { age_refused_at: 1 },
+			opts: { name: 'signup_age_refused', partialFilterExpression: { age_refused_at: { $exists: true } } } });
 	});
 
 	it('a mark landing between taking the lease and renewing the expiry never brings the expiry back', async () => {
@@ -1581,21 +1614,23 @@ describe('age assurance (18+): a paid claim refused for age is never created', (
 		expect(created).toHaveLength(0);
 	});
 
-	it('a mark landing while the signup is recorded: account flagged, no delegation, no reward on the claim', async () => {
+	it('a mark landing while the signup is recorded: account flagged, no delegation, the credited reward on the claim', async () => {
 		await paidClaim();
 		deps.recordSignup = async (s) => { recorded.push(s); await mark(); return true; };
 		expect((await submit(base())).body).toEqual(REFUSED);
-		expect(claimOf(base())).toMatchObject({ status: 'created', reward_amount: 0, reward_pending: false });
+		expect(claimOf(base())).toMatchObject({ status: 'created', reward_amount: 50, reward_pending: false,
+			reward_recorded_before_refusal: true, referral_credited_to: 'referrer1' });
 		expect(claimOf(base()).lease_token).toBeUndefined();
 		expect(delegated).toHaveLength(0);
 		expect(flagged()).toEqual(['newguy']);
 	});
 
-	it('a mark landing during the delegation: account flagged, no reward on the claim', async () => {
+	it('a mark landing during the delegation: account flagged, the credited reward on the claim', async () => {
 		await paidClaim();
 		deps.delegate = async (name) => { delegated.push(name); await mark(); return true; };
 		expect((await submit(base())).body).toEqual(REFUSED);
-		expect(claimOf(base())).toMatchObject({ status: 'created', reward_amount: 0, reward_pending: false });
+		expect(claimOf(base())).toMatchObject({ status: 'created', reward_amount: 50, reward_pending: false,
+			reward_recorded_before_refusal: true });
 		expect(claimOf(base()).lease_token).toBeUndefined();
 		expect(flagged()).toEqual(['newguy']);
 	});

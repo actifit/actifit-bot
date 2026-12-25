@@ -386,19 +386,23 @@ proof, with an answer the route already gives.
 - paid signup: a refused submit for an existing PAID claim that is still open (pending or
   processing, also while it is being finalized; paid or not yet) sets `age_refused_at` on it
   (first time kept; read-only lookup, no claim is ever created; never on a created or failed
-  claim) and removes its expiry, so it stays on record. Such a claim is never created: every
-  later submit is refused, checked before the lease and again right before the broadcast. If
-  the mark lands while a broadcast is already in flight or the signup is being finalized, the
-  new account is flagged; finalize checks again before the delegation and its last write only
-  lands on an unmarked claim, so whatever has not run yet (reward, delegation) is skipped and
-  the claim records no reward. Support decides: signup_watch.js lists each marked claim that
-  received something under "Age refusals: review by hand" (status, broadcast attempted,
-  account flagged as read from `age_restrictions`, or unknown when that read fails, which is
-  retried next run; every transfer seen on its memo, naming those already in "Refunds owed"),
-  again whenever that changes, with fixed instructions to check the chain first. The recorded
-  payment is listed even when the transfer index can't be read. An open marked claim's
-  transfers never appear under "Unmatched payments", and one digest never names a transfer in
-  both sections.
+  claim) and removes its expiry, so it stays on record. If that claim's account was already
+  created (a finalize stopped part-way), the mark flags the account at once. Such a claim is
+  never created: every later submit is refused, checked before the lease and again right
+  before the broadcast. If the mark lands while a broadcast is in flight or the signup is
+  being finalized, the new account is flagged; finalize checks again before the delegation and
+  its last write only lands on an unmarked claim, so whatever has not run yet is skipped. A
+  signup reward (and referral) the signup record already credited is never reversed
+  automatically: the claim keeps its real `reward_amount` with `reward_recorded_before_refusal`
+  and `referral_credited_to`, for support to decide. Support decides: signup_watch.js lists
+  each marked claim that received something under "Age refusals: review by hand" (status,
+  broadcast attempted, account flagged as read from `age_restrictions`, or unknown when that
+  read fails, listed again once it works or after an hour; every transfer seen on its memo,
+  naming those already in "Refunds owed"; a reward already credited), again whenever that
+  changes, with fixed instructions to check the chain first. The recorded payment is listed
+  even when the transfer index can't be read (a claim already listed waits for the index). An
+  open marked claim's transfers never appear under "Unmatched payments", and one digest never
+  names a transfer in both sections. The scan uses the partial index `signup_age_refused`.
 - delegations.js reward runs: the daily delegator AFIT, the weekly HIVE/HBD file, the AFIT ->
   H-E move, the gadget buy prize draw, the AFITX airdrop and the BSC bridge queue (a flagged
   account's entries are held: they stay pending).
