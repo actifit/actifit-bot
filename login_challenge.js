@@ -31,9 +31,9 @@ let ttlIndexReady = null;
 
 /**
  * Store a new nonce for `username` and return what the client must sign.
- * `fields.under18`: the request signalled an account holder under 18 (age assurance). Only
- * that boolean is kept with the nonce (never the bracket), so the login that proves control
- * of the account can flag it.
+ * `fields.under18` / `fields.adult`: the request signalled an account holder under 18 / 18 or
+ * over (age assurance). Only that boolean is kept with the nonce (never the bracket), so the
+ * login that proves control of the account can flag it, or clear an app-signal flag.
  * @returns {Promise<{nonce, message, expires_in}>}
  */
 async function createChallenge(db, username, now = Date.now, fields = {}) {
@@ -49,6 +49,7 @@ async function createChallenge(db, username, now = Date.now, fields = {}) {
 		expires_at: new Date(now() + CHALLENGE_TTL_MS),
 		created_at: new Date(now()),
 		...(fields && fields.under18 === true ? { age_under18: true } : {}),
+		...(fields && fields.adult === true && fields.under18 !== true ? { age_adult: true } : {}),
 	});
 	return { nonce, message: loginMessage(username, nonce), expires_in: Math.floor(CHALLENGE_TTL_MS / 1000) };
 }
@@ -103,7 +104,8 @@ const LOGIN_METHODS = ['keychain', 'hiveauth', 'posting'];
  * @param {(req, res, username, account, loginsrc) => any} deps.completeLogin  issues the session
  * @param {object} [deps.ageGate]  age_gate.createAgeGate(): an under-18 `age_bracket` (sent with
  *   the challenge or the verify) flags the account once the signature proves control of it, and
- *   a flagged account gets no session (403 {error: 'age_restricted'})
+ *   a flagged account gets no session (403 {error: 'age_restricted'}); an '18_plus' one clears
+ *   an app-signal flag at that same point, and the login then succeeds normally
  */
 function createHandlers({ getDb, getAccount, isDeleted, completeLogin, ageGate = null, log = console.log }) {
 	async function challenge(req, res) {
@@ -112,9 +114,9 @@ function createHandlers({ getDb, getAccount, isDeleted, completeLogin, ageGate =
 			return res.status(400).json({ success: false, message: 'Invalid username' });
 		}
 		try {
-			// nothing is flagged here: the request has not proven control of the account yet
-			const under18 = !!ageGate && ageGate.enabled() && ageLib.under18Signal(req.body);
-			const c = await createChallenge(getDb(), username, Date.now, { under18 });
+			// nothing is flagged or cleared here: the request has not proven control of the account yet
+			const bracket = ageGate && ageGate.enabled() ? ageLib.parseBracket(req.body.age_bracket) : null;
+			const c = await createChallenge(getDb(), username, Date.now, { under18: ageLib.isUnder18(bracket), adult: bracket === '18_plus' });
 			return res.json(Object.assign({ success: true }, c));
 		} catch (err) {
 			log('loginChallenge failed for ' + username + ' - ' + (err && err.message ? err.message : err));
@@ -149,7 +151,7 @@ function createHandlers({ getDb, getAccount, isDeleted, completeLogin, ageGate =
 				return fail(403, 'signature does not match a current posting key', 'Login failed');
 			}
 			// age assurance (18+): only now that the signature proved control of the account
-			if (ageGate && await ageGate.loginRefused(username, body, { under18: ch.age_under18 === true })) {
+			if (ageGate && await ageGate.loginRefused(username, body, { under18: ch.age_under18 === true, adult: ch.age_adult === true })) {
 				log('loginVerify refused: age assurance');
 				return res.status(403).json(ageLib.REFUSAL);
 			}

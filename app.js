@@ -1193,8 +1193,10 @@ app.get('/ssv-verify', async (req, res) => {
 		const out = await adReward.handleCallback(db, q >= 0 ? req.originalUrl.slice(q + 1) : '', {
 			adUnits: config.admob_ad_units,
 			legacyUntil: config.ad_legacy_until,
-			// banned from rewards, or age-restricted (18+)
+			// banned from rewards, or age-restricted (18+): for a flagged account the reward is
+			// recorded as held (age_held_rewards) and it gets the banned answer
 			banned: ageGate.orRestricted((user) => rewardBanList!=null && rewardBanList.includes(user)),
+			hold: ageGate.holdIfRestricted,
 			notify: (user, amount, tier) => utils.sendNotification(db, user, 'actifit', 'receive_afit', 'payment', 'You received "' + amount + ' AFIT" via actifit app gadget prize in tier '+tier, 'https://actifit.io/'+user+'/wallet'),
 		});
 		return typeof out.body === 'string' ? res.status(out.status).end(out.body) : res.status(out.status).send(out.body);
@@ -1545,8 +1547,10 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 					// our own test accounts never take a place, prize or podium badge (default
 					// ['vevita', 'mynewtestsample'] when unset; [] = nobody)
 					testAccounts: config.arena_test_accounts,
-					// age assurance (18+): flagged accounts take no place, prize or badge
+					// age assurance (18+): flagged accounts take no place, prize or badge; the AFIT
+					// their place would have paid is recorded as held (age_held_rewards)
 					restrictedAmong: (users) => ageGate.flaggedAmong(users),
+					holdReward: (item) => ageGateLib.holdReward(db, item),
 					log: (m) => utils.log(m, 'arena'),
 				});
 				// The summary used to be DISCARDED here, which is why a fully stalled
@@ -1644,8 +1648,10 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 						const bell = await inviteRewards.runInviteRewards(db, Object.assign(
 							inviteRewards.optionsFromConfig(config),
 							{
-								// and age-restricted (18+) accounts, treated like banned ones
+								// and age-restricted (18+) accounts, treated like banned ones; the copy is
+								// recorded as held for them (age_held_rewards)
 								isBlocked: ageGate.orRestricted((u) => phishingAccounts.isPhishingAccount(u)),
+								holdIfRestricted: ageGate.holdIfRestricted,
 								blockListReady: () => phishingAccounts.isLoaded(),
 								lock: (u) => acquireUserLock('gadget-activate', u, 0),
 								notify: (u, text, url) => utils.sendNotification(db, u, 'actifit', 'gadget_reward', 'market', text, url),
@@ -1664,8 +1670,10 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 						const star = await spotlightStar.runSpotlightStar(db, Object.assign(
 							spotlightStar.optionsFromConfig(config),
 							{
-								// and age-restricted (18+) accounts, treated like banned ones
+								// and age-restricted (18+) accounts, treated like banned ones; the copy is
+								// recorded as held for them (age_held_rewards)
 								isBlocked: ageGate.orRestricted((u) => phishingAccounts.isPhishingAccount(u)),
+								holdIfRestricted: ageGate.holdIfRestricted,
 								blockListReady: () => phishingAccounts.isLoaded(),
 								lock: (u) => acquireUserLock('gadget-activate', u, 0),
 								notify: (u, text, url) => utils.sendNotification(db, u, 'actifit', 'gadget_reward', 'market', text, url),
@@ -3019,7 +3027,8 @@ app.post('/loginVerify', loginRateLimit, loginHandlers.verify);
 
 /* Age assurance (18+): the apps send the OS age bracket for the logged-in account. Under 18
    flags the account, ends all its sessions and answers 403 {error: 'age_restricted'};
-   18_plus or no signal answers {ok: true} (and never clears a flag). See age_gate.js. */
+   18_plus or no signal answers {ok: true}. A flagged account never gets here (checkHdrs
+   refuses it first): an app-signal flag is cleared by 18_plus at login. See age_gate.js. */
 const ageSignalRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
 app.post('/app/ageSignal', ageSignalRateLimit, checkHdrs, (req, res) => ageGate.signalHandler(req, res));
 
@@ -9636,12 +9645,6 @@ const rewardActifitTokenWeb = async function (req, reward_activity) {
 			console.log('rewardActifitTokenWeb: invalid token for user ' + req.params.user);
 			return rewarded;
 		}
-		// age assurance (18+): a flagged account is not rewarded
-		if (await ageGate.isFlagged(req.params.user)) {
-			console.log('rewardActifitTokenWeb: age-restricted account, not rewarded');
-			return rewarded;
-		}
-
 		// Blockchain verification: confirm the action was performed via the Actifit interface
 		if (reward_activity === 'Web Vote') {
 			const voteCount = await utils.countActifitVotesToday(req.params.user);
@@ -9673,6 +9676,14 @@ const rewardActifitTokenWeb = async function (req, reward_activity) {
 		
 		//only one reward per day, disregard time
 		reward_date.setHours(0,0,0,0);
+
+		// age assurance (18+): a flagged account is not rewarded; the reward is recorded as held
+		// (one per account, activity and day, like the reward itself)
+		if (await ageGate.holdIfRestricted(req.params.user, { id: 'web_reward:' + reward_activity + ':' + reward_date.toISOString() + ':' + req.params.user,
+			kind: 'web_reward', amount: parseFloat(config.actifitWebEditRewardAmount), currency: 'AFIT', ref: { activity: reward_activity, url: req.query.url } })) {
+			console.log('rewardActifitTokenWeb: age-restricted account, not rewarded');
+			return rewarded;
+		}
 		
 		let new_transaction = {
 			user: req.params.user,

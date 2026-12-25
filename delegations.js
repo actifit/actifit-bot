@@ -92,10 +92,10 @@ const JOB_PAUSED = {
 	bscBridge: true,
 };
 // Age assurance (18+, age_gate.js): the reward and payout runs below SKIP flagged accounts
-// and log a count, never names. Only skipped: what happens to a flagged account's pending
-// rewards is not decided yet, so nothing is deleted, forfeited or moved (change it here and
-// in ageGate.skipRestricted). Off with age_gate_enabled: false. A failed read throws: the
-// run pays nothing rather than paying a flagged account.
+// and log a count, never names. Nothing is deleted, forfeited or moved: a reward run records
+// what a flagged account would have been paid in age_held_rewards (ageGate.holdReward), to be
+// paid by hand once the flag is cleared. Off with age_gate_enabled: false. A failed read
+// throws: the run pays nothing rather than paying a flagged account.
 async function ageRestrictedSet() {
 	return ageGate.enabledIn(config) ? ageGate.allFlagged(db) : new Set();
 }
@@ -1741,6 +1741,12 @@ async function computeDelegationRewards (chain, nodeLink, delTrxCol, activeDelCo
 	const ageSkip = ageGate.skipRestricted(computed, await ageRestrictedSet(), (r) => [r.user, r.orig_account]);
 	const rows = ageSkip.kept;
 	if (ageSkip.skipped) console.log('delegator rewards: skipped ' + ageSkip.skipped + ' age-restricted account(s)');
+	// what they would have been paid, recorded as held by processTokenRewards (one key per day and delegator)
+	const day = moment.utc(end).format('YYYY-MM-DD');
+	const held = ageSkip.left.map((r) => ({
+		id: 'delegation_reward:' + chain + ':' + day + ':' + r.orig_account, user: r.user, kind: 'delegation_reward',
+		amount: r.token_count, currency: 'AFIT', ref: { chain, date: day, orig_account: r.orig_account },
+	}));
 
 	const total = rows.reduce((a, r) => a + r.token_count, 0);
 	const maxTotal = DAILY_TOTAL_TOLERANCE * days * weekly_rewd_cap;
@@ -1757,13 +1763,15 @@ async function computeDelegationRewards (chain, nodeLink, delTrxCol, activeDelCo
 	if (!(total <= maxTotal)) {
 		throw new Error('delegator rewards total ' + total.toFixed(3) + ' is above the limit ' + maxTotal.toFixed(3) + '; nothing paid');
 	}
-	return { rows, total, maxTotal, multiplier, skipped, capped, end };
+	return { rows, total, maxTotal, multiplier, skipped, capped, end, held };
 }
 
 async function processTokenRewards (chain, nodeLink, dbDelegLink, delTrxCol, activeDelColLink, start, end, days) {
 	const result = await computeDelegationRewards(chain, nodeLink, delTrxCol, activeDelColLink, start, end, days);
 	//only send out funds if not a test run
 	if (!testRun){
+		// held first: if recording fails, nothing is paid and the rerun does both
+		for (const item of result.held) await ageGate.holdReward(db, item);
 		// wait for every write, so the balance rebuild that follows sees them all
 		await Promise.all(result.rows.map(upsertRewardTransaction));
 	}
@@ -1805,6 +1813,16 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
     const altOf = (u) => { const e = _.find(ALT_BENEFICIARIES, {'delegator': u, 'steem_reward_benefit': '1'}); return e ? e.alt_account : null }
     const weeklyAge = ageGate.skipRestricted(activeDelegations, await ageRestrictedSet(), (o) => [o.user, altOf(o.user)])
     if (weeklyAge.skipped) console.log('weekly file: skipped ' + weeklyAge.skipped + ' age-restricted account(s)')
+    // what they would have been paid (the same sums as the file below), held: one key per file day, delegator and currency
+    // (an opted-out delegator never gets here: chainBackedShares drops it)
+    const fileDay = moment.utc().startOf('date').format('YYYY-MM-DD')
+    for (const o of weeklyAge.left) {
+      const payee = altOf(o.user) || o.user
+      for (const [currency, perHp] of [['HIVE', rewardPerSteem], ['HBD', rewardPerSBD]]) {
+        await ageGate.holdReward(db, { id: 'weekly_reward:' + chain + ':' + fileDay + ':' + o.user + ':' + currency, user: payee, kind: 'weekly_delegation_reward',
+          amount: +(o.totalSteem * perHp).toFixed(3), currency, ref: { chain, date: fileDay, orig_account: o.user } })
+      }
+    }
     const rewards = _.map(weeklyAge.kept, function (o) {
 	 //skip opt out users from reward
 		var user_opted_out = false;

@@ -80,13 +80,15 @@ describe('skipRestricted (reward runs: skip only)', () => {
 		const out = ag.skipRestricted(rows, new Set(['kid']), (r) => [r.user, r.orig_account]);
 		expect(out.kept.map((r) => r.n)).toEqual([1]);
 		expect(out.skipped).toBe(2);
+		// the rows left out, for the held records
+		expect(out.left.map((r) => r.n)).toEqual([2, 3]);
 		// the input is left alone: nothing is deleted or moved
 		expect(rows).toHaveLength(3);
 	});
 	test('no flagged accounts: everything kept', () => {
-		expect(ag.skipRestricted(rows, new Set())).toEqual({ kept: rows, skipped: 0 });
-		expect(ag.skipRestricted(rows, null)).toEqual({ kept: rows, skipped: 0 });
-		expect(ag.skipRestricted(null, new Set(['kid']))).toEqual({ kept: [], skipped: 0 });
+		expect(ag.skipRestricted(rows, new Set())).toEqual({ kept: rows, skipped: 0, left: [] });
+		expect(ag.skipRestricted(rows, null)).toEqual({ kept: rows, skipped: 0, left: [] });
+		expect(ag.skipRestricted(null, new Set(['kid']))).toEqual({ kept: [], skipped: 0, left: [] });
 	});
 });
 
@@ -460,6 +462,7 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			const { ch, stored, flaggedAfterChallenge, res } = await login('kidone', { atChallenge: '16_17' });
 			expect(ch.statusCode).toBe(200);
 			expect(stored.age_under18).toBe(true);
+			expect(stored.age_adult).toBeUndefined();
 			expect(JSON.stringify(stored)).not.toMatch(/16_17/);
 			expect(flaggedAfterChallenge).toBe(0);
 			expect(res.statusCode).toBe(403);
@@ -484,9 +487,9 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			expect(await db.collection(ag.COLLECTION).countDocuments({ _id: 'victim' })).toBe(0);
 		});
 
-		test('already flagged: refused with any bracket or none; 18_plus does not clear', async () => {
+		test('already flagged: refused with no bracket or junk (18_plus: age_held.test.js)', async () => {
 			await ag.flag(db, 'kidthree');
-			for (const atVerify of [undefined, '18_plus', 'junk']) {
+			for (const atVerify of [undefined, 'junk']) {
 				const { res } = await login('kidthree', { atVerify });
 				expect(res.statusCode).toBe(403);
 				expect(res.body).toEqual({ error: 'age_restricted' });

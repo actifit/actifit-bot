@@ -251,16 +251,20 @@ async function payReward(db, { user, tier, amount, note, ssv }, notify, nowMs) {
 
 /**
  * Pays a verified v1 callback (`ssv` = its signed values). `banned(user)` is the ban-list
- * check, `notify(user, amount, tier)` the user notification. Throws on a database failure,
- * after putting the intent back so AdMob's retry can still pay it.
+ * check, `notify(user, amount, tier)` the user notification. `hold(user, item)` (age
+ * assurance, ageGate.holdIfRestricted) records the reward as held for a flagged account and
+ * answers true; it then gets the banned answer. Throws on a database failure, after putting
+ * the intent back so AdMob's retry can still pay it.
  * @returns {Promise<{status: 'success', user, amount}|{error: string}>}
  */
-async function payIntent(db, ssv, banned, notify, now = Date.now) {
+async function payIntent(db, ssv, banned, notify, now = Date.now, hold = null) {
 	const intent = await consumeIntent(db, parseV1(ssv.custom_data), now);
 	if (!intent) return { error: 'Unknown or expired reward' };
 	const amount = rewardAmount(intent.tier);
 	try {
 		// inside the try: a failed ban/age lookup puts the intent back like a failed payment
+		if (hold && await hold(intent.user, { id: 'ad_reward:' + ssv.transaction_id, kind: 'ad_reward', amount, currency: 'AFIT',
+			ref: { transaction_id: ssv.transaction_id, tier: intent.tier } })) return { error: 'Account banned from rewards' };
 		if (await banned(intent.user)) return { error: 'Account banned from rewards' };
 		return await payReward(db, {
 			user: intent.user, tier: intent.tier, amount, ssv,
@@ -405,7 +409,7 @@ async function verifyCallback(rawQuery, adUnits, { now = Date.now(), fetchKeys =
  * instead of refused. Final outcomes, paid or not, answer 200 so AdMob stops retrying.
  * @returns {Promise<{status: number, body: Object|string}>}
  */
-async function handleCallback(db, rawQuery, { adUnits, banned, notify, now = Date.now, fetchKeys, legacyUntil } = {}) {
+async function handleCallback(db, rawQuery, { adUnits, banned, notify, now = Date.now, fetchKeys, legacyUntil, hold = null } = {}) {
 	const checked = await verifyCallback(rawQuery, adUnits, { now: now(), fetchKeys });
 	if (!checked.ok) {
 		// all public values (no secrets in an SSV callback); enough to diagnose a config mismatch
@@ -422,7 +426,8 @@ async function handleCallback(db, rawQuery, { adUnits, banned, notify, now = Dat
 	let out;
 	try {
 		out = { status: 'success' };
-		if (parseV1(ssv.custom_data)) out = await payIntent(db, ssv, banned, notify, now);
+		if (parseV1(ssv.custom_data)) out = await payIntent(db, ssv, banned, notify, now, hold);
+		// the legacy format names the user without proof: nothing is held for it (banned answers)
 		else if (ssv.custom_data) {
 			out = await payLegacy(db, ssv, banned, notify, now(), legacyUntil);
 			// counted before ad_legacy_until is chosen: how many real users would be refused

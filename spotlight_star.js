@@ -75,7 +75,7 @@ async function runSpotlightStar(db, opts = {}) {
 	const docs = await db.collection(SPOTLIGHT).find(
 		{ candidates: { $elemMatch: { status: 'voted', voted_at: { $gte: fromIso } } } },
 		{ projection: { challenge_id: 1, candidates: 1 } }).toArray();
-	const summary = { ok: true, rounds: docs.length, granted: 0, refused: 0 };
+	const summary = { ok: true, rounds: docs.length, granted: 0, refused: 0, held: 0 };
 	for (const doc of docs) {
 		// one bad round is logged and retried next tick; it never holds back the others
 		try {
@@ -85,8 +85,12 @@ async function runSpotlightStar(db, opts = {}) {
 				if (!c || c.status !== 'voted' || typeof c.voted_at !== 'string' || !(Date.parse(c.voted_at) >= fromMs)) continue;
 				const user = hiveAccount(c.username);
 				if (!user) continue;
-				if (exclude.has(user) || banned.has(user) || await o.isBlocked(user)) { summary.refused++; continue; }
-				if (await inviteRewards.grantCopy(db, product, user, REWARD + ':' + doc.challenge_id + ':' + user, doc.challenge_id, o)) summary.granted++;
+				if (exclude.has(user) || banned.has(user)) { summary.refused++; continue; }
+				const key = REWARD + ':' + doc.challenge_id + ':' + user;
+				// age assurance (18+): the copy is recorded as held (o.holdIfRestricted), not granted
+				if (o.holdIfRestricted && await o.holdIfRestricted(user, inviteRewards.heldCopy(product, key, doc.challenge_id))) { summary.held++; continue; }
+				if (await o.isBlocked(user)) { summary.refused++; continue; }
+				if (await inviteRewards.grantCopy(db, product, user, key, doc.challenge_id, o)) summary.granted++;
 			}
 		} catch (e) {
 			summary.failed = (summary.failed || 0) + 1;

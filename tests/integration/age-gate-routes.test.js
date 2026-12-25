@@ -105,10 +105,61 @@ const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [
 		expect(await sessions('kidauth')).toBe(0);
 		const row = await db.collection('age_restrictions').findOne({ _id: 'kidauth' });
 		expect(Object.keys(row).sort()).toEqual(['_id', 'seen_at', 'source', 'under18']);
-		// already flagged: refused with no bracket, and with 18_plus
+		// already flagged: refused with no bracket, or with 18_plus and a wrong key
 		expect((await loginAuth('kidauth')).status).toBe(403);
-		expect((await loginAuth('kidauth', { age_bracket: '18_plus' })).body).toEqual({ error: 'age_restricted' });
+		const wrong = await request(app).post('/loginAuth').send({ username: 'kidauth', ppkey: OTHER.toString(), age_bracket: '18_plus' });
+		expect(wrong.status).toBe(403);
+		expect(wrong.body).not.toEqual({ error: 'age_restricted' });
 		expect(await flagged('kidauth')).toBe(1);
+	});
+
+	test('/loginAuth and /loginVerify: 18_plus after the proof clears an app-signal flag; the login succeeds normally', async () => {
+		await ageGate.flag(db, 'turned18');
+		await ageGate.flag(db, 'turned18b');
+		const r = await loginAuth('turned18', { age_bracket: '18_plus' });
+		expect(r.status).toBe(200);
+		expect(r.body.success).toBe(true);
+		expect(await db.collection('age_restrictions').findOne({ _id: 'turned18' })).toMatchObject({ under18: false, cleared_by: 'app_18_plus', cleared_source: 'app_signal' });
+		expect(await sessions('turned18')).toBe(1);
+		// the new session gets through checkHdrs at once (same process: the cache was dropped)
+		expect((await sessionRoute(r.body.token)).status).toBe(200);
+		const ch = await request(app).post('/loginChallenge').send({ username: 'turned18b', age_bracket: '18_plus' });
+		const ok = await request(app).post('/loginVerify').send({ username: 'turned18b', nonce: ch.body.nonce, signature: sign(KEY, ch.body.message), method: 'keychain' });
+		expect(ok.status).toBe(200);
+		expect(ok.body.success).toBe(true);
+		expect(await flagged('turned18b')).toBe(0);
+	});
+
+	test('web edit reward: a flagged account is not rewarded; the reward is held once per day', async () => {
+		const utils = require('../../utils');
+		const spies = [jest.spyOn(utils, 'hiveAccountExists').mockResolvedValue(true), jest.spyOn(utils, 'verifyPostSuppEdit').mockResolvedValue(true)];
+		cfg.actifitWebEditRewardAmount = '5';
+		try {
+			const l = await loginAuth('webkid');
+			expect(l.status).toBe(200);
+			await ageGate.flag(db, 'webkid'); // a session that outlived the flag (it never does in the app)
+			const edit = () => request(app).get('/rewardActifitWebEdit/webkid').query({ web_edit_token: cfg.actifitWebEditToken, url: 'https://actifit.io/@webkid/p1' })
+				.set('x-acti-token', l.body.token);
+			expect((await edit()).body.rewarded).toBe(false);
+			expect((await edit()).body.rewarded).toBe(false);
+			expect(await db.collection('token_transactions').countDocuments({ user: 'webkid' })).toBe(0);
+			const held = await db.collection('age_held_rewards').find({ user: 'webkid' }).toArray();
+			expect(held).toHaveLength(1);
+			expect(held[0]).toMatchObject({ kind: 'web_reward', currency: 'AFIT', status: 'held', amount: 5 });
+			expect(held[0]._id).toMatch(/^web_reward:Web Edit:.+:webkid$/);
+		} finally {
+			spies.forEach((s) => s.mockRestore());
+			delete cfg.actifitWebEditRewardAmount;
+			await db.collection('age_held_rewards').deleteMany({});
+		}
+	});
+
+	test('/loginAuth: a support flag is not cleared by 18_plus', async () => {
+		await ageGate.supportFlag(db, 'supported', { by: 'helper' });
+		const r = await loginAuth('supported', { age_bracket: '18_plus' });
+		expect(r.status).toBe(403);
+		expect(r.body).toEqual({ error: 'age_restricted' });
+		expect(await flagged('supported')).toBe(1);
 	});
 
 	test('/loginAuth: a wrong key never flags the named account', async () => {

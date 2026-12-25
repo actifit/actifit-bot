@@ -12,7 +12,9 @@
  *   the first one an invitee finishes is theirs, once ever (invite_rewards, _id = invitee);
  * - the inviter: at most `maxPerInviterMonth` (3) per UTC calendar month of the finish; the
  *   invitee's copy is not capped;
- * - banned, phishing-listed and excluded (test/internal) accounts get nothing, on either side.
+ * - banned, phishing-listed and excluded (test/internal) accounts get nothing, on either side;
+ *   for an age-restricted (18+) side the copy it would have got is recorded as held
+ *   (o.holdIfRestricted, age_gate.js) and nobody gets one, as for a refused side.
  *
  * A granted copy is a normal user_gadgets row with source 'reward', reward 'sleigh_bell',
  * reward_ref and a unique reward_key, so every step can be re-run after a crash without a
@@ -167,6 +169,11 @@ async function reserveSlot(db, inviter, month, invitee, max) {
 	}
 }
 
+/** The held item (age assurance) for a reward copy that was not granted. */
+function heldCopy(product, rewardKey, ref) {
+	return { id: rewardKey, kind: 'gadget_copy', amount: 1, currency: 'gadget:' + String(product._id), ref: { reward_ref: ref, gadget_name: product.name } };
+}
+
 /** One invitee's finish of round ch. Returns a short outcome for the summary. */
 async function rewardInvitee(db, product, ch, finishMs, invitee, inviter, o) {
 	const claims = db.collection(CLAIMS);
@@ -176,9 +183,13 @@ async function rewardInvitee(db, product, ch, finishMs, invitee, inviter, o) {
 	const claim = await claims.findOne({ _id: invitee });
 	if (!claim || claim.challenge_id !== ch.id) return 'earlier';
 	if (claim.refused) return 'refused';
-	if (await o.isRefused(invitee) || await o.isRefused(claim.inviter)) {
+	// age assurance (18+): both sides are looked at, so a held copy is recorded for each flagged one
+	const hold = (u, key, ref) => (o.holdIfRestricted ? o.holdIfRestricted(u, heldCopy(product, key, ref)) : false);
+	const held = [await hold(invitee, REWARD + ':self:' + invitee, ch.id),
+		await hold(claim.inviter, REWARD + ':inviter:' + invitee, 'invitee:' + invitee)].includes(true);
+	if (held || await o.isRefused(invitee) || await o.isRefused(claim.inviter)) {
 		await claims.updateOne({ _id: invitee }, { $set: { refused: true } });
-		return 'refused';
+		return held ? 'held' : 'refused';
 	}
 	let inviterOk = claim.inviter_slot;
 	if (inviterOk === undefined) {
@@ -228,7 +239,7 @@ async function runInviteRewards(db, opts = {}) {
 		{ projection: { _id: 1 } }).toArray()).map((d) => d._id));
 	const resolutions = recent.filter((r) => !done.has(r.challenge_id))
 		.sort((a, b) => String(a.at).localeCompare(String(b.at)));
-	const summary = { ok: true, rounds: 0, both: 0, invitee_only: 0, refused: 0 };
+	const summary = { ok: true, rounds: 0, both: 0, invitee_only: 0, refused: 0, held: 0 };
 	for (const res of resolutions) {
 		// one bad round is logged and retried next tick; it never holds back the others
 		try {
@@ -266,5 +277,5 @@ function resetForTests() { indexes = null; }
 
 module.exports = {
 	REWARD, DEFAULTS, isOn, accountKey, optionsFromConfig, qualifies, inviterOf, monthOf, noticeText,
-	reserveSlot, grantCopy, rewardProduct, ensureIndexes, runInviteRewards, resetForTests,
+	reserveSlot, grantCopy, heldCopy, rewardProduct, ensureIndexes, runInviteRewards, resetForTests,
 };

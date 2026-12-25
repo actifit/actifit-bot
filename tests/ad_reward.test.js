@@ -210,6 +210,23 @@ describe('payIntent', () => {
 		expect(db.tx).toHaveLength(0);
 	});
 
+	test('age assurance: for a flagged account the reward is held (key per transaction) and not paid; banned answer', async () => {
+		const db = fakeDb();
+		const { id } = await ar.createIntent(db, 'alice', 3, at(T0));
+		const held = [];
+		const hold = async (u, item) => { held.push([u, item]); return true; };
+		const banned = jest.fn(async () => false);
+		expect(await ar.payIntent(db, q(id), banned, () => {}, at(T0), hold)).toEqual({ error: 'Account banned from rewards' });
+		expect(db.tx).toHaveLength(0);
+		expect(held).toHaveLength(1);
+		expect(held[0][0]).toBe('alice');
+		expect(held[0][1]).toMatchObject({ id: 'ad_reward:t1', kind: 'ad_reward', currency: 'AFIT', ref: { transaction_id: 't1', tier: 3 } });
+		expect(held[0][1].amount).toBeGreaterThan(0);
+		// not flagged: paid as before
+		const b = await ar.createIntent(db, 'bob', 3, at(T0));
+		expect(await ar.payIntent(db, q(b.id), banned, () => {}, at(T0), async () => false)).toMatchObject({ status: 'success', user: 'bob' });
+	});
+
 	test('a failed ban/age lookup puts the intent back, so the retry still pays', async () => {
 		const db = fakeDb();
 		const { id } = await ar.createIntent(db, 'alice', 1, at(T0));

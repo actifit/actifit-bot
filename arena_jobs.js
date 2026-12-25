@@ -253,6 +253,33 @@ function nextOccurrence(ch, nowMs, officialAccount = DEFAULT_OFFICIAL_ACCOUNT) {
 }
 
 /**
+ * Age assurance (18+): what each flagged finisher would have been paid had they kept their
+ * place, as held items for age_gate.holdReward. Worked out on the board BEFORE they leave it
+ * (the board already leaves out a player who left or is anti-cheat held), with the
+ * settlement's own prize table and funder rule, before any daily cap or weekly budget.
+ * Read-only: the settlement still runs without them, so nobody else's place or prize moves.
+ */
+async function heldArenaPrizes(db, ch, board, restricted, testAccounts) {
+	if (arenaVerify.isSelfReportedMetric(ch.scoring && ch.scoring.metric)) return [];
+	const ranked = arenaRewards.splitInternal(board, arenaApi.testAccountSet(testAccounts)).ranked;
+	let prizes, funders = [];
+	if (ch.pool_ref) {
+		const pool = await db.collection('pools').findOne({ id: ch.pool_ref });
+		prizes = arenaRewards.poolPrizes(pool ? pool.budget : 0);
+		if (pool && Array.isArray(pool.funders)) funders = pool.funders;
+	} else {
+		prizes = arenaRewards.prizesForStandings(ch, ranked);
+	}
+	const flaggedRows = ranked.filter((r) => restricted.has(accountKey(String(r.entity))));
+	return arenaPools.allocatePayouts(flaggedRows, prizes, { excludeEntities: new Set(funders) })
+		.filter((p) => p.afit > 0)
+		.map((p) => {
+			const user = accountKey(String(p.entity));
+			return { id: 'arena_prize:' + ch.id + ':' + user, user, kind: 'arena_prize', amount: p.afit, currency: 'AFIT', ref: { challenge_id: ch.id, rank: p.rank } };
+		});
+}
+
+/**
  * Resolve every DUE challenge (window ended, non-terminal, not yet resolved):
  * finalize scores/standings, draw the Merit prize table, emit Merits + record the
  * result (F5 resolveChallenge), broadcast the on-chain `settle` op as @actifit
@@ -269,6 +296,8 @@ function nextOccurrence(ch, nowMs, officialAccount = DEFAULT_OFFICIAL_ACCOUNT) {
  * @param {object} [opts] { now, asOf, limit, officialAccount, broadcastOp, log, testAccounts, restrictedAmong }
  *   restrictedAmong: async (entities) -> Set of the age-restricted (18+) accounts among them
  *   (age_gate.js). They are left out of the settle entirely: no place, prize or badge.
+ *   holdReward: async (item) -> records what a left-out account would have been paid
+ *   (heldArenaPrizes, age_gate.holdReward).
  *   testAccounts: config arena_test_accounts as read for this sweep (default list when
  *   not an array, [] = nobody is internal).
  * @returns {Promise<{ok, processed, resolved, settled, recurred, failed, skipped}>}
@@ -397,6 +426,10 @@ async function resolveDueChallenges(db, opts = {}) {
 					const restricted = await opts.restrictedAmong(boardStandings.map((r) => r.entity));
 					if (restricted && restricted.size) {
 						const before = boardStandings.length;
+						// recorded BEFORE the settlement, so a failure here retries the whole round
+						if (typeof opts.holdReward === 'function') {
+							for (const item of await heldArenaPrizes(db, ch, boardStandings, restricted, opts.testAccounts)) await opts.holdReward(item);
+						}
 						boardStandings = boardStandings.filter((r) => !restricted.has(accountKey(String(r.entity))));
 						log(`arena resolve: ${ch.id} left out ${before - boardStandings.length} age-restricted account(s)`);
 					}
@@ -1094,6 +1127,7 @@ module.exports = {
 	AGGREGATABLE_STATES,
 	aggregateActiveChallenges,
 	resolveDueChallenges,
+	heldArenaPrizes,
 	isRecurringDefault,
 	nextOccurrence,
 	autoEnrollRecurrences,

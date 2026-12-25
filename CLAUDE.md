@@ -357,17 +357,33 @@ contract, do not change names, values or status codes:
   nothing is stored (except the refusal mark on an already-paid claim, below).
 - Login under 18 flags the account only AFTER the key/signature proved control of it (a bracket
   sent with `/loginChallenge` is kept on the nonce as `age_under18: true` until `/loginVerify`),
-  then `403 {"error":"age_restricted"}`, no session. A flagged account is refused at login
-  whatever the bracket, and checkHdrs answers it `403 {"error":"age_restricted"}` on every
-  session route. checkHdrs checks this right after the token is verified and before the session
+  then `403 {"error":"age_restricted"}`, no session. `age_bracket` `18_plus` at `/loginVerify`
+  or `/loginAuth` clears an app-signal flag after the key is proven; the login then succeeds
+  normally (an 18_plus sent with `/loginChallenge` is kept on the nonce as `age_adult: true`).
+  Any other flagged account is refused at login, and checkHdrs answers it
+  `403 {"error":"age_restricted"}` on every session route. checkHdrs checks this right after the token is verified and before the session
   lookup, so a session that flagging ended still gets this answer (a bad or expired token keeps
   its old answer and the flag is never read for it).
 
 Storage: `age_restrictions` `{_id: <account, lowercase>, under18: true, seen_at: <ISO, FIRST
 signal>, source: 'app_signal'}`, upserted. The bracket is never stored, logged or forwarded
-(analytics, Meta CAPI, notifications). An 18_plus signal NEVER clears a flag: support clears it
-by hand (delete the row; other processes see it within the 60s cache). Lookups are cached 60s
-in-process; flagging updates that process's cache at once.
+(analytics, Meta CAPI, notifications). Clearing keeps the row: `under18: false`, `cleared_at`
+(ISO), `cleared_by` (`'app_18_plus'` or the support name), `cleared_source` (`'app_signal'` /
+`'support'`). Only an `'app_signal'` flag is cleared by an 18_plus login; a `'support'` flag
+only by support. A cleared account that signals under 18 again is flagged again (source
+`'app_signal'`, new `seen_at`). Lookups are cached 60s in-process; flagging and clearing update
+that process's cache at once (other processes within 60s; logins always read the DB).
+
+Support (scripts, read `config.json` at run time; no HTTP route):
+- `node scripts/age_flag.js <account> --by <name>`: sets a support flag (source `'support'`,
+  `flagged_by`, `flagged_at`) and ends the account's sessions.
+- `node scripts/age_clear.js <account> --by <name> [--dry-run]`: clears a flag of any source
+  (`cleared_source: 'support'`) and prints the account's held rewards. After clearing, support
+  tells the user to clear the Actifit app's storage (or reinstall the app), so the phone's own
+  flag goes too.
+- `node scripts/age_held_rewards.js <account> [--mark-paid <id> --by <name>]`: lists the held
+  rewards; `--mark-paid` marks one paid by hand (refused while the account is flagged). Nothing
+  is paid automatically.
 
 Also refused / skipped for a flagged account. Public routes answer the same for every account
 until the signed transaction or payment is verified; a refusal is answered only after that
@@ -406,13 +422,30 @@ proof, with an answer the route already gives.
   open marked claim's transfers never appear under "Unmatched payments", and one digest never
   names a transfer in both sections. The scan uses the partial index `signup_age_refused`.
 - delegations.js reward runs: the daily delegator AFIT, the weekly HIVE/HBD file, the AFIT ->
-  H-E move, the gadget buy prize draw, the AFITX airdrop and the BSC bridge queue (a flagged
-  account's entries are held: they stay pending).
+  H-E move, the gadget buy prize draw and the BSC bridge queue (a flagged account's entries are
+  held: they stay pending). The AFITX airdrop is commented-out code.
 
-Reward runs only SKIP (count logged, no names): the owner has not decided what happens to
-pending rewards, so nothing is deleted, forfeited or moved (`ageRestrictedSet` /
-`ageGate.skipRestricted`). AFIT for reports is paid by the actifit-voter repo, not here: it needs
-its own change.
+Held rewards: a payout skipped for a flagged account is never forfeited. What it would have been
+paid is recorded in `age_held_rewards` `{_id: <key per payout>, user, kind, amount, currency,
+ref, held_at, status: 'held'}` (upsert on the key, so a rerun never records it twice), then the
+payment is skipped as before:
+- `delegation_reward:<chain>:<day>:<delegator>` (daily AFIT, written with the run's rows, not in
+  a test run), `weekly_reward:<chain>:<day>:<delegator>:<HIVE|HBD>` (the weekly file's sums);
+  `user` is the payee (an alt account when the rewards go there), `ref.orig_account` the
+  delegator;
+- `arena_prize:<challenge>:<account>`: the AFIT the place on the full board would have paid
+  (same prize table, payable rules and funder rule as the settlement, before the daily cap and
+  weekly budget). The settlement itself is unchanged: the flagged account still takes no place,
+  and nobody else's place or prize moves;
+- `sleigh_bell:self:<invitee>` / `sleigh_bell:inviter:<invitee>` and
+  `spotlight_star:<challenge>:<account>`: the gadget copy (`amount: 1`, currency
+  `gadget:<product id>`) for each flagged side (Sleigh Bell then refuses the claim as before);
+- `ad_reward:<transaction>` (v1 intents only: the legacy format names the user without proof)
+  and `web_reward:<activity>:<day>:<account>`.
+Not held: the AFIT -> H-E move and the BSC bridge (the account's own funds; the order or entry
+stays as it is), and the random draws (the gadget buy prize draw, Spotlight): a flagged account
+is not in the draw, so there is no amount it would have been paid. AFIT for reports is paid by
+the actifit-voter repo, not here: it needs its own change.
 
 Lookups: checkHdrs and the routes above use the 60s cache; login always reads the DB fresh. A
 failed lookup refuses (retryable where the route has a retry path).
