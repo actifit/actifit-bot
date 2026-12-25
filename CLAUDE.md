@@ -354,7 +354,7 @@ contract, do not change names, values or status codes:
   `403 {"error":"age_restricted"}`; 18_plus / no signal answers `200 {"ok": true}`.
 - Signup under 18: `403 {"accountCreated": false, "reason": "age_restricted", "retryable": false}`,
   checked FIRST in quote and submit (before settings, slots, claims, broadcast, delegation);
-  nothing is stored (except the refund mark on an already-paid claim, below).
+  nothing is stored (except the refusal mark on an already-paid claim, below).
 - Login under 18 flags the account only AFTER the key/signature proved control of it (a bracket
   sent with `/loginChallenge` is kept on the nonce as `age_under18: true` until `/loginVerify`),
   then `403 {"error":"age_restricted"}`, no session. A flagged account is refused at login
@@ -383,14 +383,15 @@ proof, with an answer the route already gives.
 - settlement: flagged users left out of the settle (no place, prize or badge), matched by
   `accountKey`; only `participants_kind: 'user'` challenges are filtered.
 - Spotlight, Sleigh Bell and Spotlight Star (like a banned account).
-- paid signup: a refused submit for a PAID claim whose payment arrived marks that claim for a
-  refund (`refund_reason: 'age_restricted'`, read-only lookup, no claim is ever created). A
-  marked claim is never created, also on a later submit or while another request holds its
-  lease. When a broadcast was already attempted, the chain decides first (the check create()
-  runs after an attempt): if the account is ours the claim is finished without any reward or
-  delegation, the mark is cleared and the account is flagged; if the chain cannot be read the
-  refund stands and signup_watch.js asks for a check by hand. Transfers arriving later for a
-  marked claim are added to the refund owed. signup_watch.js lists these under refunds owed.
+- paid signup: a refused submit for an existing PAID claim whose payment was seen sets only
+  `age_refused_at` on it (first time kept; read-only lookup, no claim is ever created). Such a
+  claim is never created: every later submit is refused, checked before the lease and again
+  right before the broadcast. If the mark lands while a broadcast is already in flight, the
+  signup finishes, the new account is flagged, and no signup reward, referrer reward or
+  delegation follows (one check, in finalize). Refunds are decided by support:
+  signup_watch.js lists marked claims that are not created under refunds owed (payment, or the
+  memo's transfers from the index), noting a chain check when a broadcast was attempted, and
+  lists a created one once (no refund, account flagged).
 - delegations.js reward runs: the daily delegator AFIT, the weekly HIVE/HBD file, the AFIT ->
   H-E move, the gadget buy prize draw, the AFITX airdrop and the BSC bridge queue (a flagged
   account's entries are held: they stay pending).

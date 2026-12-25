@@ -180,27 +180,6 @@ describe('signup watch: claims', () => {
 		expect(t.mails[0].body).toMatch(/@extra \(created, extra transfers trxE\)/);
 	});
 
-	test('an age refund mark names its reason and the payment owed, also when only the index saw it', async () => {
-		const t = setup();
-		t.addClaim(paidClaim({ new_account: 'paidkid', status: 'pending', needs_refund: true, refund_reason: 'age_restricted' }));
-		t.addClaim({ _id: MEMO_B, new_account: 'indexkid', status: 'pending', needs_refund: true, refund_reason: 'age_restricted', age_refund_trx: ['trxI'] });
-		await t.watch.run();
-		expect(t.mails[0].body).toMatch(/@paidkid \(pending, age_restricted\), paid 3\.000 HIVE from @payer in trx0/);
-		expect(t.mails[0].body).toMatch(/@indexkid \(pending, age_restricted\), transfers trxI, memo /);
-		expect(t.claims.docs.find((c) => c.new_account === 'paidkid').watch_refund_trx).toEqual(['trx0']);
-		expect(t.claims.docs.find((c) => c.new_account === 'indexkid').watch_refund_trx).toEqual(['trxI']);
-	});
-
-	test('an age refund after a broadcast attempt asks for a chain check until the chain was checked', async () => {
-		const t = setup();
-		t.addClaim(paidClaim({ new_account: 'unsure', status: 'pending', needs_refund: true, refund_reason: 'age_restricted', broadcast_attempted: true }));
-		t.addClaim(paidClaim({ _id: MEMO_B, new_account: 'checked', status: 'pending', needs_refund: true, refund_reason: 'age_restricted',
-			broadcast_attempted: true, chain_checked_at: new Date(NOW) }));
-		await t.watch.run();
-		expect(t.mails[0].body).toMatch(/@unsure .*\. Broadcast attempted: check the chain before refunding/);
-		expect(t.mails[0].body).not.toMatch(/@checked [^\n]*check the chain/);
-	});
-
 	test('names a topped-up underpayment once, as an extra transfer', async () => {
 		const t = setup();
 		t.addClaim(paidClaim({ new_account: 'topped', needs_refund: true, insufficient_trx_id: 'trxU', extra_transfers: ['trxU'] }));
@@ -243,6 +222,54 @@ describe('signup watch: claims', () => {
 	});
 });
 
+describe('signup watch: age refusals (18+)', () => {
+	const NOTE = 'Age refusal: check the chain before refunding (a broadcast may have landed)';
+	const refused = (over = {}) => paidClaim({ status: 'pending', age_refused_at: new Date(NOW), watch_created_at: new Date(NOW), ...over });
+
+	test('a refused claim is listed under refunds owed with its payment; the chain note only after a broadcast attempt', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A }); // trx0, its payment
+		t.addClaim(refused({ broadcast_attempted: true, paid_at: new Date(0) })); // long paid: not "stuck" either
+		t.addClaim(refused({ _id: MEMO_B, new_account: 'nobroadcast', payment_trx_id: 'trxB' }));
+		await t.watch.run();
+		expect(t.mails[0].subject).toMatch(/refunds owed \(age refusal\): 2/);
+		expect(t.mails[0].body).toContain('@newguy (pending), paid 3.000 HIVE from @payer in trx0, memo ' + MEMO_A + '. ' + NOTE);
+		expect(t.mails[0].body).toMatch(/@nobroadcast \(pending\), paid [^\n]*memo signup:b+\n/);
+		expect(t.mails[0].body).not.toMatch(/unmatched/i);
+		expect(t.mails[0].body).not.toMatch(/Paid, account not created/);
+		await t.watch.run();
+		expect(t.mails).toHaveLength(1); // listed once
+	});
+
+	test('with no payment recorded, the transfers come from the index and are not listed as unmatched', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A, amount: '40.000 HIVE', from: 'kidpayer' }); // trx0
+		t.addClaim({ _id: MEMO_A, new_account: 'indexkid', status: 'pending', age_refused_at: new Date(NOW) });
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('@indexkid (pending), 40.000 HIVE from @kidpayer in trx0, memo ' + MEMO_A);
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
+		expect(t.claims.docs[0].watch_age_trx).toEqual(['trx0']);
+		// a later transfer, after the mail, is reported as unmatched
+		t.chain.pay({ memo: MEMO_A, from: 'again' });
+		t.deps.clock += 10 * 60 * 1000; // the next scheduled run
+		await t.watch.run();
+		expect(t.mails[1].subject).toMatch(/unmatched payments: 1/);
+		expect(t.mails[1].body).toMatch(/from @again/);
+	});
+
+	test('a claim created after an age refusal is listed once, with no refund', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A });
+		t.addClaim(paidClaim({ age_refused_at: new Date(NOW), reward_amount: 0, watch_created_at: new Date(NOW) }));
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('@newguy, memo ' + MEMO_A + ': created after an age refusal: no refund, account flagged');
+		expect(t.mails[0].subject).not.toMatch(/refunds owed/);
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
+		await t.watch.run();
+		expect(t.mails).toHaveLength(1);
+	});
+});
+
 describe('signup watch: unmatched payments', () => {
 	test('reports a signup payment with no claim once it is an hour old, once', async () => {
 		const t = setup();
@@ -257,16 +284,6 @@ describe('signup watch: unmatched payments', () => {
 	test('waits an hour before calling a payment unmatched', async () => {
 		const t = setup();
 		t.chain.pay({ memo: MEMO_A, ageMs: UNMATCHED_AFTER_MS - 60 * 1000 });
-		const r = await t.watch.run();
-		expect(r.mailed).toBe(false);
-		expect(t.mails).toHaveLength(0);
-	});
-
-	test('transfers owed back on an age-marked claim are not unmatched', async () => {
-		const t = setup();
-		t.chain.pay({ memo: MEMO_A }); // trx0, known only from the index
-		t.addClaim({ _id: MEMO_A, new_account: 'indexkid', status: 'pending', needs_refund: true, refund_reason: 'age_restricted',
-			age_refund_trx: ['trx0'], watch_refund_at: new Date(NOW) });
 		const r = await t.watch.run();
 		expect(r.mailed).toBe(false);
 		expect(t.mails).toHaveLength(0);
@@ -403,7 +420,7 @@ describe('signup watch: delivery', () => {
 		t.deps.getDb = () => { throw new Error('not connected'); };
 		const r = await t.watch.run();
 		expect(r.mailed).toBe(false);
-		expect(r.errors.sort()).toEqual(['created', 'refunds', 'rewards', 'stuck', 'tokens', 'unmatched']);
+		expect(r.errors.sort()).toEqual(['age created', 'age refunds', 'created', 'refunds', 'rewards', 'stuck', 'tokens', 'unmatched']);
 	});
 
 	test('mail text never carries the signup email address', async () => {

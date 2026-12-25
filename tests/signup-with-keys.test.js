@@ -1424,67 +1424,73 @@ describe('POST /app/signupWithKeys (promo)', () => {
 
 // ---- settings cache ------------------------------------------------------------------------
 
-describe('age assurance (18+): a refused paid submit flags its paid claim for a refund', () => {
+describe('age assurance (18+): a paid claim refused for age is never created', () => {
 	const ag = require('../age_gate');
 	const kid = (over = {}) => ({ ...base(over), age_bracket: '13_15' });
-	beforeEach(() => { deps.ageGate = ag.createAgeGate({ getDb: () => db, getConfig: () => ({}), log: () => {} }); });
 	const REFUSED = { accountCreated: false, reason: 'age_restricted', retryable: false };
+	const withGate = () => { deps.ageGate = ag.createAgeGate({ getDb: () => db, getConfig: () => ({}), log: () => {} }); };
+	beforeEach(withGate);
+	const flagged = () => db.cols.age_restrictions.docs.filter((r) => r.under18 === true).map((r) => r._id);
+	const mark = () => db.cols.signup_claims.updateOne({ _id: memoOf(base()) }, { $set: { age_refused_at: new Date(svcNow) } });
+	// a claim whose payment is on chain, not yet created
+	const paidClaim = async () => {
+		await submit(base());
+		const trx = pay({ memo: memoOf(base()) });
+		later();
+		return trx;
+	};
 
-	it('payment arrived: 403, the claim is flagged (no bracket stored), nothing broadcast or delegated', async () => {
-		await submit(base()); // the claim, still unpaid
-		pay({ memo: memoOf(base()) });
-		later(); // past the index refresh interval
+	it('an under-18 submit marks a paid claim with age_refused_at only, and answers 403', async () => {
+		await paidClaim();
+		const before = claimOf(base());
 		const res = await submit(kid());
 		expect(res.status).toBe(403);
 		expect(res.body).toEqual(REFUSED);
-		const c = claimOf(base());
-		expect(c).toMatchObject({ needs_refund: true, refund_reason: 'age_restricted', status: 'pending' });
-		expect(c.refund_flagged_at).toBeInstanceOf(Date);
-		expect(c.expires_at).toBeUndefined();
-		expect(JSON.stringify(c)).not.toMatch(/13_15|age_bracket/);
-		expect(created).toHaveLength(0);
-		expect(delegated).toHaveLength(0);
-		expect(recorded).toHaveLength(0);
+		const after = claimOf(base());
+		expect(after.age_refused_at).toBeInstanceOf(Date);
+		const { age_refused_at: _a, ...rest } = after;
+		expect(rest).toEqual(before);
+		// the first time is kept
+		later();
+		await submit(kid());
+		expect(claimOf(base()).age_refused_at).toEqual(after.age_refused_at);
+		expect(JSON.stringify(claimOf(base()))).not.toMatch(/13_15|age_bracket/);
 	});
 
-	it('unpaid claim: 403 and nothing written', async () => {
+	it('also marks a claim whose payment was already recorded', async () => {
+		await paidClaim();
+		createOutcomes.push('node_down');
+		await submit(base()); // payment recorded, account not created yet
+		expect(claimOf(base()).payment_trx_id).toBeTruthy();
+		later();
+		await submit(kid());
+		expect(claimOf(base()).age_refused_at).toBeInstanceOf(Date);
+	});
+
+	it('an unpaid claim, a missing claim, other details or a promo claim get no mark', async () => {
 		await submit(base());
 		const before = JSON.stringify(claimOf(base()));
 		later();
 		expect((await submit(kid())).body).toEqual(REFUSED);
 		expect(JSON.stringify(claimOf(base()))).toBe(before);
-	});
-
-	it('no claim: 403, no claim is created', async () => {
+		db.cols.signup_claims.docs.length = 0;
 		pay({ memo: memoOf(base()) });
+		later();
 		expect((await submit(kid())).body).toEqual(REFUSED);
 		expect(db.cols.signup_claims.docs).toHaveLength(0);
-		expect(created).toHaveLength(0);
-	});
-
-	it('a memo for other details flags nothing; a created claim is left alone', async () => {
 		await submit(base());
-		pay({ memo: memoOf(base()) });
+		later();
 		const wrong = await request(app).post('/app/signupWithKeys').send({ ...kid({ email: 'other@example.com' }), memo: memoOf(base()) });
 		expect(wrong.body).toEqual(REFUSED);
-		expect(claimOf(base()).needs_refund).toBeUndefined();
-		later();
-		expect((await submit(base())).body).toMatchObject({ accountCreated: true });
-		expect((await submit(kid())).body).toEqual(REFUSED);
-		expect(claimOf(base())).toMatchObject({ status: 'created' });
-		expect(claimOf(base()).refund_reason).toBeUndefined();
+		expect(claimOf(base()).age_refused_at).toBeUndefined();
 	});
 
-	// the mark as another request (or server) would set it
-	const mark = () => db.cols.signup_claims.updateOne({ _id: memoOf(base()) },
-		{ $set: { needs_refund: true, refund_reason: 'age_restricted', refund_flagged_at: new Date(svcNow) } });
-
-	it('S1: a marked claim is never created, also when resubmitted without the bracket', async () => {
-		await submit(base());
-		const trx = pay({ memo: memoOf(base()) });
-		later();
-		expect((await submit(kid())).body).toEqual(REFUSED);
-		expect(claimOf(base()).age_refund_trx).toEqual([trx]); // known only from the index
+	it('a marked claim is never created by a later submit without the bracket (checked before the lease)', async () => {
+		await paidClaim();
+		await submit(kid());
+		const hive = deps.hiveCall;
+		const accountReads = [];
+		deps.hiveCall = async (m, p) => { if (m === 'get_accounts') accountReads.push(p); return hive(m, p); };
 		for (let i = 0; i < 2; i++) {
 			later();
 			const res = await submit(base());
@@ -1492,195 +1498,70 @@ describe('age assurance (18+): a refused paid submit flags its paid claim for a 
 			expect(res.body).toEqual(REFUSED);
 		}
 		expect(created).toHaveLength(0);
-		expect(claimOf(base())).toMatchObject({ status: 'pending', needs_refund: true, refund_reason: 'age_restricted' });
-		expect(claimOf(base()).payment_trx_id).toBeUndefined();
+		expect(accountReads).toHaveLength(0); // refused before the lease: no account lookup at all
+		expect(claimOf(base())).toMatchObject({ status: 'pending' });
+		expect(claimOf(base()).lease_token).toBeUndefined();
 	});
 
-	it('S2: marked while another request holds the lease, before the payment is recorded: not paid out, mark kept', async () => {
-		await submit(base());
-		pay({ memo: memoOf(base()) });
-		later();
-		const req = deps.requiredAmount;
-		deps.requiredAmount = async (cur) => { await mark(); return req(cur); };
-		const res = await submit(base());
-		expect(res.status).toBe(403);
-		expect(res.body).toEqual(REFUSED);
-		expect(created).toHaveLength(0);
-		const c = claimOf(base());
-		expect(c).toMatchObject({ status: 'pending', needs_refund: true, refund_reason: 'age_restricted' });
-		expect(c.payment_trx_id).toBeUndefined();
-		expect(c.lease_token).toBeUndefined();
-	});
-
-	it('S2: marked while the lease is held, right before the broadcast: nothing is created, the name is freed', async () => {
-		await submit(base());
-		const trx = pay({ memo: memoOf(base()) });
-		later();
-		createOutcomes.push('node_down'); // the payment is recorded, the account is not created yet
-		expect((await submit(base())).body).toMatchObject({ reason: 'server_error', paymentReceivedTx: trx });
-		expect(created).toHaveLength(1);
-		later();
+	it('a mark that lands under the lease is caught right before the broadcast: nothing created, name freed', async () => {
+		await paidClaim();
 		const hive = deps.hiveCall;
-		let armed = true;
 		deps.hiveCall = async (method, params) => {
-			if (armed && method === 'get_accounts') { armed = false; await mark(); }
+			if (method === 'get_accounts' && params[0][0] === 'newguy') await mark();
 			return hive(method, params);
 		};
 		const res = await submit(base());
 		expect(res.status).toBe(403);
 		expect(res.body).toEqual(REFUSED);
-		expect(created).toHaveLength(1);
+		expect(created).toHaveLength(0);
 		expect(db.cols.signup_names.docs).toHaveLength(0);
-		expect(claimOf(base())).toMatchObject({ status: 'pending', needs_refund: true, refund_reason: 'age_restricted', payment_trx_id: trx });
-		expect(delegated).toHaveLength(0);
-		expect(recorded).toHaveLength(0);
+		expect(claimOf(base())).toMatchObject({ status: 'pending' });
+		expect(claimOf(base()).lease_token).toBeUndefined();
 	});
 
-	const flaggedRows = () => db.cols.age_restrictions.docs.filter((r) => r.under18 === true).map((r) => r._id);
-	const noReward = () => { expect(recorded).toHaveLength(0); expect(delegated).toHaveLength(0); };
-
-	it('S3: marked while the account is being created: created without reward, the account flagged, no refund', async () => {
-		await submit(base());
-		pay({ memo: memoOf(base()) });
-		later();
+	it('a mark that lands while the broadcast is in flight: created, the account flagged, no reward or delegation', async () => {
+		await paidClaim();
 		createOutcomes.push(async (name) => { await mark(); chain.accounts.add(name); return { created: true, reason: 'created' }; });
 		const res = await submit(base());
 		expect(res.status).toBe(403);
 		expect(res.body).toEqual(REFUSED);
-		const c = claimOf(base());
-		expect(c).toMatchObject({ status: 'created', needs_refund: false, reward_amount: 0, reward_pending: false });
-		expect(c.refund_reason).toBeUndefined();
-		expect(c.refund_flagged_at).toBeUndefined();
-		noReward();
-		expect(flaggedRows()).toEqual(['newguy']);
-	});
-
-	it('S3: other refunds owed on a created claim stay flagged when the mark is cleared', async () => {
-		await submit(base());
-		pay({ memo: memoOf(base()) });
-		pay({ memo: memoOf(base()), amount: '1.000 HIVE' }); // an extra transfer
-		later();
-		createOutcomes.push(async (name) => { await mark(); chain.accounts.add(name); return { created: true, reason: 'created' }; });
-		expect((await submit(base())).body).toEqual(REFUSED);
-		const c = claimOf(base());
-		expect(c).toMatchObject({ status: 'created', needs_refund: true });
-		expect(c.extra_transfers).toHaveLength(1);
-		expect(c.refund_reason).toBeUndefined();
-		expect(c.refund_flagged_at).toBeInstanceOf(Date);
-	});
-
-	it('S3: marked while the signup is being recorded: finished, the mark cleared, the account flagged', async () => {
-		await submit(base());
-		pay({ memo: memoOf(base()) });
-		later();
-		const rec = deps.recordSignup;
-		deps.recordSignup = async (x) => { await mark(); return rec(x); };
-		expect((await submit(base())).body).toMatchObject({ accountCreated: true, reason: 'created' });
-		const c = claimOf(base());
-		expect(c).toMatchObject({ status: 'created', needs_refund: false });
-		expect(c.refund_reason).toBeUndefined();
-		expect(flaggedRows()).toEqual(['newguy']);
-	});
-
-	// a paid claim whose broadcast went out with an unknown outcome (back to pending); `lands`
-	// puts the account on chain
-	const unknownBroadcast = async (lands) => {
-		await submit(base());
-		const trx = pay({ memo: memoOf(base()) });
-		later();
-		createOutcomes.push((name) => { if (lands) chain.accounts.add(name); return { created: false, reason: 'creation_failed' }; });
-		expect((await submit(base())).body).toMatchObject({ reason: 'creation_failed', paymentReceivedTx: trx });
-		expect(claimOf(base())).toMatchObject({ status: 'pending', broadcast_attempted: true });
-		later();
-		return trx;
-	};
-
-	it('R1: marked after a broadcast whose account is on chain with our keys: created without reward, flagged, no refund', async () => {
-		await unknownBroadcast(true);
-		createOutcomes.push('exists_with_same_keys');
-		const res = await submit(kid());
-		expect(res.status).toBe(403);
-		expect(res.body).toEqual(REFUSED);
-		const c = claimOf(base());
-		expect(c).toMatchObject({ status: 'created', needs_refund: false, reward_amount: 0, reward_pending: false });
-		expect(c.refund_reason).toBeUndefined();
-		expect(c.lease_token).toBeUndefined();
-		noReward();
-		expect(flaggedRows()).toEqual(['newguy']);
+		expect(claimOf(base())).toMatchObject({ status: 'created', reward_amount: 0, reward_pending: false });
+		expect(recorded).toHaveLength(0);
+		expect(delegated).toHaveLength(0);
+		expect(flagged()).toEqual(['newguy']);
 		expect(db.cols.age_restrictions.docs[0]).toMatchObject({ source: 'app_signal' });
 	});
 
-	it('R1: marked after a broadcast that never landed: the refund stands, the chain was checked', async () => {
-		await unknownBroadcast(false);
-		expect((await submit(kid())).body).toEqual(REFUSED);
-		const c = claimOf(base());
-		expect(c).toMatchObject({ status: 'pending', needs_refund: true, refund_reason: 'age_restricted' });
-		expect(c.chain_checked_at).toBeInstanceOf(Date);
-		expect(flaggedRows()).toEqual([]);
-		// decided: a later submit does not check the chain again
-		later();
-		const calls = created.length;
-		expect((await submit(base())).body).toEqual(REFUSED);
-		expect(created).toHaveLength(calls);
+	it('promo signups are unchanged (never marked; an adult promo signup is created as before)', async () => {
+		build({ promo: true });
+		withGate();
+		db.cols.signup_promo_codes.docs.push({ _id: 'p1', code: 'CODE1', entries: 2, assigned_user: 'promoowner', source: 'partner',
+			signup_reward: true, referrer_reward: true, delegation: false, reward: 25 });
+		const promoBody = (over = {}) => base({ promo_code: 'CODE1', captcha_token: 'tok', ...over });
+		expect((await submit({ ...promoBody(), age_bracket: 'under_13' })).body).toEqual(REFUSED);
+		expect(db.cols.signup_claims.docs).toHaveLength(0);
+		expect((await submit(promoBody())).body.reason).toBe('created');
+		expect(claimOf(promoBody()).age_refused_at).toBeUndefined();
+		expect(flagged()).toEqual([]);
 	});
 
-	it('R1: marked after a broadcast while the chain cannot be read: refused, the refund stands unchecked', async () => {
-		await unknownBroadcast(true);
-		const hive = deps.hiveCall;
-		deps.hiveCall = async (method, params) => { if (method === 'get_accounts') throw new Error('node down'); return hive(method, params); };
-		expect((await submit(kid())).body).toEqual(REFUSED);
-		const c = claimOf(base());
-		expect(c).toMatchObject({ status: 'pending', needs_refund: true, refund_reason: 'age_restricted', broadcast_attempted: true });
-		expect(c.chain_checked_at).toBeUndefined();
-		expect(flaggedRows()).toEqual([]);
-		// once the chain answers, the next submit settles it
-		deps.hiveCall = hive;
-		later();
-		createOutcomes.push('exists_with_same_keys');
-		expect((await submit(base())).body).toEqual(REFUSED);
-		expect(claimOf(base())).toMatchObject({ status: 'created' });
-		expect(flaggedRows()).toEqual(['newguy']);
-	});
-
-	it('F1b: a marked claim whose lease expired during a slow broadcast is settled by the chain check', async () => {
-		await unknownBroadcast(true);
-		await db.cols.signup_claims.updateOne({ _id: memoOf(base()) }, { $set: {
-			status: 'processing', lease_token: 'slow', lease_until: new Date(svcNow - 1000), needs_refund: true, refund_reason: 'age_restricted' } });
-		createOutcomes.push('exists_with_same_keys');
-		expect((await submit(base())).body).toEqual(REFUSED);
-		expect(claimOf(base())).toMatchObject({ status: 'created', needs_refund: false });
-		noReward();
-		expect(flaggedRows()).toEqual(['newguy']);
-	});
-
-	it('F2: transfers arriving for a marked claim are added to the refund owed', async () => {
-		await submit(base());
-		const first = pay({ memo: memoOf(base()) });
-		later();
-		expect((await submit(kid())).body).toEqual(REFUSED);
-		expect(claimOf(base()).age_refund_trx).toEqual([first]);
-		await db.cols.signup_claims.updateOne({ _id: memoOf(base()) }, { $set: { watch_refund_at: new Date(svcNow) } }); // already mailed
-		const second = pay({ memo: memoOf(base()), amount: '5.000 HIVE' });
-		later();
-		expect((await submit(base())).body).toEqual(REFUSED);
-		const c = claimOf(base());
-		expect(c.age_refund_trx).toEqual([first, second]);
-		expect(c.watch_refund_at).toBeUndefined(); // reported again
-		later();
-		await submit(kid());
-		expect(claimOf(base()).age_refund_trx).toEqual([first, second]); // no duplicates
-	});
-
-	it('a marked claim is refused at once while another request holds its lease', async () => {
-		await submit(base());
-		pay({ memo: memoOf(base()) });
-		later();
-		expect((await submit(kid())).body).toEqual(REFUSED);
-		await db.cols.signup_claims.updateOne({ _id: memoOf(base()) }, { $set: { status: 'processing', lease_token: 'other', lease_until: new Date(svcNow + 60000) } });
-		const res = await submit(base());
-		expect(res.status).toBe(403);
-		expect(res.body).toEqual(REFUSED);
-		expect(claimOf(base())).toMatchObject({ status: 'processing', lease_token: 'other' });
+	it('an unmarked adult paid signup behaves exactly as without the gate (same answers, same chain calls)', async () => {
+		const runFlow = async (gate) => {
+			build();
+			if (gate) withGate(); else delete deps.ageGate;
+			const hive = deps.hiveCall;
+			const calls = [];
+			deps.hiveCall = async (m, p) => { calls.push(m); return hive(m, p); };
+			const answers = [(await submit(base())).body];
+			pay({ memo: memoOf(base()) });
+			later();
+			answers.push((await submit(base())).body);
+			return { answers, calls, created: created.length, recorded: recorded.length, delegated: delegated.length };
+		};
+		const off = await runFlow(false);
+		const on = await runFlow(true);
+		expect(on).toEqual(off);
+		expect(on.answers[1]).toMatchObject({ accountCreated: true, reason: 'created' });
 	});
 });
 
