@@ -4348,6 +4348,12 @@ async function ageFlaggedSafe(user) {
 	}
 }
 
+// HIVE buys look the flag up before the payment is verified, so a failed lookup takes the
+// retryable path (the trx stays unused); a flagged buyer is refused after the payment is
+// verified and recorded for a refund.
+const AGE_LOOKUP_FAILED = {'error': gadgetRules.ERRORS.requirements_unavailable, 'reason': 'requirements_unavailable'};
+const HIVE_AGE_REFUSAL = {'error': gadgetRules.ERRORS.inactive, 'reason': 'inactive'};
+
 // The purchase rules for a HIVE-paid order, the same as an AFIT buy (copies of one product
 // counted together). An error answer, or null when the order may be delivered.
 async function hiveOrderRefusal(user, products) {
@@ -4381,14 +4387,17 @@ function unverifiedRefusal(refusal) {
 // A HIVE order the rules refuse but whose payment did arrive (the transfer is made before this
 // route is called): recorded once under its trx, so it cannot be replayed and support can find
 // it, with the HIVE to be refunded by hand.
-async function refuseHiveOrder(req, refusal, ver_trx, productIds) {
-	console.log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed) for ' + req.params.user + ': ' + refusal.reason + ', trx ' + req.params.trxID + ', ' + ver_trx.amount_hive + ' ' + req.params.bchain);
+// `internal`, when given, is the real reason kept on the row and in the log for support (the
+// answer keeps the public refusal).
+async function refuseHiveOrder(req, refusal, ver_trx, productIds, internal) {
+	const why = internal || refusal.reason;
+	console.log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed) for ' + req.params.user + ': ' + why + ', trx ' + req.params.trxID + ', ' + ver_trx.amount_hive + ' ' + req.params.bchain);
 	try {
-		await db.collection('gadget_transactions_hive').insertOne({
+		await db.collection('gadget_transactions_hive').insertOne(Object.assign({
 			user: req.params.user, buyer: req.params.user, product_ids: productIds, trxID: req.params.trxID, bchain: req.params.bchain,
 			hive_paid: ver_trx.amount_hive, status: 'refused', reason: refusal.reason, refund_pending: true, date: new Date(),
-			note: 'Refused after payment (' + refusal.reason + '): refund the HIVE',
-		});
+			note: 'Refused after payment (' + why + '): refund the HIVE',
+		}, internal ? { refuse_reason_internal: internal } : {}));
 	} catch (err) {
 		console.log('!!! gadget HIVE buy: refused order NOT recorded for ' + req.params.user + ' trx ' + req.params.trxID + ' - ' + (err && err.message));
 	}
@@ -4431,6 +4440,8 @@ async function performBuyHiveTrx(req){
 	// the same purchase rules as an AFIT buy (sale window, stock, max_per_user, requirements)
 	const refusal = await hiveOrderRefusal(user, [product]);
 	if (refusal && refusal.reason === 'requirements_unavailable') return retryableHiveRefusal(req, refusal);
+	const ageFlag = await ageFlaggedSafe(user);
+	if (ageFlag === null) return retryableHiveRefusal(req, AGE_LOOKUP_FAILED);
 	
 	let price_options = product.price;
 	let price_options_count = price_options.length;
@@ -4464,8 +4475,7 @@ async function performBuyHiveTrx(req){
 		
 	}
 	if (refusal) return await refuseHiveOrder(req, refusal, ver_trx, [String(product._id)]);
-	// age assurance (18+), after the payment is verified (a failed lookup refuses too)
-	if ((await ageFlaggedSafe(user)) !== false) return await refuseHiveOrder(req, {'error': gadgetRules.ERRORS.inactive, 'reason': 'inactive'}, ver_trx, [String(product._id)]);
+	if (ageFlag) return await refuseHiveOrder(req, HIVE_AGE_REFUSAL, ver_trx, [String(product._id)], 'ineligible');
 	
 	
 	product.provider = 'actifit';
@@ -4951,6 +4961,8 @@ async function performMultiBuyHiveTrx(req){
 	// the same purchase rules as an AFIT buy, for the whole order
 	const refusal = await hiveOrderRefusal(user, orderProducts);
 	if (refusal && refusal.reason === 'requirements_unavailable') return retryableHiveRefusal(req, refusal);
+	const ageFlag = await ageFlaggedSafe(user);
+	if (ageFlag === null) return retryableHiveRefusal(req, AGE_LOOKUP_FAILED);
 	
 	
 	//round down number
@@ -4970,8 +4982,7 @@ async function performMultiBuyHiveTrx(req){
 	
 	
 	if (refusal) return await refuseHiveOrder(req, refusal, ver_trx, product_ids);
-	// age assurance (18+), after the payment is verified (a failed lookup refuses too)
-	if ((await ageFlaggedSafe(user)) !== false) return await refuseHiveOrder(req, {'error': gadgetRules.ERRORS.inactive, 'reason': 'inactive'}, ver_trx, product_ids);
+	if (ageFlag) return await refuseHiveOrder(req, HIVE_AGE_REFUSAL, ver_trx, product_ids, 'ineligible');
 
 	let provider = 'actifit';
 	
@@ -5628,16 +5639,12 @@ function friendshipFilter(user1, user2){
 }
 
 // Age assurance (18+) for a friend request or acceptance, after the signed transaction is
-// verified: a flagged signer (userA) is told so; a flagged userB gets the route's usual answer
-// for a request that cannot go through (`generic`), so userA learns nothing. Cancel and drop
-// stay allowed. An answer to send, or null.
-async function friendAgeRefusal(userA, userB, generic) {
+// verified: a flagged signer (userA) is refused. userB goes through the usual path (a flagged
+// account has no session). Cancel and drop stay allowed. An answer to send, or null.
+async function friendAgeRefusal(userA) {
 	const a = await ageFlaggedSafe(userA);
 	if (a === null) return ({status: 'error'});
-	if (a) return ageGateLib.REFUSAL;
-	const b = await ageFlaggedSafe(userB);
-	if (b === null) return ({status: 'error'});
-	return b ? generic : null;
+	return a ? ageGateLib.REFUSAL : null;
 }
 // The age refusal about the signer answers 403; every other answer keeps 200.
 function sendFriendOutcome(res, outc) {
@@ -5654,7 +5661,7 @@ async function performAddFriendTrx(req){
 	if (userA === userB){
 		return ({status: 'error', message: 'You cannot send a friend request to yourself'});
 	}
-	const ageRefusal = await friendAgeRefusal(userA, userB, {status: 'error'});
+	const ageRefusal = await friendAgeRefusal(userA);
 	if (ageRefusal) return ageRefusal;
 	try{
 		if (await db.collection('friends').findOne(friendshipFilter(userA, userB))){
@@ -5834,7 +5841,7 @@ async function performAcceptFriendTrx(req) {
         if (!ver_trx) {
             return { status: 'error', message: 'Transaction verification failed' };
         }
-        const ageRefusal = await friendAgeRefusal(req.params.userA, req.params.userB, { status: 'error', message: 'No matching request found' });
+        const ageRefusal = await friendAgeRefusal(req.params.userA);
         if (ageRefusal) return ageRefusal;
 
         // 2. Only a pending request that userB sent to userA (the signer) can be
@@ -8058,17 +8065,13 @@ async function withGadgetActivateLock(user, fn) {
 	}
 }
 
-// Age assurance (18+): a flagged account switches nothing on, and is never the friend who gets
-// a copy or a boost. Called after the signed transaction is verified; a flagged friend gets
-// the answer an invalid friend name gets. An answer to send, or null.
-async function gadgetAgeRefusal(user, friend) {
+// Age assurance (18+): a flagged account switches nothing on. Called after the signed
+// transaction is verified. The friend is not checked: a flagged account has no session and its
+// payouts are skipped. An answer to send, or null.
+async function gadgetAgeRefusal(user) {
 	const own = await ageFlaggedSafe(user);
 	if (own === null) return ({'error': 'Error activating gadget'});
-	if (own) return ({'error': 'Product not found'});
-	if (!friend) return null;
-	const other = await ageFlaggedSafe(friend);
-	if (other === null) return ({'error': 'Error activating gadget'});
-	return other ? ({'error': 'Friend account name is not valid', 'reason': 'invalid'}) : null;
+	return own ? ({'error': 'Product not found'}) : null;
 }
 
 async function performActivateMultiTrx(req){
@@ -8106,7 +8109,7 @@ async function performActivateMultiTrxLocked(req){
 		return({status: 'error'});
 		//return;
 	}
-	const ageRefusal = await gadgetAgeRefusal(user, req.params.benefic);
+	const ageRefusal = await gadgetAgeRefusal(user);
 	if (ageRefusal) return ageRefusal;
 	
 	let gadget_entries = req.params.gadgets.split('-');
@@ -8276,7 +8279,7 @@ async function performActivateTrxLocked(req){
 	if (!ver_trx){
 		return ({status: 'error'});
 	}
-	const ageRefusal = await gadgetAgeRefusal(user, req.params.benefic);
+	const ageRefusal = await gadgetAgeRefusal(user);
 	if (ageRefusal) return ageRefusal;
 	
 	// find item to activate and proceed activating

@@ -157,3 +157,34 @@ describe('daily AFIT -> Hive-Engine move skips flagged accounts (order left as i
 		} finally { spy.mockRestore(); }
 	});
 });
+
+describe('BSC bridge: a flagged account\'s entries are held (stay pending)', () => {
+	const seed = () => {
+		const db = createMockDb();
+		d.__setTestDb(db);
+		db.collection('bsc_bridge_queue').__seed([
+			{ _id: 1, user: 'alice', status: 'pending', date: new Date('2026-12-01') },
+			{ _id: 2, user: 'kid', status: 'pending', date: new Date('2026-12-02') },
+			{ _id: 3, user: 'bob', status: 'done', date: new Date('2026-12-03') },
+		]);
+		db.collection(ag.COLLECTION).__seed([{ _id: 'kid', under18: true }]);
+		return db;
+	};
+	afterEach(() => { delete utils.getConfig().age_gate_enabled; });
+
+	test('only the unflagged pending entries are processed; the flagged one is left as it is', async () => {
+		const db = seed();
+		const spy = jest.spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			expect((await d.bridgeEntriesToProcess()).map((e) => e.user)).toEqual(['alice']);
+			expect(spy.mock.calls.map((c) => c.join(' '))).toContain('BSC bridge: held 1 age-restricted entr(ies)');
+		} finally { spy.mockRestore(); }
+		expect(db.collection('bsc_bridge_queue').__data().find((e) => e.user === 'kid').status).toBe('pending');
+	});
+
+	test('age_gate_enabled: false processes every pending entry', async () => {
+		seed();
+		utils.getConfig().age_gate_enabled = false;
+		expect((await d.bridgeEntriesToProcess()).map((e) => e.user)).toEqual(['alice', 'kid']);
+	});
+});

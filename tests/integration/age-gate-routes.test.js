@@ -231,19 +231,23 @@ const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [
 		let gid;
 		const verifyGadget = jest.fn(async () => false);
 		const verifyFriend = jest.fn(async () => false);
+		const verifyPay = jest.fn(async () => ({ success: true, amount_hive: 5 }));
 		beforeAll(() => {
-			for (const k of ['verifyGadgetTransaction', 'verifyFriendTransaction', 'sendNotification']) saved[k] = utils[k];
+			for (const k of ['verifyGadgetTransaction', 'verifyFriendTransaction', 'verifyGadgetPayTransaction', 'sendNotification']) saved[k] = utils[k];
 			utils.verifyGadgetTransaction = verifyGadget;
 			utils.verifyFriendTransaction = verifyFriend;
+			utils.verifyGadgetPayTransaction = verifyPay;
 			utils.sendNotification = jest.fn(async () => {});
 		});
 		afterAll(() => { Object.assign(utils, saved); });
 		beforeEach(async () => {
 			verifyGadget.mockImplementation(async () => false);
 			verifyFriend.mockImplementation(async () => false);
-			for (const c of ['products', 'user_tokens', 'user_gadgets', 'user_requests', 'friends']) await db.collection(c).deleteMany({});
+			verifyPay.mockClear();
+			utils.sendNotification.mockClear();
+			for (const c of ['products', 'user_tokens', 'user_gadgets', 'user_requests', 'friends', 'gadget_transactions_hive']) await db.collection(c).deleteMany({});
 			gid = (await db.collection('products').insertOne({ type: 'ingame', active: true, price: [{ price: 10, currency: 'AFIT' }], benefits: { time_span: 3 } })).insertedId;
-			for (const u of ['kidpub', 'adultpub']) {
+			for (const u of ['kidpub', 'adultpub', 'adultpub2']) {
 				await db.collection('user_tokens').insertOne({ _id: u, tokens: 100 });
 				await db.collection('user_gadgets').insertOne({ user: u, gadget: gid, status: 'bought' });
 			}
@@ -274,43 +278,93 @@ const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [
 			expect(await db.collection('user_tokens').findOne({ _id: 'kidpub' })).toMatchObject({ tokens: 100 });
 		});
 
-		test('after the transaction is verified, a flagged account gets an existing generic answer and nothing changes', async () => {
+		test('after the transaction is verified, a flagged owner buys and switches on nothing', async () => {
 			verifyGadget.mockImplementation(async () => true);
 			const buy = await get(`/buyGadget/kidpub/${gid}/1/trx8/HIVE`);
 			expect(buy.body).toEqual({ error: gadgetRules.ERRORS.inactive, reason: 'inactive' });
 			expect(await db.collection('user_tokens').findOne({ _id: 'kidpub' })).toMatchObject({ tokens: 100 });
 			expect(await db.collection('user_gadgets').countDocuments({ user: 'kidpub' })).toBe(1);
-			const own = await get(`/activateGadget/kidpub/${gid}/1/trx9/HIVE`);
-			expect(own.body).toEqual({ error: 'Product not found' });
-			const friend = await get(`/activateGadget/adultpub/${gid}/1/trx10/HIVE/kidfriend`);
-			expect(friend.body).toEqual({ error: 'Friend account name is not valid', reason: 'invalid' });
+			for (const p of [`/activateGadget/kidpub/${gid}/1/trx9/HIVE`, `/activateMultiGadget/kidpub/${gid}/1/trx9m/HIVE`]) {
+				expect((await get(p)).body).toEqual({ error: 'Product not found' });
+			}
 			expect(await db.collection('user_gadgets').countDocuments({ status: 'active' })).toBe(0);
 		});
 
-		test('friend add/accept: a flagged signer is refused, a flagged other side gets the usual failure', async () => {
+		// what a request left behind, without ids, dates and the names that differ
+		const strip = (rows, names) => rows.map((r) => JSON.parse(JSON.stringify(r, (k, v) => (['_id', 'date', 'last_updated'].includes(k) ? undefined : v)).replace(new RegExp(names.join('|'), 'g'), 'X')));
+
+		test('a flagged friend is handled exactly like any friend after proof (answers and side effects)', async () => {
+			verifyGadget.mockImplementation(async () => true);
 			verifyFriend.mockImplementation(async () => true);
-			const kidAdd = await get('/addFriend/kidpub/adultfriend/1/trx11/HIVE');
+			const kidAct = await get(`/activateGadget/adultpub/${gid}/1/trx10/HIVE/kidfriend`);
+			const adultAct = await get(`/activateGadget/adultpub2/${gid}/1/trx11/HIVE/adultfriend`);
+			expect(kidAct.status).toBe(adultAct.status);
+			expect(kidAct.body).toEqual(adultAct.body);
+			const rowsOf = async (u) => strip(await db.collection('user_gadgets').find({ user: u }).toArray(), ['adultpub2', 'adultpub', 'kidfriend', 'adultfriend']);
+			expect(await rowsOf('adultpub')).toEqual(await rowsOf('adultpub2'));
+			expect((await db.collection('user_gadgets').findOne({ user: 'adultpub' })).status).toBe('active');
+
+			const kidAdd = await get('/addFriend/adultpub/kidfriend/1/trx12/HIVE');
+			const adultAdd = await get('/addFriend/adultpub2/adultfriend/1/trx13/HIVE');
+			expect(kidAdd.status).toBe(adultAdd.status);
+			expect(kidAdd.body).toEqual(adultAdd.body);
+			expect(kidAdd.body).toEqual({ status: 'success' });
+			await db.collection('user_requests').deleteMany({});
+			await db.collection('user_requests').insertOne({ initiator: 'kidfriend', target: 'adultpub', request: 'friendship', status: 'pending', date: new Date() });
+			await db.collection('user_requests').insertOne({ initiator: 'adultfriend', target: 'adultpub2', request: 'friendship', status: 'pending', date: new Date() });
+			const kidAccept = await get('/acceptFriend/adultpub/kidfriend/1/trx14/HIVE');
+			const adultAccept = await get('/acceptFriend/adultpub2/adultfriend/1/trx15/HIVE');
+			expect(kidAccept.status).toBe(adultAccept.status);
+			expect(kidAccept.body).toEqual(adultAccept.body);
+			const reqs = async (u) => strip(await db.collection('user_requests').find({ target: u }).toArray(), ['adultpub2', 'adultpub', 'kidfriend', 'adultfriend']);
+			expect(await reqs('adultpub')).toEqual(await reqs('adultpub2'));
+			const friendsOf = async (u) => strip(await db.collection('friends').find({ $or: [{ userA: u }, { userB: u }] }).toArray(), ['adultpub2', 'adultpub', 'kidfriend', 'adultfriend']);
+			expect(await friendsOf('adultpub')).toEqual(await friendsOf('adultpub2'));
+			const notes = utils.sendNotification.mock.calls.map((c) => c.slice(1).join('|').replace(/adultpub2|adultpub|kidfriend|adultfriend/g, 'X'));
+			expect(notes.length % 2).toBe(0);
+			expect(notes.filter((_, i) => i % 2 === 0)).toEqual(notes.filter((_, i) => i % 2 === 1));
+		});
+
+		test('friend add/accept: a flagged signer is refused', async () => {
+			verifyFriend.mockImplementation(async () => true);
+			const kidAdd = await get('/addFriend/kidpub/adultfriend/1/trx16/HIVE');
 			expect(kidAdd.status).toBe(403);
 			expect(kidAdd.body).toEqual({ error: 'age_restricted' });
-			const toKid = await get('/addFriend/adultpub/kidfriend/1/trx12/HIVE');
-			expect(toKid.status).toBe(200);
-			expect(toKid.body).toEqual({ status: 'error' });
-			expect(await db.collection('user_requests').countDocuments({})).toBe(0);
-
-			await db.collection('user_requests').insertOne({ initiator: 'kidfriend', target: 'adultpub', request: 'friendship', status: 'pending', date: new Date() });
 			await db.collection('user_requests').insertOne({ initiator: 'adultfriend', target: 'kidpub', request: 'friendship', status: 'pending', date: new Date() });
-			const kidAccept = await get('/acceptFriend/kidpub/adultfriend/1/trx13/HIVE');
+			const kidAccept = await get('/acceptFriend/kidpub/adultfriend/1/trx17/HIVE');
 			expect(kidAccept.status).toBe(403);
 			expect(kidAccept.body).toEqual({ error: 'age_restricted' });
-			const acceptKid = await get('/acceptFriend/adultpub/kidfriend/1/trx14/HIVE');
-			expect(acceptKid.status).toBe(200);
-			expect(acceptKid.body).toEqual({ status: 'error', message: 'No matching request found' });
-			expect(await db.collection('user_requests').countDocuments({ status: 'pending' })).toBe(2);
+			expect(await db.collection('user_requests').countDocuments({ status: 'pending' })).toBe(1);
 			expect(await db.collection('friends').countDocuments({})).toBe(0);
+		});
 
-			// an unflagged pair still goes through
-			const ok = await get('/addFriend/adultpub/adultfriend/1/trx15/HIVE');
-			expect(ok.body).toEqual({ status: 'success' });
+		test('HIVE buys (single and multi): a flagged buyer is refused after payment, recorded for a refund', async () => {
+			for (const [p, trx] of [[`/buyGadgetHive/kidpub/${gid}/1/htrx1/HIVE`, 'htrx1'], [`/buyMultiGadgetHive/kidpub/${gid}/1/htrx2/HIVE`, 'htrx2']]) {
+				const r = await get(p);
+				expect(r.body).toMatchObject({ reason: 'inactive', refund_pending: true });
+				const row = await db.collection('gadget_transactions_hive').findOne({ trxID: trx });
+				expect(row).toMatchObject({ status: 'refused', reason: 'inactive', refuse_reason_internal: 'ineligible', refund_pending: true });
+			}
+			expect(verifyPay).toHaveBeenCalledTimes(2);
+			expect(await db.collection('user_gadgets').countDocuments({ user: 'kidpub' })).toBe(1);
+		});
+
+		test('HIVE buys: a failed lookup is retryable and leaves the payment unused', async () => {
+			const { Collection } = jest.requireActual('mongodb');
+			const orig = Collection.prototype.findOne;
+			const spy = jest.spyOn(Collection.prototype, 'findOne').mockImplementation(function (...args) {
+				if (this.collectionName === 'age_restrictions') return Promise.reject(new Error('db down'));
+				return orig.apply(this, args);
+			});
+			try {
+				for (const p of [`/buyGadgetHive/adultpub/${gid}/1/htrx3/HIVE`, `/buyMultiGadgetHive/adultpub/${gid}/1/htrx4/HIVE`]) {
+					expect((await get(p)).body).toMatchObject({ reason: 'requirements_unavailable' });
+				}
+			} finally {
+				spy.mockRestore();
+			}
+			expect(verifyPay).not.toHaveBeenCalled();
+			expect(await db.collection('gadget_transactions_hive').countDocuments({})).toBe(0);
 		});
 	});
 });

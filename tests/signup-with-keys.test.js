@@ -1467,6 +1467,94 @@ describe('age assurance (18+): a refused paid submit flags its paid claim for a 
 		expect(claimOf(base())).toMatchObject({ status: 'created' });
 		expect(claimOf(base()).refund_reason).toBeUndefined();
 	});
+
+	// the mark as another request (or server) would set it
+	const mark = () => db.cols.signup_claims.updateOne({ _id: memoOf(base()) },
+		{ $set: { needs_refund: true, refund_reason: 'age_restricted', refund_flagged_at: new Date(svcNow) } });
+
+	it('S1: a marked claim is never created, also when resubmitted without the bracket', async () => {
+		await submit(base());
+		const trx = pay({ memo: memoOf(base()) });
+		later();
+		expect((await submit(kid())).body).toEqual(REFUSED);
+		expect(claimOf(base()).age_refund_trx).toEqual([trx]); // known only from the index
+		for (let i = 0; i < 2; i++) {
+			later();
+			const res = await submit(base());
+			expect(res.status).toBe(403);
+			expect(res.body).toEqual(REFUSED);
+		}
+		expect(created).toHaveLength(0);
+		expect(claimOf(base())).toMatchObject({ status: 'pending', needs_refund: true, refund_reason: 'age_restricted' });
+		expect(claimOf(base()).payment_trx_id).toBeUndefined();
+	});
+
+	it('S2: marked while another request holds the lease, before the payment is recorded: not paid out, mark kept', async () => {
+		await submit(base());
+		pay({ memo: memoOf(base()) });
+		later();
+		const req = deps.requiredAmount;
+		deps.requiredAmount = async (cur) => { await mark(); return req(cur); };
+		const res = await submit(base());
+		expect(res.status).toBe(403);
+		expect(res.body).toEqual(REFUSED);
+		expect(created).toHaveLength(0);
+		const c = claimOf(base());
+		expect(c).toMatchObject({ status: 'pending', needs_refund: true, refund_reason: 'age_restricted' });
+		expect(c.payment_trx_id).toBeUndefined();
+		expect(c.lease_token).toBeUndefined();
+	});
+
+	it('S2: marked while the lease is held, right before the broadcast: nothing is created, the name is freed', async () => {
+		await submit(base());
+		const trx = pay({ memo: memoOf(base()) });
+		later();
+		createOutcomes.push('node_down'); // the payment is recorded, the account is not created yet
+		expect((await submit(base())).body).toMatchObject({ reason: 'server_error', paymentReceivedTx: trx });
+		expect(created).toHaveLength(1);
+		later();
+		const hive = deps.hiveCall;
+		let armed = true;
+		deps.hiveCall = async (method, params) => {
+			if (armed && method === 'get_accounts') { armed = false; await mark(); }
+			return hive(method, params);
+		};
+		const res = await submit(base());
+		expect(res.status).toBe(403);
+		expect(res.body).toEqual(REFUSED);
+		expect(created).toHaveLength(1);
+		expect(db.cols.signup_names.docs).toHaveLength(0);
+		expect(claimOf(base())).toMatchObject({ status: 'pending', needs_refund: true, refund_reason: 'age_restricted', payment_trx_id: trx });
+		expect(delegated).toHaveLength(0);
+		expect(recorded).toHaveLength(0);
+	});
+
+	it('S3: marked after the account was already created: the signup finishes and the mark is cleared', async () => {
+		await submit(base());
+		pay({ memo: memoOf(base()) });
+		later();
+		createOutcomes.push(async (name) => { await mark(); chain.accounts.add(name); return { created: true, reason: 'created' }; });
+		const res = await submit(base());
+		expect(res.body).toMatchObject({ accountCreated: true, reason: 'created' });
+		const c = claimOf(base());
+		expect(c).toMatchObject({ status: 'created', needs_refund: false });
+		expect(c.refund_reason).toBeUndefined();
+		expect(c.refund_flagged_at).toBeUndefined();
+	});
+
+	it('S3: other refunds owed on a created claim stay flagged when the mark is cleared', async () => {
+		await submit(base());
+		pay({ memo: memoOf(base()) });
+		pay({ memo: memoOf(base()), amount: '1.000 HIVE' }); // an extra transfer
+		later();
+		createOutcomes.push(async (name) => { await mark(); chain.accounts.add(name); return { created: true, reason: 'created' }; });
+		expect((await submit(base())).body).toMatchObject({ accountCreated: true });
+		const c = claimOf(base());
+		expect(c).toMatchObject({ status: 'created', needs_refund: true });
+		expect(c.extra_transfers).toHaveLength(1);
+		expect(c.refund_reason).toBeUndefined();
+		expect(c.refund_flagged_at).toBeInstanceOf(Date);
+	});
 });
 
 describe('kill switch', () => {

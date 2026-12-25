@@ -288,6 +288,21 @@ describe('arena settlement: flagged accounts take no place, prize or badge', () 
 		expect(await afit.balanceOf(db, 'alice')).toBe(100);
 	});
 
+	test('board entities are matched in the lookup\'s form (case, @)', async () => {
+		const db = seed();
+		const st = db.collection('standings');
+		const realFind = st.findOne.bind(st);
+		// a board row naming the account as '@Kid'
+		st.findOne = async (...a) => {
+			const b = await realFind(...a);
+			if (b && Array.isArray(b.rows)) b.rows = b.rows.map((r) => (r.entity === 'kid' ? { ...r, entity: '@Kid' } : r));
+			return b;
+		};
+		const { op } = await settle(db, { restrictedAmong: async () => new Set(['kid']) });
+		expect(op.standings.map((s) => s.entity)).not.toContain('@Kid');
+		expect(op.standings.find((s) => s.entity === 'alice').rank).toBe(1);
+	});
+
 	test('a squad challenge is not filtered (a squad id is not an account)', async () => {
 		const db = seed();
 		await db.collection('challenges').updateOne({ id: 'def_weekly_step_league' }, { $set: { participants_kind: 'squad' } });

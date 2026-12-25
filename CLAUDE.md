@@ -367,38 +367,38 @@ signal>, source: 'app_signal'}`, upserted. The bracket is never stored, logged o
 by hand (delete the row; other processes see it within the 60s cache). Lookups are cached 60s
 in-process; flagging updates that process's cache at once.
 
-Also refused / skipped for a flagged account (public routes answer the same for every
-account until the signed transaction or payment is verified; only then is the flag checked,
-and the answer is one those routes already give):
-- gadget buys: AFIT buys answer the usual `inactive` product refusal; HIVE buys follow the
-  `refund_pending` pattern with that reason; `/productBuyCheck` has no age rule.
-- gadget activation: the user gets `Product not found`, a flagged friend the same answer as an
-  invalid friend name.
-- friend routes (`/addFriend*`, `/acceptFriend*`; cancel and drop stay allowed): a flagged
-  signer (userA) gets `403 {"error":"age_restricted"}`; a flagged userB gets the route's usual
-  failure answer.
+Also refused / skipped for a flagged account. Public routes answer the same for every account
+until the signed transaction or payment is verified; only then is the flag checked, and the
+refusal reuses an existing answer of that route.
+- gadget buys (AFIT and HIVE; a refused HIVE payment is recorded for a refund, with an internal
+  reason for support). `/productBuyCheck` has no age rule.
+- gadget activation by a flagged owner. The friend (benefic) is not checked: a flagged account
+  has no session and its payouts are skipped.
+- friend requests and acceptances signed by a flagged account (`/addFriend*`, `/acceptFriend*`;
+  cancel and drop stay allowed). The other side is not checked, for the same reason.
 - web vote/edit/comment AFIT rewards, ad rewards (`/ssv-verify`; a failed lookup puts the
   intent back for a retry), earned-code redemption of a flagged owner.
-- the Arena tailer: `join`, `checkin`, `challenge_create` refused as `signer not eligible`
-  (`arena.NOT_ELIGIBLE`, after the idempotency checks), logged without the trx id, as is the
-  held-ops replay output.
-- settlement: flagged users left out of the settle (no place, prize or badge); only
-  `participants_kind: 'user'` challenges are filtered (a squad id is not an account).
+- the Arena tailer: `join`, `checkin`, `challenge_create` (`arena.NOT_ELIGIBLE`, after the
+  idempotency checks), logged without the trx id, as is the held-ops replay output.
+- settlement: flagged users left out of the settle (no place, prize or badge), matched by
+  `accountKey`; only `participants_kind: 'user'` challenges are filtered.
 - Spotlight, Sleigh Bell and Spotlight Star (like a banned account).
-- paid signup: a refused submit whose memo matches a PAID claim with its payment arrived marks
-  that claim `needs_refund: true`, `refund_reason: 'age_restricted'`, `refund_flagged_at`
-  (read-only lookup: no claim is ever created); the answer stays the 403.
+- paid signup: a refused submit for a PAID claim whose payment arrived marks that claim for a
+  refund (`refund_reason: 'age_restricted'`, read-only lookup, no claim is ever created). A
+  marked claim is never created, also on a later submit or while another request holds its
+  lease; if the account was already created, finalize clears the mark. signup_watch.js lists
+  it under refunds owed.
 - delegations.js reward runs: the daily delegator AFIT, the weekly HIVE/HBD file, the AFIT ->
-  H-E move, the gadget buy prize draw, the AFITX airdrop, the AFIT HIVE airdrop and the BSC
-  bridge.
+  H-E move, the gadget buy prize draw, the AFITX airdrop and the BSC bridge queue (a flagged
+  account's entries are held: they stay pending).
 
 Reward runs only SKIP (count logged, no names): the owner has not decided what happens to
 pending rewards, so nothing is deleted, forfeited or moved (`ageRestrictedSet` /
 `ageGate.skipRestricted`). AFIT for reports is paid by the actifit-voter repo, not here: it needs
 its own change.
 
-Lookups: checkHdrs and the routes above use the 60s cache (checkHdrs answers 503 when the
-lookup fails); login always reads the DB fresh.
+Lookups: checkHdrs and the routes above use the 60s cache; login always reads the DB fresh. A
+failed lookup refuses (retryable where the route has a retry path).
 
 `age_gate_enabled` (default true): only `false` / `"false"` turn every check off;
 `/app/ageSignal` then still answers 200 ok and stores nothing.

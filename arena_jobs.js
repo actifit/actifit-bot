@@ -38,6 +38,7 @@ const arenaRewards = require('./arena_rewards');
 const arenaFund = require('./arena_fund');
 const arenaApi = require('./arena_api');
 const arenaNotify = require('./arena_notify');
+const { accountKey } = require('./age_gate');
 
 // States a challenge can be aggregated in — everything that isn't terminal.
 // (draft challenges have no participants yet; open/active/resolving do.)
@@ -396,7 +397,7 @@ async function resolveDueChallenges(db, opts = {}) {
 					const restricted = await opts.restrictedAmong(boardStandings.map((r) => r.entity));
 					if (restricted && restricted.size) {
 						const before = boardStandings.length;
-						boardStandings = boardStandings.filter((r) => !restricted.has(String(r.entity).toLowerCase()));
+						boardStandings = boardStandings.filter((r) => !restricted.has(accountKey(String(r.entity))));
 						log(`arena resolve: ${ch.id} left out ${before - boardStandings.length} age-restricted account(s)`);
 					}
 				}

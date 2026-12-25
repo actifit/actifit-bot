@@ -446,6 +446,8 @@ function createSignupWithKeys(deps) {
 	// claim, broadcast or delegation, and nothing is stored (no account exists).
 	const ageRefused = (body) => !!deps.ageGate && deps.ageGate.signupRefused(body);
 	const AGE_REFUSAL = () => ({ status: 403, body: { accountCreated: false, reason: 'age_restricted', retryable: false } });
+	const AGE_MARK = 'age_restricted'; // refund_reason of a paid claim refused for age assurance
+	const ageMarked = (c) => !!c && c.refund_reason === AGE_MARK;
 
 	async function quote(body, ip) {
 		if (ageRefused(body)) return AGE_REFUSAL();
@@ -512,6 +514,15 @@ function createSignupWithKeys(deps) {
 		return !!(res && res.matchedCount);
 	}
 
+	// Age assurance (18+): a paid claim marked for an age refund is never paid out or created.
+	// guarded(), but only while the claim has no such mark: 'ok', 'age' (marked) or 'lost'.
+	async function guardedEligible(claim, update) {
+		const res = await claimsCol().updateOne({ _id: claim._id, status: 'processing', lease_token: claim.lease_token,
+			refund_reason: { $ne: AGE_MARK } }, update);
+		if (res && res.matchedCount) return 'ok';
+		return ageMarked(await claimsCol().findOne({ _id: claim._id })) ? 'age' : 'lost';
+	}
+
 	// A refund flag stamps refund_flagged_at and clears the watcher's mark, so the watcher
 	// reports what is owed now even when an earlier refund on the claim was already mailed.
 	const flagRefund = (set) => (set.needs_refund ? Object.assign({}, set, { refund_flagged_at: new Date(now()) }) : set);
@@ -520,6 +531,12 @@ function createSignupWithKeys(deps) {
 	async function release(claim, set = {}) {
 		await guarded(claim, { $set: Object.assign({ status: 'pending', updated_at: new Date(now()) }, flagRefund(set)),
 			$unset: Object.assign({ lease_until: '', lease_token: '' }, refundUnset(set)) });
+	}
+
+	// a claim marked for an age refund: give the lease back (the mark stays) and refuse
+	async function refuseMarked(claim) {
+		await release(claim);
+		return AGE_REFUSAL();
 	}
 
 	async function fail(claim, reason, set = {}) {
@@ -558,8 +575,14 @@ function createSignupWithKeys(deps) {
 			if (!holder) return 'username_taken';
 			if (holder.memo !== claim._id && !(await takeOverStaleName(names, holder, claim, t))) return 'username_taken';
 		}
-		// from here a broadcast may happen, so mark it (and renew the lease)
-		if (!(await guarded(claim, { $set: { broadcast_attempted: true, lease_until: new Date(t + CLAIM_LEASE_MS) } }))) return 'lease_lost';
+		// from here a broadcast may happen, so mark it (and renew the lease); a claim marked for an
+		// age refund meanwhile is not created (its name is freed if nothing went out before)
+		const guard = await guardedEligible(claim, { $set: { broadcast_attempted: true, lease_until: new Date(t + CLAIM_LEASE_MS) } });
+		if (guard === 'age') {
+			if (!attemptedBefore) await names.deleteOne({ _id: f.new_account, memo: claim._id });
+			return AGE_MARK;
+		}
+		if (guard !== 'ok') return 'lease_lost';
 		// staleness counts from the LAST broadcast, so a takeover can never race one that may still land
 		if (!(await names.updateOne({ _id: f.new_account, memo: claim._id }, { $set: { at: new Date(t) } })).matchedCount) return 'username_taken';
 		const out = await deps.createAccount(f.new_account, f.keys);
@@ -613,6 +636,22 @@ function createSignupWithKeys(deps) {
 			$set: { status: 'created', finalized_at: new Date(now()), updated_at: new Date(now()),
 				reward_amount: reward > 0 ? reward : 0, reward_pending: !rewardRecorded },
 			$unset: { lease_until: '', lease_token: '', expires_at: '' } });
+		await clearAgeMark(claim._id);
+	}
+
+	// The account was created before an age refund mark landed: the mark goes, so a delivered
+	// account is not refunded (other refunds owed on the claim stay flagged). Never throws.
+	async function clearAgeMark(memo) {
+		try {
+			const c = await claimsCol().findOne({ _id: memo, status: 'created' });
+			if (!ageMarked(c)) return;
+			const owed = (Array.isArray(c.extra_transfers) && c.extra_transfers.length > 0) || !!c.insufficient_trx_id;
+			await claimsCol().updateOne({ _id: memo, status: 'created', refund_reason: AGE_MARK },
+				{ $set: { needs_refund: owed }, $unset: Object.assign({ refund_reason: '', age_refund_trx: '' }, owed ? {} : { refund_flagged_at: '' }) });
+			log('signup: claim ' + memo + ' was created before its refund mark; mark cleared');
+		} catch (err) {
+			log('signup: refund mark not cleared on claim ' + memo + ' - ' + (err && err.message));
+		}
 	}
 
 	// Age assurance (18+): an under-18 submit for a PAID claim whose payment already arrived flags
@@ -626,12 +665,15 @@ function createSignupWithKeys(deps) {
 			const memo = signupMemo(parsed.fields);
 			if (parsed.fields.memo !== memo) return;
 			const claim = await claimsCol().findOne({ _id: memo, path: 'paid' });
-			if (!claim || claim.status === 'created' || claim.refund_reason === 'age_restricted') return;
+			if (!claim || claim.status === 'created' || ageMarked(claim)) return;
+			let owed = [];
 			if (!claim.payment_trx_id) {
 				await transfers().refresh();
-				if (!transfers().transfersFor(memo).length) return;
+				owed = transfers().transfersFor(memo).map((t) => t.trx_id);
+				if (!owed.length) return;
 			}
-			const set = flagRefund({ needs_refund: true, refund_reason: 'age_restricted', updated_at: new Date(now()) });
+			const set = flagRefund(Object.assign({ needs_refund: true, refund_reason: AGE_MARK, updated_at: new Date(now()) },
+				owed.length ? { age_refund_trx: owed } : {}));
 			await claimsCol().updateOne({ _id: memo, status: { $ne: 'created' } },
 				{ $set: set, $unset: Object.assign({ expires_at: '' }, refundUnset(set)) });
 			log('signup needs refund: claim ' + memo + ' (age_restricted)');
@@ -684,12 +726,14 @@ function createSignupWithKeys(deps) {
 		if (!existing || existing.path !== path) return { status: 400, body: { accountCreated: false, reason: 'memo_mismatch', retryable: false } };
 		if (existing.status === 'created') return reply('already_created', { accountCreated: true, paymentReceivedTx: existing.payment_trx_id || '', event_id: memo });
 		if (existing.status === 'failed') return reply(existing.failure_reason || 'creation_failed');
+		if (ageMarked(existing)) return AGE_REFUSAL();
 		if (existing.status === 'pending' && existing.last_checked_at && now() - existing.last_checked_at.getTime() < CLAIM_CHECK_INTERVAL_MS) {
 			return pending({ paymentReceivedTx: existing.payment_trx_id || '' });
 		}
 
 		const claim = await acquire(memo);
 		if (!claim) return pending(); // another request holds the lease
+		if (ageMarked(claim)) return refuseMarked(claim);
 		try {
 			if (path === 'paid') return await submitPaid(claim, f);
 			const token = typeof body.captcha_token === 'string' && body.captcha_token.length <= MAX_CAPTCHA_TOKEN_LEN ? body.captcha_token : '';
@@ -743,8 +787,10 @@ function createSignupWithKeys(deps) {
 					needs_refund: others.length > 0 || !!claim.insufficient_trx_id,
 					extra_transfers: others.map((t) => t.trx_id) };
 				const paid = newRefund ? flagRefund(set) : set;
-				const ok = await guarded(claim, { $set: paid, $unset: Object.assign({ expires_at: '' }, newRefund ? refundUnset(paid) : {}) });
-				if (!ok) return pending();
+				// not over an age refund mark set meanwhile (its needs_refund must stay)
+				const ok = await guardedEligible(claim, { $set: paid, $unset: Object.assign({ expires_at: '' }, newRefund ? refundUnset(paid) : {}) });
+				if (ok === 'age') return refuseMarked(claim);
+				if (ok !== 'ok') return pending();
 			} catch (err) {
 				if (err && err.code === 11000) return fail(claim, 'memo_mismatch');
 				throw err;
@@ -762,6 +808,7 @@ function createSignupWithKeys(deps) {
 			return reply('created', { accountCreated: true, paymentReceivedTx: payment.trx_id, event_id: claim._id });
 		}
 		if (outcome === 'lease_lost') return pending();
+		if (outcome === AGE_MARK) return refuseMarked(claim);
 		if (outcome === 'username_taken') return fail(claim, 'username_taken', { needs_refund: true });
 		if (outcome === 'invalid_username' || outcome === 'invalid_keys') return fail(claim, outcome, { needs_refund: true });
 		// no_account_token, node_down, creation_failed: nothing final, the app retries

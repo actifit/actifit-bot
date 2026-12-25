@@ -367,9 +367,8 @@ function validateArenaOp(op) {
  *          what "counts" even though anyone can post a raw custom_json.
  */
 // Age assurance (18+, age_gate.js): opts.isAgeRestricted(signer) -> true refuses a join, checkin or
-// challenge_create from that signer, with a generic reason (it is stored and logged next to
-// public trx ids). A lookup that throws fails the op's indexing (the tailer retries the
-// block), never lets it through.
+// challenge_create from that signer, with a generic reason. A lookup that throws fails the op's
+// indexing (the tailer retries the block), never lets it through.
 const NOT_ELIGIBLE = 'signer not eligible';
 async function ageRestricted(opts, signer) {
 	return typeof opts.isAgeRestricted === 'function' && !!(await opts.isAgeRestricted(signer));

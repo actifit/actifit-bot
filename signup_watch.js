@@ -3,8 +3,8 @@
  * device-key signup (signup_with_keys.js) needs a person.
  *
  * Each run collects:
- *   - refunds owed: claims flagged `needs_refund` (underpaid, extra transfers, or the name
- *     was taken after payment). Reported again whenever the claim is flagged again
+ *   - refunds owed: claims flagged `needs_refund` (underpaid, extra transfers, the name
+ *     was taken after payment, or refused for age assurance). Reported again whenever the claim is flagged again
  *     (`refund_flagged_at` changes), since what is owed may have grown;
  *   - paid but not created: a matched payment whose account still isn't created an hour
  *     after the payment was matched (no claimed token, node down, unknown outcome);
@@ -50,6 +50,7 @@ function fmtAmount(amount, currency) {
 function refundReason(c) {
 	const parts = [];
 	if (c.failure_reason) parts.push(c.failure_reason);
+	if (c.refund_reason) parts.push(c.refund_reason);
 	const extras = Array.isArray(c.extra_transfers) ? c.extra_transfers : [];
 	// after a top-up the underpayment is also an extra transfer: name it once
 	if (c.insufficient_trx_id && !extras.includes(c.insufficient_trx_id)) parts.push('underpaid in ' + c.insufficient_trx_id);
@@ -57,10 +58,14 @@ function refundReason(c) {
 	return parts.join('; ') || 'flagged';
 }
 
-/** Every transfer owed back on a flagged claim; the payment too once the signup failed. */
+/**
+ * Every transfer owed back on a flagged claim; the payment too once the signup failed or was
+ * refused for age assurance (18+), whose transfers may only be known from the index.
+ */
 function owedTrx(c) {
 	const ids = [c.insufficient_trx_id].concat(Array.isArray(c.extra_transfers) ? c.extra_transfers : []);
-	if (c.status === 'failed') ids.push(c.payment_trx_id);
+	if (c.status === 'failed' || c.refund_reason === 'age_restricted') ids.push(c.payment_trx_id);
+	if (c.refund_reason === 'age_restricted' && Array.isArray(c.age_refund_trx)) ids.push(...c.age_refund_trx);
 	return [...new Set(ids.filter(Boolean))];
 }
 
@@ -112,7 +117,9 @@ function createSignupWatch(deps) {
 	const refundSection = () => claimSection('Refunds owed', { needs_refund: true }, 'watch_refund_at', (c) => {
 		const before = owedTrx(c).filter((id) => (c.watch_refund_trx || []).includes(id));
 		return '@' + c.new_account + ' (' + c.status + ', ' + refundReason(c) + ')'
-			+ (c.payment_trx_id ? ', ' + paidText(c) : '') + ', memo ' + c._id
+			+ (c.payment_trx_id ? ', ' + paidText(c) : '')
+			+ (!c.payment_trx_id && Array.isArray(c.age_refund_trx) && c.age_refund_trx.length ? ', transfers ' + c.age_refund_trx.join(', ') : '')
+			+ ', memo ' + c._id
 			+ (before.length ? '. Already reported, check before refunding again: ' + before.join(', ') : '');
 	},
 	(c) => ({ refund_flagged_at: c.refund_flagged_at instanceof Date ? c.refund_flagged_at : { $exists: false } }),
@@ -139,7 +146,8 @@ function createSignupWatch(deps) {
 			const c = claims.get(t.memo);
 			// extra and underpaid transfers are already in the refunds section
 			return !!c && (c.payment_trx_id === t.trx_id || c.insufficient_trx_id === t.trx_id
-				|| (Array.isArray(c.extra_transfers) && c.extra_transfers.includes(t.trx_id)));
+				|| (Array.isArray(c.extra_transfers) && c.extra_transfers.includes(t.trx_id))
+				|| (Array.isArray(c.age_refund_trx) && c.age_refund_trx.includes(t.trx_id)));
 		};
 		const open = old.filter((t) => !accounted(t)).map((t) => Object.assign({ ref: t.trx_id + '/' + t.memo }, t));
 		if (!open.length) return null;

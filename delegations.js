@@ -100,6 +100,15 @@ async function ageRestrictedSet() {
 	return ageGate.enabledIn(config) ? ageGate.allFlagged(db) : new Set();
 }
 
+// The pending BSC bridge entries to process, oldest first. A flagged account's entries are held
+// (they stay pending, count only).
+async function bridgeEntriesToProcess() {
+	const entries = await db.collection('bsc_bridge_queue').find({status: 'pending'}).sort({'date': 1}).toArray();
+	const age = ageGate.skipRestricted(entries, await ageRestrictedSet());
+	if (age.skipped) console.log('BSC bridge: held ' + age.skipped + ' age-restricted entr(ies)');
+	return age.kept;
+}
+
 function payoutsPaused(job) {
 	if (process.env.NODE_ENV === 'test') return false;
 	if (JOB_PAUSED[job] !== false) {
@@ -241,11 +250,7 @@ async function processBSCTransfers(){
 		db = client.db(dbName)
 		
 		//fetch data of pending bridge items
-		let pendingBridgeEntries = await db.collection('bsc_bridge_queue').find({status: 'pending'}).sort({'date': 1}).toArray();
-		// age assurance (18+): flagged accounts are skipped (the entry stays pending), count only
-		const bridgeAge = ageGate.skipRestricted(pendingBridgeEntries, await ageRestrictedSet());
-		if (bridgeAge.skipped) console.log('BSC bridge: skipped ' + bridgeAge.skipped + ' age-restricted entr(ies)');
-		pendingBridgeEntries = bridgeAge.kept;
+		let pendingBridgeEntries = await bridgeEntriesToProcess();
 		console.log('found entries');
 		console.log(pendingBridgeEntries.length);
 		
@@ -401,10 +406,6 @@ async function processAfitAirdropHive(){
 			db = dbClient.db(dbName);
 			
 			let participants = await db.collection('user_wallet_address').find({chain: 'BSC'}).toArray();
-			// age assurance (18+): flagged accounts are skipped, count only
-			const airdropAge = ageGate.skipRestricted(participants, await ageRestrictedSet());
-			if (airdropAge.skipped) console.log('AFIT airdrop: skipped ' + airdropAge.skipped + ' age-restricted account(s)');
-			participants = airdropAge.kept;
 			console.log(participants.length);
 			let delay = 0;
 			for (let entry of participants) {
@@ -2382,6 +2383,7 @@ module.exports = {
 	upsertRewardTransaction,
 	chainBackedShares,
 	processSteemRewards,
+	bridgeEntriesToProcess,
 	ALT_BENEFICIARIES,
 	payoutsPaused,
 	JOB_PAUSED,

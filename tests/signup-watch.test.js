@@ -180,6 +180,17 @@ describe('signup watch: claims', () => {
 		expect(t.mails[0].body).toMatch(/@extra \(created, extra transfers trxE\)/);
 	});
 
+	test('an age refund mark names its reason and the payment owed, also when only the index saw it', async () => {
+		const t = setup();
+		t.addClaim(paidClaim({ new_account: 'paidkid', status: 'pending', needs_refund: true, refund_reason: 'age_restricted' }));
+		t.addClaim({ _id: MEMO_B, new_account: 'indexkid', status: 'pending', needs_refund: true, refund_reason: 'age_restricted', age_refund_trx: ['trxI'] });
+		await t.watch.run();
+		expect(t.mails[0].body).toMatch(/@paidkid \(pending, age_restricted\), paid 3\.000 HIVE from @payer in trx0/);
+		expect(t.mails[0].body).toMatch(/@indexkid \(pending, age_restricted\), transfers trxI, memo /);
+		expect(t.claims.docs.find((c) => c.new_account === 'paidkid').watch_refund_trx).toEqual(['trx0']);
+		expect(t.claims.docs.find((c) => c.new_account === 'indexkid').watch_refund_trx).toEqual(['trxI']);
+	});
+
 	test('names a topped-up underpayment once, as an extra transfer', async () => {
 		const t = setup();
 		t.addClaim(paidClaim({ new_account: 'topped', needs_refund: true, insufficient_trx_id: 'trxU', extra_transfers: ['trxU'] }));
