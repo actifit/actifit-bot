@@ -4335,10 +4335,11 @@ app.get('/confirmProdReceipt', checkHdrs, async function(req, res){
 	
 });
 
-// Age assurance (18+) on the public gadget and friend routes: checked only once the signed
-// transaction (or payment) is verified, and answered with what other refusals already answer,
-// so before that proof every account gets the same answer. true / false, or null when the
-// lookup failed (callers refuse).
+// Age assurance (18+) on the public gadget and friend routes. The refusal is answered only
+// once the signed transaction (or payment) is verified, with an answer the route already gives,
+// so before that proof every account gets the same answer. HIVE buys look the flag up before
+// the payment is verified, so a failed lookup is retryable there. true / false, or null when
+// the lookup failed (callers refuse).
 async function ageFlaggedSafe(user) {
 	try {
 		return !!(await ageGate.isFlagged(user));

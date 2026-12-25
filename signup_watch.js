@@ -120,6 +120,9 @@ function createSignupWatch(deps) {
 			+ (c.payment_trx_id ? ', ' + paidText(c) : '')
 			+ (!c.payment_trx_id && Array.isArray(c.age_refund_trx) && c.age_refund_trx.length ? ', transfers ' + c.age_refund_trx.join(', ') : '')
 			+ ', memo ' + c._id
+			// an age refund after a broadcast attempt the chain has not settled: the account may exist
+			+ (c.refund_reason === 'age_restricted' && c.broadcast_attempted === true && !c.chain_checked_at
+				? '. Broadcast attempted: check the chain before refunding' : '')
 			+ (before.length ? '. Already reported, check before refunding again: ' + before.join(', ') : '');
 	},
 	(c) => ({ refund_flagged_at: c.refund_flagged_at instanceof Date ? c.refund_flagged_at : { $exists: false } }),

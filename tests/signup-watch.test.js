@@ -191,6 +191,16 @@ describe('signup watch: claims', () => {
 		expect(t.claims.docs.find((c) => c.new_account === 'indexkid').watch_refund_trx).toEqual(['trxI']);
 	});
 
+	test('an age refund after a broadcast attempt asks for a chain check until the chain was checked', async () => {
+		const t = setup();
+		t.addClaim(paidClaim({ new_account: 'unsure', status: 'pending', needs_refund: true, refund_reason: 'age_restricted', broadcast_attempted: true }));
+		t.addClaim(paidClaim({ _id: MEMO_B, new_account: 'checked', status: 'pending', needs_refund: true, refund_reason: 'age_restricted',
+			broadcast_attempted: true, chain_checked_at: new Date(NOW) }));
+		await t.watch.run();
+		expect(t.mails[0].body).toMatch(/@unsure .*\. Broadcast attempted: check the chain before refunding/);
+		expect(t.mails[0].body).not.toMatch(/@checked [^\n]*check the chain/);
+	});
+
 	test('names a topped-up underpayment once, as an extra transfer', async () => {
 		const t = setup();
 		t.addClaim(paidClaim({ new_account: 'topped', needs_refund: true, insufficient_trx_id: 'trxU', extra_transfers: ['trxU'] }));
@@ -247,6 +257,16 @@ describe('signup watch: unmatched payments', () => {
 	test('waits an hour before calling a payment unmatched', async () => {
 		const t = setup();
 		t.chain.pay({ memo: MEMO_A, ageMs: UNMATCHED_AFTER_MS - 60 * 1000 });
+		const r = await t.watch.run();
+		expect(r.mailed).toBe(false);
+		expect(t.mails).toHaveLength(0);
+	});
+
+	test('transfers owed back on an age-marked claim are not unmatched', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A }); // trx0, known only from the index
+		t.addClaim({ _id: MEMO_A, new_account: 'indexkid', status: 'pending', needs_refund: true, refund_reason: 'age_restricted',
+			age_refund_trx: ['trx0'], watch_refund_at: new Date(NOW) });
 		const r = await t.watch.run();
 		expect(r.mailed).toBe(false);
 		expect(t.mails).toHaveLength(0);

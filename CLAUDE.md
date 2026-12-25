@@ -368,8 +368,8 @@ by hand (delete the row; other processes see it within the 60s cache). Lookups a
 in-process; flagging updates that process's cache at once.
 
 Also refused / skipped for a flagged account. Public routes answer the same for every account
-until the signed transaction or payment is verified; only then is the flag checked, and the
-refusal reuses an existing answer of that route.
+until the signed transaction or payment is verified; a refusal is answered only after that
+proof, with an answer the route already gives.
 - gadget buys (AFIT and HIVE; a refused HIVE payment is recorded for a refund, with an internal
   reason for support). `/productBuyCheck` has no age rule.
 - gadget activation by a flagged owner. The friend (benefic) is not checked: a flagged account
@@ -386,8 +386,11 @@ refusal reuses an existing answer of that route.
 - paid signup: a refused submit for a PAID claim whose payment arrived marks that claim for a
   refund (`refund_reason: 'age_restricted'`, read-only lookup, no claim is ever created). A
   marked claim is never created, also on a later submit or while another request holds its
-  lease; if the account was already created, finalize clears the mark. signup_watch.js lists
-  it under refunds owed.
+  lease. When a broadcast was already attempted, the chain decides first (the check create()
+  runs after an attempt): if the account is ours the claim is finished without any reward or
+  delegation, the mark is cleared and the account is flagged; if the chain cannot be read the
+  refund stands and signup_watch.js asks for a check by hand. Transfers arriving later for a
+  marked claim are added to the refund owed. signup_watch.js lists these under refunds owed.
 - delegations.js reward runs: the daily delegator AFIT, the weekly HIVE/HBD file, the AFIT ->
   H-E move, the gadget buy prize draw, the AFITX airdrop and the BSC bridge queue (a flagged
   account's entries are held: they stay pending).
