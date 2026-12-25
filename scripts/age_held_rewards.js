@@ -13,6 +13,7 @@ const { parseArgs, printHeld, main } = require('./age_support');
 
 async function run(db, args, print = console.log) {
 	const a = parseArgs(args);
+	if (a.error) print('error: ' + a.error);
 	const usage = 'usage: node scripts/age_held_rewards.js <account> [--mark-paid <id> --by <name>]';
 	if (!a.account) { print(usage); return 2; }
 	if (a.markPaid) {

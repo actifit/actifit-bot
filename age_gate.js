@@ -106,6 +106,9 @@ function resetCache() {
 
 // ---- storage ------------------------------------------------------------------------------
 
+// a flag set again drops the previous clear, so a row never reads as flagged and cleared at once
+const CLEARED_FIELDS = { cleared_at: '', cleared_by: '', cleared_source: '' };
+
 /**
  * Mark an account under 18. Keeps the first seen_at of a standing flag; a cleared row is
  * flagged again as a new app signal. Answers whether a row was written.
@@ -115,7 +118,7 @@ async function flag(db, user, { now = Date.now } = {}) {
 	if (!u) return false;
 	await db.collection(COLLECTION).updateOne(
 		{ _id: u, under18: false },
-		{ $set: { under18: true, seen_at: new Date(now()).toISOString(), source: SOURCE } });
+		{ $set: { under18: true, seen_at: new Date(now()).toISOString(), source: SOURCE }, $unset: CLEARED_FIELDS });
 	await db.collection(COLLECTION).updateOne(
 		{ _id: u },
 		{ $set: { under18: true }, $setOnInsert: { seen_at: new Date(now()).toISOString(), source: SOURCE } },
@@ -166,7 +169,7 @@ async function supportFlag(db, user, { by, now = Date.now } = {}) {
 	if (!u || typeof by !== 'string' || !by) return false;
 	const at = new Date(now()).toISOString();
 	await db.collection(COLLECTION).updateOne({ _id: u },
-		{ $set: { under18: true, source: SUPPORT_SOURCE, flagged_by: by, flagged_at: at }, $setOnInsert: { seen_at: at } },
+		{ $set: { under18: true, source: SUPPORT_SOURCE, flagged_by: by, flagged_at: at }, $setOnInsert: { seen_at: at }, $unset: CLEARED_FIELDS },
 		{ upsert: true });
 	remember(u, true, now());
 	await db.collection('user_login_token').deleteMany({ user: u });

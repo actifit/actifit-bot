@@ -169,6 +169,19 @@ const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [
 		expect(await flagged('victim')).toBe(0);
 	});
 
+	test('/loginAuth: a malformed or non-string username is refused before any lookup (as /loginVerify)', async () => {
+		const before = await db.collection('age_restrictions').countDocuments({});
+		for (const username of ['Bad Name', 'UPPER', { $ne: null }, ['kidauth'], 'a']) {
+			// its own client IP, so these calls do not use up the other tests' login rate limit
+			const r = await request(app).post('/loginAuth').set('X-Forwarded-For', '203.0.113.9')
+				.send({ username, ppkey: KEY.toString(), age_bracket: 'under_13' });
+			expect(r.status).toBe(400);
+			// objects are already answered 400 by the body sanitiser; strings reach the new check
+			if (typeof username === 'string') expect(r.body).toEqual({ success: false, message: 'Authentication failed! Please check the request' });
+		}
+		expect(await db.collection('age_restrictions').countDocuments({})).toBe(before);
+	});
+
 	test('/loginAuth: 18_plus, junk or no signal logs in as before', async () => {
 		for (const age_bracket of ['18_plus', 'what', undefined]) {
 			const r = await loginAuth('adultauth', age_bracket === undefined ? {} : { age_bracket });

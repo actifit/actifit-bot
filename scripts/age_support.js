@@ -6,15 +6,38 @@
 
 const ageGate = require('../age_gate');
 
-/** {account, by, dryRun, markPaid} from argv (after the script name). */
+/** A support name for --by: letters, digits, '.', '_' and '-', 1 to 32 characters. */
+const BY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+
+/**
+ * {account, by, dryRun, markPaid, error} from argv (after the script name). Strict, so a typo
+ * never acts: an unknown option, a missing or '--' value, a bad --by, or anything but exactly
+ * one valid account name sets `error` (and the scripts then do nothing).
+ */
 function parseArgs(args) {
-	const out = { account: null, by: null, dryRun: false, markPaid: null };
-	for (let i = 0; i < args.length; i++) {
-		const a = args[i];
-		if (a === '--by') out.by = args[++i] || null;
-		else if (a === '--mark-paid') out.markPaid = args[++i] || null;
-		else if (a === '--dry-run') out.dryRun = true;
-		else if (!out.account && !a.startsWith('--')) out.account = ageGate.accountKey(a);
+	const empty = { account: null, by: null, dryRun: false, markPaid: null, error: null };
+	const out = { ...empty };
+	const positional = [];
+	const value = (i, name) => {
+		const v = args[i];
+		if (typeof v !== 'string' || v === '' || v.startsWith('--')) throw new Error(name + ' needs a value');
+		return v;
+	};
+	try {
+		for (let i = 0; i < args.length; i++) {
+			const a = args[i];
+			if (a === '--by') out.by = value(++i, '--by');
+			else if (a === '--mark-paid') out.markPaid = value(++i, '--mark-paid');
+			else if (a === '--dry-run') out.dryRun = true;
+			else if (a.startsWith('--')) throw new Error('unknown option ' + a);
+			else positional.push(a);
+		}
+		if (out.by !== null && !BY_RE.test(out.by)) throw new Error('--by must be a simple name');
+		if (positional.length !== 1) throw new Error('give exactly one account');
+		out.account = ageGate.accountKey(positional[0]);
+		if (!out.account) throw new Error('not a valid account name');
+	} catch (e) {
+		return { ...empty, error: e.message };
 	}
 	return out;
 }

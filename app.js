@@ -3042,6 +3042,10 @@ app.post('/loginAuth', loginRateLimit, async function (req, res) {
 	if (req.body && req.body.ppkey){
 		ppkey = req.body.ppkey;
 	}
+	// same username rule as /loginVerify: a non-string or malformed name never reaches the DB or the chain
+	if (username !== null && !loginChallenge.validUsername(username)) {
+		return res.status(400).send({ success: false, message: 'Authentication failed! Please check the request' });
+	}
     
 	let result = await db.collection('deleted_accounts').findOne({user: username});
 		if (!result){

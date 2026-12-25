@@ -240,12 +240,16 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			t = T + 60000;
 			expect(await gate.loginRefused('again', { age_bracket: 'under_13' })).toBe(true);
 			expect(await row('again')).toMatchObject({ under18: true, source: 'app_signal', seen_at: new Date(T + 60000).toISOString() });
+			const noClear = (r) => ['cleared_at', 'cleared_by', 'cleared_source'].filter((k) => k in r);
+			expect(noClear(await row('again'))).toEqual([]); // the previous clear is dropped
 			// and after a support clear too
 			await ag.clearFlag(db, 'again', { by: 'helper', source: ag.SUPPORT_SOURCE });
 			await ag.supportFlag(db, 'again', { by: 'helper' });
+			expect(noClear(await row('again'))).toEqual([]);
 			await ag.clearFlag(db, 'again', { by: 'helper', source: ag.SUPPORT_SOURCE });
 			await ag.flag(db, 'again');
 			expect((await row('again')).source).toBe('app_signal');
+			expect(noClear(await row('again'))).toEqual([]);
 		});
 
 		test('gate off: 18_plus clears nothing', async () => {
@@ -350,6 +354,23 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			expect(await row('kid')).toMatchObject({ under18: true, source: 'support', flagged_by: 'helper' });
 		});
 
+		test('age_flag.js warns (and still flags) an account Actifit has never seen', async () => {
+			let p = out();
+			expect(await ageFlag.run(db, ['nobodyhere', '--by', 'helper'], p)).toBe(0);
+			expect(p.lines[0]).toMatch(/^warning: @nobodyhere has never used Actifit/);
+			expect((await row('nobodyhere')).under18).toBe(true);
+			for (const [col, doc] of [['user_tokens', { _id: 'hasbal', tokens: 1 }], ['user_login_token', { user: 'hassess', token_hash: 'x' }]]) {
+				await db.collection(col).insertOne(doc);
+				const name = doc.user || doc._id;
+				p = out();
+				expect(await ageFlag.run(db, [name, '--by', 'helper'], p)).toBe(0);
+				expect(p.lines.join('\n')).not.toMatch(/warning/);
+			}
+			p = out(); // already has an age record
+			expect(await ageFlag.run(db, ['nobodyhere', '--by', 'helper'], p)).toBe(0);
+			expect(p.lines.join('\n')).not.toMatch(/warning/);
+		});
+
 		test('age_clear.js: --dry-run changes nothing; a clear keeps the record and prints the held rewards and the app storage note', async () => {
 			await ag.flag(db, 'kid');
 			await ag.holdReward(db, { id: 'arena_prize:c1:kid', user: 'kid', kind: 'arena_prize', amount: 100, currency: 'AFIT', ref: { challenge_id: 'c1', rank: 1 } });
@@ -393,6 +414,39 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			expect(p.lines.join('\n')).toMatch(/k1 {2}ad_reward {2}2 AFIT {2}paid/);
 			expect((await db.collection(ag.HELD_COLLECTION).findOne({ _id: 'a1' })).status).toBe('held');
 			expect(await ageHeld.run(db, [], out())).toBe(2);
+		});
+
+		test('parseArgs is strict: a typo never acts', async () => {
+			const { parseArgs } = require('../scripts/age_support');
+			expect(parseArgs(['@Kid', '--by', 'help.er_1'])).toMatchObject({ account: 'kid', by: 'help.er_1', error: null });
+			for (const bad of [
+				['kid', '--by', 'helper', '--dryrun'], // mistyped --dry-run
+				['kid', '--by', 'helper', '--dry_run'],
+				['kid', '--by', '--dry-run'], // option where a value belongs
+				['kid', '--by'],
+				['kid', '--mark-paid', '--by', 'helper'],
+				['kid', '--mark-paid', '--dry-run', '--by', 'helper'], // an option is never taken as the item id
+				['Bad Name!', 'kid', '--by', 'helper'], // a bad name never falls through to the next one
+				['kid', 'other', '--by', 'helper'],
+				['--by', 'helper'],
+				['kid', '--by', 'a b'],
+				['kid', '--by', '-x'],
+				['kid', '--by', 'x'.repeat(33)],
+				['kid', '--by', 'helper;rm'],
+			]) {
+				const a = parseArgs(bad);
+				expect(a.error).toBeTruthy();
+				expect(a.account).toBeNull();
+			}
+			// and the scripts then change nothing
+			await ag.flag(db, 'kid');
+			const before = await row('kid');
+			const p = out();
+			expect(await ageClear.run(db, ['kid', '--by', 'helper', '--dryrun'], p)).toBe(2);
+			expect(p.lines[0]).toMatch(/^error: unknown option --dryrun/);
+			expect(await row('kid')).toEqual(before);
+			expect(await ageFlag.run(db, ['Bad Name!', 'other', '--by', 'helper'], out())).toBe(2);
+			expect(await row('other')).toBeNull();
 		});
 	});
 

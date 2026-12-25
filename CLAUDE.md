@@ -384,6 +384,11 @@ Support (scripts, read `config.json` at run time; no HTTP route):
 - `node scripts/age_held_rewards.js <account> [--mark-paid <id> --by <name>]`: lists the held
   rewards; `--mark-paid` marks one paid by hand (refused while the account is flagged). Nothing
   is paid automatically.
+- The three scripts refuse to act on an unknown option, an option where a value belongs, a
+  `--by` that is not a simple name (letters, digits, `.`, `_`, `-`, up to 32) or anything but
+  exactly one valid account. `age_flag.js` warns (and still flags) an account with no balance,
+  session or age record. A flag set again (app or support) drops the previous `cleared_*` fields.
+  `scripts/backfill_delegation_rewards.js --apply` records the held items first, as the daily job.
 
 Also refused / skipped for a flagged account. Public routes answer the same for every account
 until the signed transaction or payment is verified; a refusal is answered only after that
