@@ -383,15 +383,16 @@ proof, with an answer the route already gives.
 - settlement: flagged users left out of the settle (no place, prize or badge), matched by
   `accountKey`; only `participants_kind: 'user'` challenges are filtered.
 - Spotlight, Sleigh Bell and Spotlight Star (like a banned account).
-- paid signup: a refused submit for an existing PAID claim whose payment was seen sets only
+- paid signup: a refused submit for an existing PAID claim (paid or not yet) sets only
   `age_refused_at` on it (first time kept; read-only lookup, no claim is ever created). Such a
   claim is never created: every later submit is refused, checked before the lease and again
   right before the broadcast. If the mark lands while a broadcast is already in flight, the
   signup finishes, the new account is flagged, and no signup reward, referrer reward or
   delegation follows (one check, in finalize). Refunds are decided by support:
-  signup_watch.js lists marked claims that are not created under refunds owed (payment, or the
-  memo's transfers from the index), noting a chain check when a broadcast was attempted, and
-  lists a created one once (no refund, account flagged).
+  signup_watch.js lists marked claims that are not created under refunds owed once a payment
+  exists (the recorded one, or the memo's transfers from the index; one with no payment is not
+  listed and expires like any unpaid claim), noting a chain check when a broadcast was
+  attempted, and lists a created one once (no refund, account flagged).
 - delegations.js reward runs: the daily delegator AFIT, the weekly HIVE/HBD file, the AFIT ->
   H-E move, the gadget buy prize draw, the AFITX airdrop and the BSC bridge queue (a flagged
   account's entries are held: they stay pending).

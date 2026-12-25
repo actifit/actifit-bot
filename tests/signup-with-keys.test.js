@@ -1467,13 +1467,25 @@ describe('age assurance (18+): a paid claim refused for age is never created', (
 		expect(claimOf(base()).age_refused_at).toBeInstanceOf(Date);
 	});
 
-	it('an unpaid claim, a missing claim, other details or a promo claim get no mark', async () => {
+	it('an unpaid claim is marked too, without reading the chain, and is never created once paid', async () => {
 		await submit(base());
-		const before = JSON.stringify(claimOf(base()));
+		const before = claimOf(base());
 		later();
+		const hive = deps.hiveCall;
+		const calls = [];
+		deps.hiveCall = async (m, p) => { calls.push(m); return hive(m, p); };
 		expect((await submit(kid())).body).toEqual(REFUSED);
-		expect(JSON.stringify(claimOf(base()))).toBe(before);
-		db.cols.signup_claims.docs.length = 0;
+		expect(calls).toEqual([]);
+		const { age_refused_at: at, ...rest } = claimOf(base());
+		expect(at).toBeInstanceOf(Date);
+		expect(rest).toEqual(before);
+		pay({ memo: memoOf(base()) });
+		later();
+		expect((await submit(base())).body).toEqual(REFUSED);
+		expect(created).toHaveLength(0);
+	});
+
+	it('a missing claim, other details or a promo claim get no mark', async () => {
 		pay({ memo: memoOf(base()) });
 		later();
 		expect((await submit(kid())).body).toEqual(REFUSED);

@@ -257,6 +257,27 @@ describe('signup watch: age refusals (18+)', () => {
 		expect(t.mails[1].body).toMatch(/from @again/);
 	});
 
+	test('a refused claim with no payment is not listed; a payment arriving later is listed once', async () => {
+		const t = setup();
+		t.addClaim({ _id: MEMO_A, new_account: 'unpaidkid', status: 'pending', age_refused_at: new Date(NOW), broadcast_attempted: true });
+		t.addClaim({ _id: MEMO_B, new_account: 'quietkid', status: 'pending', age_refused_at: new Date(NOW) });
+		const r = await t.watch.run();
+		expect(r.mailed).toBe(false);
+		expect(t.claims.docs.every((c) => c.watch_age_at === undefined)).toBe(true);
+		t.chain.pay({ memo: MEMO_A, from: 'latepayer' }); // trx0
+		t.chain.pay({ memo: MEMO_B, from: 'quietpayer' }); // trx1
+		t.deps.clock += 10 * 60 * 1000; // the next scheduled run
+		await t.watch.run();
+		expect(t.mails).toHaveLength(1);
+		expect(t.mails[0].subject).toMatch(/refunds owed \(age refusal\): 2/);
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
+		expect(t.mails[0].body).toContain('@unpaidkid (pending), 3.000 HIVE from @latepayer in trx0, memo ' + MEMO_A + '. ' + NOTE);
+		expect(t.mails[0].body).toMatch(/@quietkid \(pending\), 3\.000 HIVE from @quietpayer in trx1, memo signup:b+\n/);
+		t.deps.clock += 10 * 60 * 1000;
+		await t.watch.run();
+		expect(t.mails).toHaveLength(1); // listed once
+	});
+
 	test('a claim created after an age refusal is listed once, with no refund', async () => {
 		const t = setup();
 		t.chain.pay({ memo: MEMO_A });

@@ -38,8 +38,8 @@
  *
  * Age assurance (18+): an under-18 `age_bracket` in the quote or submit body is refused first
  * (403 {accountCreated: false, reason: 'age_restricted', retryable: false}), via `deps.ageGate`.
- * A paid claim (with its payment seen) that gets such a submit is marked `age_refused_at`: it
- * is never created after that, and support decides its refund (signup_watch.js).
+ * An existing paid claim that gets such a submit is marked `age_refused_at`: it is never
+ * created after that, and support decides any refund (signup_watch.js).
  *
  * Load-time safe: requires only node built-ins and recaptcha.js. Every external effect comes in via `deps`,
  * so the routes can be tested on a bare Express app.
@@ -450,9 +450,9 @@ function createSignupWithKeys(deps) {
 	const AGE_REFUSAL = () => ({ status: 403, body: { accountCreated: false, reason: 'age_restricted', retryable: false } });
 	const AGE_OUTCOME = 'age_restricted';
 
-	// An under-18 submit for an existing PAID claim whose payment was seen marks it
-	// `age_refused_at` (the first time only); nothing else on the claim changes. The claim is
-	// only looked up (none is created) and must match the submitted details. Never throws.
+	// An under-18 submit for an existing PAID claim marks it `age_refused_at` (the first time
+	// only); nothing else on the claim changes. The claim is only looked up (none is created) and
+	// must match the submitted details. Never throws.
 	async function markAgeRefused(body) {
 		try {
 			const parsed = parseSignupRequest(body, deps);
@@ -461,10 +461,6 @@ function createSignupWithKeys(deps) {
 			if (parsed.fields.memo !== memo) return;
 			const claim = await claimsCol().findOne({ _id: memo, path: 'paid' });
 			if (!claim || claim.status === 'created' || claim.age_refused_at) return;
-			if (!claim.payment_trx_id) {
-				await transfers().refresh();
-				if (!transfers().transfersFor(memo).length) return; // not paid: nothing to refund
-			}
 			await claimsCol().updateOne({ _id: memo, age_refused_at: { $exists: false } }, { $set: { age_refused_at: new Date(now()) } });
 			log('signup: claim ' + memo + ' refused (age assurance)');
 		} catch (err) {
