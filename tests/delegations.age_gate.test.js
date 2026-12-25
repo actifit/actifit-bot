@@ -120,7 +120,9 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		const gated = await run();
 		expect(all.map((r) => r.user).sort()).toEqual(['alice', 'bob', 'kid']);
 		expect(all.find((r) => r.user === 'alice').steem).toBeGreaterThan(0);
-		expect(gated).toEqual(all.filter((r) => r.user !== 'kid'));
+		const byUser = (a, b) => a.user.localeCompare(b.user);
+		// row order varies between runs (equal amounts): compare sorted by user
+		expect([...gated].sort(byUser)).toEqual(all.filter((r) => r.user !== 'kid').sort(byUser));
 		expect(logs).toContain('weekly file: skipped 1 age-restricted account(s)');
 		// what kid would have been paid is held (HIVE and HBD), once across reruns
 		const kid = all.find((r) => r.user === 'kid');
