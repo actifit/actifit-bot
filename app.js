@@ -5664,24 +5664,26 @@ function friendshipFilter(user1, user2){
 }
 
 // Age assurance (18+) for a friend request or acceptance, after the signed transaction is
-// verified: a flagged signer (userA) is refused with the routes' usual failure answer
-// ({status: 'error'}, 200), as is a failed lookup. userB goes through the usual path (a
-// flagged account has no session). Cancel and drop stay allowed. An answer to send, or null.
-async function friendAgeRefusal(userA) {
-	return (await ageFlaggedSafe(userA)) === false ? null : ({status: 'error'});
+// verified: a flagged signer (userA) is refused with the route's own failure answer for a
+// transaction that does not verify (`failure`, 200), as is a failed lookup. userB goes through
+// the usual path (a flagged account has no session). Cancel and drop stay allowed. An answer
+// to send, or null.
+async function friendAgeRefusal(userA, failure) {
+	return (await ageFlaggedSafe(userA)) === false ? null : failure;
 }
 
 async function performAddFriendTrx(req){
 	//ensure proper transaction
 	let ver_trx = await utils.verifyFriendTransaction(req.params.userA, req.params.userB, 'add-friend-request', req.params.blockNo, req.params.trxID, req.params.bchain, db);
+	const verifyFailed = {status: 'error'};
 	if (!ver_trx){
-		return ({status: 'error'});
+		return verifyFailed;
 	}
 	const userA = req.params.userA, userB = req.params.userB;
 	if (userA === userB){
 		return ({status: 'error', message: 'You cannot send a friend request to yourself'});
 	}
-	const ageRefusal = await friendAgeRefusal(userA);
+	const ageRefusal = await friendAgeRefusal(userA, verifyFailed);
 	if (ageRefusal) return ageRefusal;
 	try{
 		if (await db.collection('friends').findOne(friendshipFilter(userA, userB))){
@@ -5858,10 +5860,11 @@ async function performAcceptFriendTrx(req) {
             db
         );
 
+        const verifyFailed = { status: 'error', message: 'Transaction verification failed' };
         if (!ver_trx) {
-            return { status: 'error', message: 'Transaction verification failed' };
+            return verifyFailed;
         }
-        const ageRefusal = await friendAgeRefusal(req.params.userA);
+        const ageRefusal = await friendAgeRefusal(req.params.userA, verifyFailed);
         if (ageRefusal) return ageRefusal;
 
         // 2. Only a pending request that userB sent to userA (the signer) can be

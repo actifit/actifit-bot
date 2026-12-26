@@ -413,9 +413,10 @@ proof, with an answer the route already gives.
 - gadget activation by a flagged owner. The friend (benefic) is not checked: a flagged account
   has no session and its payouts are skipped.
 - friend requests and acceptances signed by a flagged account (`/addFriend*`, `/acceptFriend*`;
-  cancel and drop stay allowed): answered `200 {status: 'error'}`, the routes' usual failure
-  answer (no session is involved, so no `age_restricted`). The other side is not checked, for
-  the same reason.
+  cancel and drop stay allowed), and a failed lookup: answered exactly as the route answers a
+  transaction that does not verify (`/addFriend*` `200 {status: 'error'}`, `/acceptFriend*`
+  `200 {status: 'error', message: 'Transaction verification failed'}`; no session is involved, so
+  no `age_restricted`). The other side is not checked, for the same reason.
 - web vote/edit/comment AFIT rewards, ad rewards (`/ssv-verify`; a failed lookup puts the
   intent back for a retry), earned-code redemption of a flagged owner.
 - the Arena tailer: `join`, `checkin`, `challenge_create` (`arena.NOT_ELIGIBLE`, after the
@@ -460,9 +461,11 @@ held if it would really have been paid.
 A reward is never both paid and held (`age_gate.paidInLedger` reads each payout's own record):
 - nothing is held that its payout record shows paid already (`user_gadgets.reward_key`, the
   day's `Delegation` / `Delegation On Behalf` row of that delegator, the day's ad reward row, the
-  day's web reward row). The weekly HIVE/HBD file is paid by hand from the file of a local run,
-  so being listed in the file the bot wrote is not a payment: such an item is still held, with
-  `note: 'listed in the weekly file of <day> (<file>); check that file before paying'`;
+  day's web reward row). api2 and the local checkout both write `HIVErewards<day>.json`, with
+  different contents, and only the local run's file is paid by hand, so being listed in a file an
+  earlier run wrote is not a payment: such an item is still held, with `note: 'listed by an
+  earlier run in <file> on <day> (host <host>); pay unless the file that was actually PAID (the
+  local run's) contains them'`;
 - a held item owns its payout: while it exists (any status) the automatic run never pays that
   reward (the Sleigh Bell / Spotlight Star copy is not granted, the daily row and the weekly
   file line are left out, the ad reward answers "already rewarded", the web reward is not
@@ -470,12 +473,16 @@ A reward is never both paid and held (`age_gate.paidInLedger` reads each payout'
   row), then marks it paid;
 - `--mark-paid` (`markHeldPaid`) is refused when the payout record shows it paid automatically.
 The weekly HIVE/HBD file's record is `weekly_reward_payees` `{_id: '<chain>:<week Monday>:<delegator>',
-chain, week, user, orig_account, steem, sbd, file, listed_at}`, written just before the file (first
-listing kept); it only feeds that note. A held write in the daily delegation run and the weekly
+chain, week, user, orig_account, steem, sbd, file, host, listed_at}` (`host`: `os.hostname()` of the
+machine that ran it), written just before the file (first listing kept); it only feeds that note. A held write in the daily delegation run and the weekly
 file, and the `weekly_reward_payees` write, are tried 3 times before the run stops (nothing paid,
-no file; the rerun does both). The weekly run refuses a start that is not a Monday (UTC). Each
-run writes a new file: an earlier file of the same day is never replaced
-(`HIVErewards<day>.json`, then `HIVErewards<day>-2.json`, ...), and a failed write fails the run.
+no file; the rerun does both). The weekly run refuses a start that is not a Monday (UTC), saying
+to run again on Monday after 00:00 UTC. Each run writes a new file: an earlier file of the same
+day is never replaced (`HIVErewards<day>.json`, then `HIVErewards<day>-2.json`, ...; a warning
+names the earlier file, and a name taken between the check and the write moves to the next free
+one, up to 50, the run's records following it), and a failed write fails the run. Pay only the
+file named in the run's last `fileName:` line. A failed daily AFIT run is logged at once and does
+not stop the Monday file; when both fail, the run's error names both.
 The HIVE and HBD items of one delegator are written together; a delegator left out with only one
 of them held gets the other held too.
 - `delegation_reward:<chain>:<day>:<delegator>` (daily AFIT, written with the run's rows, not in
@@ -500,6 +507,7 @@ Spotlight Star 14 days), leaving the held items marked held. After such a rollba
 the weekly files) by hand before marking anything paid. Do not deploy (or roll back) between the
 two Monday runs (api2 writes the weekly file at 08:00 UTC, then the local `npm run delegate`
 writes the file that is paid), and update the local checkout at the same time as the servers.
+Every push to master deploys, so this also means: do not merge to master between those two runs.
 
 Lookups: checkHdrs and the routes above use that cache; login always reads the DB fresh. A
 failed lookup refuses (retryable where the route has a retry path).

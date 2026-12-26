@@ -500,20 +500,57 @@ const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [
 			expect(notes.filter((_, i) => i % 2 === 0)).toEqual(notes.filter((_, i) => i % 2 === 1));
 		});
 
-		test('friend add/accept: a flagged signer is refused with the routes\' usual failure answer (200 {status: error})', async () => {
-			verifyFriend.mockImplementation(async () => true);
-			const kidAdd = await get('/addFriend/kidpub/adultfriend/1/trx16/HIVE');
-			expect(kidAdd.status).toBe(200);
-			expect(kidAdd.body).toEqual({ status: 'error' });
-			await db.collection('user_requests').insertOne({ initiator: 'adultfriend', target: 'kidpub', request: 'friendship', status: 'pending', date: new Date() });
-			const kidAccept = await get('/acceptFriend/kidpub/adultfriend/1/trx17/HIVE');
-			expect(kidAccept.status).toBe(200);
-			expect(kidAccept.body).toEqual({ status: 'error' });
-			// the same answer as a transaction that does not verify
+		// each route's own answer for a transaction that does not verify (status and raw body)
+		const verifyFailure = async (p) => {
 			verifyFriend.mockImplementation(async () => false);
-			expect((await get('/addFriend/adultpub/adultfriend/1/trx18/HIVE')).body).toEqual(kidAdd.body);
+			const r = await get(p);
+			verifyFriend.mockImplementation(async () => true);
+			return r;
+		};
+		const sameRaw = (a, b) => {
+			expect(a.status).toBe(b.status);
+			expect(a.text).toBe(b.text);
+		};
+
+		test('friend add/accept: a flagged signer gets the route\'s own answer for a transaction that does not verify', async () => {
+			const addFail = await verifyFailure('/addFriend/adultpub/adultfriend/1/trx18/HIVE');
+			const acceptFail = await verifyFailure('/acceptFriend/adultpub/adultfriend/1/trx19/HIVE');
+			expect(addFail.status).toBe(200);
+			expect(addFail.body).toEqual({ status: 'error' });
+			expect(acceptFail.status).toBe(200);
+			expect(acceptFail.body).toEqual({ status: 'error', message: 'Transaction verification failed' });
+			verifyFriend.mockImplementation(async () => true);
+			sameRaw(await get('/addFriend/kidpub/adultfriend/1/trx16/HIVE'), addFail);
+			await db.collection('user_requests').insertOne({ initiator: 'adultfriend', target: 'kidpub', request: 'friendship', status: 'pending', date: new Date() });
+			sameRaw(await get('/acceptFriend/kidpub/adultfriend/1/trx17/HIVE'), acceptFail);
 			expect(await db.collection('user_requests').countDocuments({ status: 'pending' })).toBe(1);
 			expect(await db.collection('friends').countDocuments({})).toBe(0);
+		});
+
+		test('friend add/accept: a failed lookup gets the same answer; a flag written after the cache said "not flagged" is seen', async () => {
+			const addFail = await verifyFailure('/addFriend/adultpub/adultfriend/1/trx20/HIVE');
+			const acceptFail = await verifyFailure('/acceptFriend/adultpub/adultfriend/1/trx21/HIVE');
+			await db.collection('user_requests').insertOne({ initiator: 'adultfriend', target: 'adultpub', request: 'friendship', status: 'pending', date: new Date() });
+			const { Collection } = jest.requireActual('mongodb');
+			const orig = Collection.prototype.findOne;
+			const spy = jest.spyOn(Collection.prototype, 'findOne').mockImplementation(function (...args) {
+				if (this.collectionName === 'age_restrictions') return Promise.reject(new Error('db down'));
+				return orig.apply(this, args);
+			});
+			try {
+				sameRaw(await get('/addFriend/adultpub/adultfriend/1/trx22/HIVE'), addFail);
+				sameRaw(await get('/acceptFriend/adultpub/adultfriend/1/trx23/HIVE'), acceptFail);
+			} finally {
+				spy.mockRestore();
+			}
+			expect(await db.collection('user_requests').countDocuments({ status: 'pending' })).toBe(1);
+			expect(await db.collection('friends').countDocuments({})).toBe(0);
+			// the cache says "not flagged", then another process flags the account
+			expect(await ageGate.isFlagged(db, 'adultpub2')).toBe(false);
+			await db.collection('age_restrictions').insertOne({ _id: 'adultpub2', under18: true, seen_at: new Date().toISOString(), source: 'app_signal' });
+			sameRaw(await get('/addFriend/adultpub2/adultfriend/1/trx24/HIVE'), addFail);
+			await db.collection('user_requests').insertOne({ initiator: 'adultfriend', target: 'adultpub2', request: 'friendship', status: 'pending', date: new Date() });
+			sameRaw(await get('/acceptFriend/adultpub2/adultfriend/1/trx25/HIVE'), acceptFail);
 		});
 
 		test('HIVE buys (single and multi): a flagged buyer is refused after payment, recorded for a refund', async () => {

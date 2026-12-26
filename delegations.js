@@ -26,6 +26,7 @@ const hive_history_limit = 1000;
 const { Web3 } = require('web3');
 
 let fs = require('fs');
+const os = require('os');
 let jsonFile = "./AFIT_abi.json";
 
 let parsed= JSON.parse(fs.readFileSync(jsonFile));
@@ -105,6 +106,8 @@ async function ageRestrictedSet() {
 // a held item's write (and the weekly file's record) is tried a few times before the run gives
 // up (and pays nothing)
 const HOLD_ATTEMPTS = 3;
+// what to do after the weekly run refused a start that is not a Monday (UTC)
+const WEEKLY_RERUN_HINT = 'Run again on Monday after 00:00 UTC (02:00 Beirut in winter, 03:00 in summer).';
 let holdRetryMs = 500;
 async function withRetry(what, write) {
 	for (let attempt = 1; ; attempt++) {
@@ -120,12 +123,18 @@ async function withRetry(what, write) {
 const holdWithRetry = (item) => withRetry('held reward', () => ageGate.holdReward(db, item));
 
 // The weekly file's name for today (UTC): an earlier file of the same day is never replaced, the
-// next free name is used (HIVErewards2026-10-19.json, then HIVErewards2026-10-19-2.json, ...).
-function newWeeklyFileName(chain) {
+// next free name is used (HIVErewards2026-10-19.json, then HIVErewards2026-10-19-2.json, ...),
+// starting at number `from`. Answers {name, n}.
+const WEEKLY_NAME_TRIES = 50;
+function newWeeklyFileName(chain, from = 1) {
 	const base = chain + 'rewards' + moment.utc().format('YYYY-MM-DD');
-	for (let n = 1; n <= 100; n++) {
-		const name = base + (n > 1 ? '-' + n : '') + '.json';
-		if (!fs.existsSync(name)) return name;
+	const nameOf = (n) => base + (n > 1 ? '-' + n : '') + '.json';
+	for (let n = from; n <= WEEKLY_NAME_TRIES; n++) {
+		const name = nameOf(n);
+		if (fs.existsSync(name)) continue;
+		if (n > 1) console.log('weekly file: WARNING an earlier file of the same day exists (' + nameOf(n - 1)
+			+ '), kept as it is; pay ONLY the file named in the last "fileName:" line');
+		return { name, n };
 	}
 	throw new Error('weekly file: no free file name for ' + base + '; file not written');
 }
@@ -1596,34 +1605,38 @@ async function startProcess (days, steemOnlyReward, updateDelegations) {
 	console.log('start:'+start);
 	console.log('txEnd:'+txEnd);
 	
-	// A failed AFIT day must not stop the Monday HIVE/HBD file below; it is re-thrown after.
-	let tokenRewardsError = null;
-	if (!steemOnlyReward) try {
+	var d = new Date();
+	var dayId = d.getDay();
+	await runRewardJobs(steemOnlyReward ? null : async () => {
 		console.log('processTokenRewards');
-		//steem based rewards
-		//await processTokenRewards('STEEM', client, bulk_delegation_entries, delegationTrxCol, actDelgCol, start, txEnd, days)
-		
 		//hive based rewards
 		await processTokenRewards('HIVE', hiveClient, bulk_hive_delegation_entries, hiveDelegationTrxCol, hiveActDelgCol, start, txEnd, days)
 		//update our user token count post reward
 		if (!testRun){
 			await updateUserTokens();
 		}
+	// Check if today is Monday, to calculate the HIVE/HBD rewards
+	}, dayId == 1 ? () => processSteemRewards('HIVE', hive_history_limit, hiveClient, bulk_hive_delegation_entries, hiveDelegationTrxCol, hiveActDelgCol, txEnd) : null);
+}
+
+// The daily AFIT day, then (on a Monday) the weekly HIVE/HBD file. A failed daily run does not
+// stop the weekly file: it is logged at once and thrown after; when both fail, the error names both.
+async function runRewardJobs(daily, weekly) {
+	const text = (err) => (err && err.message ? err.message : String(err));
+	let dailyError = null;
+	if (daily) try {
+		await daily();
 	} catch (err) {
-		tokenRewardsError = err;
+		dailyError = err;
+		console.log('daily AFIT rewards failed: ' + text(err));
 	}
-	var d = new Date();
-	var dayId = d.getDay();
-	// Check if today is Monday, to calculate steem rewards
-	if (dayId == 1){
-		//console.log('processSteemRewards');
-		//processTokenRewards (chain, nodeLink, dbDelegLink, delTrxCol, activeDelColLink, start, end, days) {
-		//let resSt = await processSteemRewards('STEEM', steem_history_limit, client, bulk_delegation_entries, delegationTrxCol, actDelgCol, txEnd)
-		//console.log('>>>>>STEEM REWARDS COMPLETE');
-		let resHv = await processSteemRewards('HIVE', hive_history_limit, hiveClient, bulk_hive_delegation_entries, hiveDelegationTrxCol, hiveActDelgCol, txEnd)
-		//console.log('>>>>>HIVE REWARDS COMPLETE');
+	if (weekly) try {
+		await weekly();
+	} catch (err) {
+		if (!dailyError) throw err;
+		throw new Error('daily AFIT rewards failed: ' + text(dailyError) + '; weekly file failed: ' + text(err));
 	}
-	if (tokenRewardsError) throw tokenRewardsError;
+	if (dailyError) throw dailyError;
 }
 
 // Alt beneficiaries: a delegator's rewards go to another account. This list is the
@@ -1836,7 +1849,8 @@ async function processTokenRewards (chain, nodeLink, dbDelegLink, delTrxCol, act
 async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink, delTrxCol, activeDelColLink, start) {
   if (!start) start = moment().utc().startOf('date').toDate()
   // the weekly file covers the week before a Monday (UTC); any other start is refused
-  if (moment.utc(start).isoWeekday() !== 1) throw new Error('weekly file: the start ' + moment.utc(start).format('YYYY-MM-DD') + ' (UTC) is not a Monday; file not written')
+  if (moment.utc(start).isoWeekday() !== 1) throw new Error('weekly file: the start ' + moment.utc(start).format('YYYY-MM-DD') + ' (UTC) is not a Monday; file not written.'
+    + ' ' + WEEKLY_RERUN_HINT)
   // Get active delegations for the week
   console.log(config.pay_account)
   const to = moment(start).subtract(7, 'days').toDate()
@@ -1882,15 +1896,15 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
     if (payable.length < weeklyAge.kept.length) console.log('weekly file: left out ' + (weeklyAge.kept.length - payable.length) + ' delegator(s) with a held item')
     // held: the flagged ones, and a delegator left out with only one currency held (the other is held too)
     const toHold = weeklyAge.left.concat(weeklyAge.kept.filter((o) => heldHive(o) !== heldHbd(o)))
-    // listed in a weekly file the bot wrote earlier this week is not paid (that file is paid by hand
-    // from a local run): the held item says so, for support to check that file first
+    // listed in a weekly file an earlier run wrote this week is not a payment (api2 and the local
+    // checkout both write one; only the local run's file is paid by hand): the held item says so
     const listedRows = toHold.length ? await db.collection(ageGate.WEEKLY_PAYEES).find({ _id: { $in: toHold.map((o) => ageGate.weeklyPayeeId(chain, fileDay, o.user)) } }).toArray() : []
     const listedBy = new Map(listedRows.map((r) => [r.orig_account, r]))
     for (const o of toHold) {
       const payee = altOf(o.user) || o.user
       const listedRow = listedBy.get(o.user)
-      const note = listedRow ? 'listed in the weekly file of ' + String(listedRow.listed_at).slice(0, 10)
-        + (listedRow.file ? ' (' + listedRow.file + ')' : '') + '; check that file before paying' : null
+      const note = listedRow ? 'listed by an earlier run in ' + listedRow.file + ' on ' + String(listedRow.listed_at).slice(0, 10)
+        + ' (host ' + (listedRow.host || 'unknown') + '); pay unless the file that was actually PAID (the local run\'s) contains them' : null
       const items = [['HIVE', rewardPerSteem], ['HBD', rewardPerSBD]].map(([currency, perHp]) => Object.assign({
         id: weeklyHeldId(o.user, currency), user: payee, kind: 'weekly_delegation_reward',
         amount: +(o.totalSteem * perHp).toFixed(3), currency, ref: { chain, date: fileDay, orig_account: o.user } }, note ? { note } : {}))
@@ -1949,17 +1963,33 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
     }
 	
 	// a new file each time (an earlier file of the same day is kept as it is)
-	const fileName = newWeeklyFileName(chain);
+	let { name: fileName, n: fileNo } = newWeeklyFileName(chain);
 	console.log("fileName:"+fileName);
 	// the file's record, first listing kept (age assurance: a delegator flagged after being listed gets
 	// a held item that names this file); retried, and a failure stops before the file is written
-	if (listed.length) await withRetry('weekly file record', () => db.collection(ageGate.WEEKLY_PAYEES).bulkWrite(listed.map((r) => ({ updateOne: {
-		filter: { _id: ageGate.weeklyPayeeId(chain, fileDay, r.orig_account) },
-		update: { $setOnInsert: { chain, week: fileDay, user: r.user, orig_account: r.orig_account, steem: r.steem, sbd: r.sbd, file: fileName, listed_at: new Date().toISOString() } },
+	const listedAt = new Date().toISOString(), host = os.hostname()
+	const listedIds = listed.map((r) => ageGate.weeklyPayeeId(chain, fileDay, r.orig_account))
+	if (listed.length) await withRetry('weekly file record', () => db.collection(ageGate.WEEKLY_PAYEES).bulkWrite(listed.map((r, i) => ({ updateOne: {
+		filter: { _id: listedIds[i] },
+		update: { $setOnInsert: { chain, week: fileDay, user: r.user, orig_account: r.orig_account, steem: r.steem, sbd: r.sbd, file: fileName, host, listed_at: listedAt } },
 		upsert: true } })), { ordered: false }))
 
-	// a failed write fails the run
-	await writeNewFile(fileName, JSON.stringify(rewards));
+	// a failed write fails the run; a name taken since it was chosen moves to the next free one
+	// (this run's records follow it)
+	for (;;) {
+		try {
+			await writeNewFile(fileName, JSON.stringify(rewards));
+			break;
+		} catch (err) {
+			if (err.code !== 'EEXIST') throw err;
+			const taken = fileName;
+			({ name: fileName, n: fileNo } = newWeeklyFileName(chain, fileNo + 1));
+			console.log('weekly file: ' + taken + ' was created meanwhile, the next free name is used');
+			console.log("fileName:"+fileName);
+			if (listed.length) await withRetry('weekly file record', () => db.collection(ageGate.WEEKLY_PAYEES).updateMany(
+				{ _id: { $in: listedIds }, file: taken, listed_at: listedAt }, { $set: { file: fileName } }))
+		}
+	}
 	console.log("The file was saved!");
 	/*
     const attachment = {
@@ -2478,6 +2508,8 @@ module.exports = {
 	writeDelegationRewards,
 	delegationHeldId,
 	__setHoldRetryMs: (ms) => { holdRetryMs = ms; },
+	runRewardJobs,
+	WEEKLY_RERUN_HINT,
 	chainBackedShares,
 	processSteemRewards,
 	bridgeEntriesToProcess,

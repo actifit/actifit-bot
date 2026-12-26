@@ -305,6 +305,14 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			expect(await ag.heldExists(db, 'ad_reward:fresh')).toBe(true);
 			expect(await gate.orRestricted(null)('freshkid')).toBe(true);
 		});
+
+		test('reward paths read fresh: orRestricted refuses even when "not flagged" is cached', async () => {
+			const isBlocked = gate.orRestricted(() => false);
+			expect(await isBlocked('freshkid2')).toBe(false); // cached as not flagged
+			await db.collection(ag.COLLECTION).insertOne({ _id: 'freshkid2', under18: true, source: 'app_signal' }); // another process
+			expect(await gate.isFlagged('freshkid2')).toBe(false); // the cache, as documented
+			expect(await isBlocked('freshkid2')).toBe(true);
+		});
 	});
 
 	describe('held rewards', () => {
@@ -534,17 +542,26 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			const [[it, pay]] = ledgerCasesForScripts();
 			await ag.holdReward(db, it);
 			await ag.holdReward(db, { id: 'weekly_reward:HIVE:2026-12-21:kid:HIVE', user: 'kid', kind: 'weekly_delegation_reward', amount: 2, currency: 'HIVE',
-				ref: { chain: 'HIVE', date: '2026-12-21', orig_account: 'kid' }, note: 'listed in the weekly file of 2026-12-21; check that file before paying' });
+				ref: { chain: 'HIVE', date: '2026-12-21', orig_account: 'kid' }, note: 'listed by an earlier run in HIVErewards2026-12-21.json on 2026-12-21 (host h1); pay unless the file that was actually PAID (the local run\'s) contains them' });
 			let p = out();
 			await ageHeld.run(db, ['kid'], p);
 			expect(p.lines.join('\n')).not.toMatch(/ALREADY PAID/);
-			expect(p.lines.join('\n')).toMatch(/weekly_reward:HIVE:2026-12-21:kid:HIVE .* note: listed in the weekly file of 2026-12-21; check that file before paying/);
+			expect(p.lines.join('\n')).toMatch(/weekly_reward:HIVE:2026-12-21:kid:HIVE .* note: listed by an earlier run in HIVErewards2026-12-21\.json on 2026-12-21 \(host h1\); pay unless/);
 			await pay();
 			p = out();
 			await ageHeld.run(db, ['kid'], p);
 			const line = p.lines.find((l) => l.includes(it.id));
 			expect(line).toMatch(/ {2}ALREADY PAID - do not pay/);
 			expect(p.lines.filter((l) => /ALREADY PAID/.test(l))).toHaveLength(1);
+			// age_clear.js prints the same marker
+			p = out();
+			await ageClear.run(db, ['kid', '--by', 'helper', '--dry-run'], p);
+			expect(p.lines.find((l) => l.includes(it.id))).toMatch(/ {2}ALREADY PAID - do not pay/);
+			// an item already marked paid by support is not marked
+			await db.collection(ag.HELD_COLLECTION).updateOne({ _id: it.id }, { $set: { status: 'paid', paid_at: 'x', paid_by: 'helper' } });
+			p = out();
+			await ageHeld.run(db, ['kid'], p);
+			expect(p.lines.find((l) => l.includes(it.id))).not.toMatch(/ALREADY PAID/);
 		});
 
 		test('parseArgs is strict: a typo never acts', async () => {

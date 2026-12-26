@@ -107,6 +107,11 @@ jest.doMock('sscjs', () => jest.fn(() => ({ find: jest.fn(() => Promise.resolve(
 		expect(await opts.banned('adkid')).toBe(false);
 		expect(await opts.restricted('adkid')).toBe(true);
 		expect(await opts.restricted('adadult')).toBe(false);
+		// read fresh: a flag written by another process after a cached "not flagged" is seen
+		expect(await opts.restricted('adlate')).toBe(false);
+		await db.collection(ageGate.COLLECTION).insertOne({ _id: 'adlate', under18: true, source: 'app_signal' });
+		expect(await ageGate.isFlagged(db, 'adlate')).toBe(false); // the cache
+		expect(await opts.restricted('adlate')).toBe(true);
 	});
 
 	test('the resolve tick passes restrictedAmong (no holdReward) to the settlement and holdIfRestricted to Sleigh Bell and Spotlight Star', async () => {

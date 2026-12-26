@@ -5,6 +5,7 @@
  */
 
 const path = require('path');
+const os = require('os');
 
 // the weekly HIVE/HBD file is written with fs.writeFile: captured here, never written to disk.
 // `onDisk` stands for the files already there (existsSync, and the 'wx' flag); `failWrite`
@@ -12,6 +13,8 @@ const path = require('path');
 const written = [];
 const onDisk = new Set();
 let failWrite = null;
+// a name another process creates between the name check and the write
+let createdMeanwhile = null;
 const isRewardsFile = (name) => /rewards\d{4}-\d{2}-\d{2}(-\d+)?\.json$/.test(String(name));
 for (const m of ['node:fs', 'fs']) {
 	jest.doMock(m, () => {
@@ -22,6 +25,7 @@ for (const m of ['node:fs', 'fs']) {
 			writeFile: jest.fn((name, data, opts, cb) => {
 				if (typeof opts === 'function') { cb = opts; opts = {}; }
 				if (failWrite) { const e = failWrite; failWrite = null; return cb(e); }
+				if (createdMeanwhile && createdMeanwhile.has(name)) { createdMeanwhile.delete(name); onDisk.add(name); }
 				if (opts && opts.flag === 'wx' && onDisk.has(name)) { const e = new Error('EEXIST: file already exists'); e.code = 'EEXIST'; return cb(e); }
 				onDisk.add(name);
 				written.push({ name, data, opts });
@@ -70,6 +74,7 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		onDisk.clear();
 		written.length = 0;
 		failWrite = null;
+		createdMeanwhile = null;
 		d.__setChainTotals(1, 1);
 		chainHp = { alice: 1000, kid: 500, bob: 200 };
 		const rows = [['alice', 1000], ['kid', 500], ['bob', 200]];
@@ -214,13 +219,14 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		expect(await weekly()).toEqual(['alice', 'bob', 'kid']);
 		const first = written[0].name;
 		const listedRow = await db.collection(ag.WEEKLY_PAYEES).findOne({ _id: ag.weeklyPayeeId('HIVE', '2026-10-19', 'kid') });
-		expect(listedRow).toMatchObject({ user: 'kid', orig_account: 'kid', week: '2026-10-19', file: first });
+		expect(listedRow).toMatchObject({ user: 'kid', orig_account: 'kid', week: '2026-10-19', file: first, host: os.hostname() });
 		await ag.flag(db, 'kid');
 		expect(await weekly()).toEqual(['alice', 'bob']);
 		// a rerun the same day writes a new file; the first one is kept
 		expect(written[0].name).not.toBe(first);
 		expect(onDisk.has(first)).toBe(true);
-		const note = 'listed in the weekly file of ' + listedRow.listed_at.slice(0, 10) + ' (' + first + '); check that file before paying';
+		const note = 'listed by an earlier run in ' + first + ' on ' + listedRow.listed_at.slice(0, 10) + ' (host ' + os.hostname()
+			+ '); pay unless the file that was actually PAID (the local run\'s) contains them';
 		expect((await heldRows()).map((h) => [h._id, h.note])).toEqual([
 			['weekly_reward:HIVE:2026-10-19:kid:HBD', note], ['weekly_reward:HIVE:2026-10-19:kid:HIVE', note]]);
 		// a new week's record is not this one: held without a note, then the clear does not put kid back in
@@ -268,6 +274,29 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		} finally { d.__setHoldRetryMs(500); }
 	});
 
+	test('weekly file: a held write that the DB rejects is retried; three failures stop before the record and the file', async () => {
+		d.__setHoldRetryMs(1);
+		const { Collection } = jest.requireActual('mongodb');
+		const realBulk = Collection.prototype.bulkWrite;
+		let calls = 0;
+		const spy = jest.spyOn(Collection.prototype, 'bulkWrite').mockImplementation(function (...a) {
+			if (this.collectionName === ag.HELD_COLLECTION) { calls++; return Promise.reject(new Error('held db down')); }
+			return realBulk.apply(this, a);
+		});
+		try {
+			await expect(d.processSteemRewards('HIVE', 1000, weeklyNode, null, TRX, ACT, MONDAY)).rejects.toThrow('held db down');
+			expect(calls).toBe(3);
+			expect(written).toHaveLength(0);
+			expect(await db.collection(ag.WEEKLY_PAYEES).countDocuments({})).toBe(0);
+			// the daily AFIT run: nothing paid
+			calls = 0;
+			await expect(d.processTokenRewards('HIVE', fakeNode, null, TRX, ACT, start, end, 2)).rejects.toThrow('held db down');
+			expect(calls).toBe(3);
+			expect(await db.collection('token_transactions').countDocuments({})).toBe(0);
+		} finally { spy.mockRestore(); d.__setHoldRetryMs(500); }
+		expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBe(0);
+	});
+
 	test('weekly file: the record write is retried; three failures stop before the file', async () => {
 		d.__setHoldRetryMs(1);
 		const { Collection } = jest.requireActual('mongodb');
@@ -298,15 +327,38 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		const first = written[0].name;
 		expect(first).toMatch(/^HIVErewards\d{4}-\d{2}-\d{2}\.json$/);
 		expect(written[0].opts).toEqual({ flag: 'wx' });
+		expect(logs.join('\n')).not.toMatch(/earlier file/);
 		await weekly();
 		expect(written[0].name).toBe(first.replace('.json', '-2.json'));
+		expect(logs).toContain('weekly file: WARNING an earlier file of the same day exists (' + first + '), kept as it is; pay ONLY the file named in the last "fileName:" line');
 		await weekly();
 		expect(written[0].name).toBe(first.replace('.json', '-3.json'));
+		expect(logs).toContain('weekly file: WARNING an earlier file of the same day exists (' + first.replace('.json', '-2.json') + '), kept as it is; pay ONLY the file named in the last "fileName:" line');
+	});
+
+	test('weekly file: a name created by someone else after it was chosen: the next free name is used, and the record follows it', async () => {
+		await unflag();
+		const today = 'HIVErewards' + new Date().toISOString().slice(0, 10);
+		createdMeanwhile = new Set([today + '.json', today + '-2.json']);
+		expect(await weekly()).toEqual(['alice', 'bob', 'kid']);
+		expect(written[0].name).toBe(today + '-3.json');
+		expect(written[0].opts).toEqual({ flag: 'wx' });
+		const fileLines = logs.filter((l) => l.startsWith('fileName:'));
+		expect(fileLines[fileLines.length - 1]).toBe('fileName:' + today + '-3.json');
+		expect((await db.collection(ag.WEEKLY_PAYEES).find({}).toArray()).map((r) => r.file)).toEqual([today + '-3.json', today + '-3.json', today + '-3.json']);
+		// bounded: every name taken meanwhile fails the run after the last one
+		onDisk.clear();
+		createdMeanwhile = new Set(Array.from({ length: 50 }, (_, i) => today + (i ? '-' + (i + 1) : '') + '.json'));
+		written.length = 0;
+		await expect(d.processSteemRewards('HIVE', 1000, weeklyNode, null, TRX, ACT, MONDAY)).rejects.toThrow(/no free file name/);
+		expect(written).toHaveLength(0);
 	});
 
 	test('weekly file: a start that is not a Monday (UTC) is refused, nothing written or held', async () => {
 		for (const day of ['2026-10-22T00:00:00Z', '2026-10-18T23:00:00Z', '2026-10-20T00:00:00Z']) {
 			await expect(d.processSteemRewards('HIVE', 1000, weeklyNode, null, TRX, ACT, new Date(day))).rejects.toThrow(/is not a Monday/);
+			await expect(d.processSteemRewards('HIVE', 1000, weeklyNode, null, TRX, ACT, new Date(day))).rejects.toThrow(
+				'Run again on Monday after 00:00 UTC (02:00 Beirut in winter, 03:00 in summer).');
 		}
 		expect(written).toHaveLength(0);
 		expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBe(0);
@@ -375,6 +427,33 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		utils.getConfig().age_gate_enabled = false;
 		const r = await d.computeDelegationRewards('HIVE', fakeNode, TRX, ACT, start, end, 2);
 		expect(r.rows.map((x) => x.orig_account).sort()).toEqual(['alice', 'bob', 'kid']);
+	});
+});
+
+describe('runRewardJobs: the daily AFIT run and the weekly file', () => {
+	let logs;
+	beforeEach(() => { logs = []; jest.spyOn(console, 'log').mockImplementation((...a) => { logs.push(a.join(' ')); }); });
+	afterEach(() => jest.restoreAllMocks());
+	const fail = (msg) => async () => { throw new Error(msg); };
+
+	test('a failed daily run is logged at once, the weekly file still runs, then the daily error is thrown', async () => {
+		const weekly = jest.fn(async () => {});
+		await expect(d.runRewardJobs(fail('afit down'), weekly)).rejects.toThrow('afit down');
+		expect(weekly).toHaveBeenCalledTimes(1);
+		expect(logs).toContain('daily AFIT rewards failed: afit down');
+	});
+
+	test('both fail: the error names both', async () => {
+		await expect(d.runRewardJobs(fail('afit down'), fail('file down'))).rejects.toThrow('daily AFIT rewards failed: afit down; weekly file failed: file down');
+		expect(logs).toContain('daily AFIT rewards failed: afit down');
+	});
+
+	test('only the weekly file fails: its own error; none fails: no error', async () => {
+		const daily = jest.fn(async () => {});
+		await expect(d.runRewardJobs(daily, fail('file down'))).rejects.toThrow(/^file down$/);
+		await expect(d.runRewardJobs(daily, null)).resolves.toBeUndefined();
+		await expect(d.runRewardJobs(null, async () => {})).resolves.toBeUndefined();
+		expect(daily).toHaveBeenCalledTimes(2);
 	});
 });
 
