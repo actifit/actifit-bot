@@ -149,7 +149,8 @@ async function processArenaBlock(db, block, blockNum, opts = {}) {
 		results.push({ trx_id: chainOp.trx_id, ...res });
 		if (typeof opts.log === 'function') {
 			const status = res.ok ? `${res.action}${res.noop ? ' (noop)' : ''}` : `${res.held ? 'HELD' : 'REJECTED'} ${res.reason}`;
-			opts.log(`arena blk ${blockNum} ${chainOp.trx_id}: ${status}`);
+			// an ineligible signer is logged without its trx id
+			opts.log(res.reason === arena.NOT_ELIGIBLE ? `arena blk ${blockNum}: ${status}` : `arena blk ${blockNum} ${chainOp.trx_id}: ${status}`);
 		}
 	}
 	return results;
@@ -263,6 +264,7 @@ function startArenaTailer(db, opts = {}) {
 
 module.exports = {
 	TAILER_STATE,
+	NOT_ELIGIBLE: arena.NOT_ELIGIBLE,
 	HELD_OPS,
 	extractArenaOps,
 	processArenaBlock,

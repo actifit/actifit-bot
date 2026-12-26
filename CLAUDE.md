@@ -340,6 +340,181 @@ a race past the last copy is logged as OVERSOLD, not undone. Activation ids must
 hex (`isGadgetId`), and the friend's copy is decided under the friend's own `gadget-activate`
 lock (busy = it waits as bought).
 
+## Age assurance (18+) (`age_gate.js`)
+
+Actifit is 18+ worldwide (owner, 2026-12-24). The apps read the OS age bracket and send it;
+this bot is the single gate (the website relies on it). Published
+contract, do not change names, values or status codes:
+- Optional body field `age_bracket` on `POST /app/signupQuote`, `/app/signupWithKeys`,
+  `/loginChallenge`, `/loginVerify`, `/loginAuth`: `under_13` | `13_15` | `16_17` | `18_plus`.
+  The first three are under 18. Missing/null = no signal (as before); any other value = no
+  signal too (only a count is logged, never the value).
+- `POST /app/ageSignal` (checkHdrs, rate-limited per IP), body `{age_bracket}`: under 18 flags
+  the account, ends ALL its sessions (`user_login_token` deleteMany {user}) and answers
+  `403 {"error":"age_restricted"}`; 18_plus / no signal answers `200 {"ok": true}`.
+- Signup under 18: `403 {"accountCreated": false, "reason": "age_restricted", "retryable": false}`,
+  checked FIRST in quote and submit (before settings, slots, claims, broadcast, delegation);
+  nothing is stored (except the refusal mark on an already-paid claim, below).
+- Login under 18 flags the account only AFTER the key/signature proved control of it (a bracket
+  sent with `/loginChallenge` is kept on the nonce as `age_under18: true` until `/loginVerify`),
+  then `403 {"error":"age_restricted"}`, no session. `age_bracket` `18_plus` at `/loginVerify`
+  or `/loginAuth` clears an app-signal flag after the key is proven; the login then succeeds
+  normally (an 18_plus sent with `/loginChallenge` is kept on the nonce as `age_adult: true`).
+  Any other flagged account is refused at login, and checkHdrs answers it
+  `403 {"error":"age_restricted"}` on every session route. checkHdrs checks this right after the token is verified and before the session
+  lookup, so a session that flagging ended still gets this answer (a bad or expired token keeps
+  its old answer and the flag is never read for it). Every login reads the flag again (from the
+  DB) right after it writes the session; if the account was flagged meanwhile it deletes that
+  session and answers `403 {"error":"age_restricted"}`.
+
+Storage: `age_restrictions` `{_id: <account, lowercase>, under18: true, seen_at: <ISO, FIRST
+signal>, source: 'app_signal'}`, upserted. The bracket is never stored, logged or forwarded
+(analytics, Meta CAPI, notifications). Clearing keeps the row: `under18: false`, `cleared_at`
+(ISO), `cleared_by` (`'app_18_plus'` or the support name), `cleared_source` (`'app_signal'` /
+`'support'`). Only an `'app_signal'` flag is cleared by an 18_plus login; a `'support'` flag
+only by support. A cleared account that signals under 18 again is flagged again (source
+`'app_signal'`, new `seen_at`; the earlier `cleared_*`, `flagged_by` and `flagged_at` go). A flag
+is one write (`flag()`): a standing flag keeps its `seen_at` and source (a support flag stays
+support), and a row never reads as flagged and cleared at once. Only a
+"not flagged" answer is cached (60s, in-process); a "flagged" one is always read again, so a clear
+is seen everywhere at once. A flag written by another process is seen within 60s by the session
+routes; logins and the reward paths (holds, gadget and friend routes, ad rewards, Spotlight,
+Sleigh Bell, Spotlight Star) always read the DB. A cached answer never replaces a newer one
+written while it was being read.
+
+Support: someone blocked by mistake contacts Actifit through info@actifit.io, Discord or
+Telegram (the existing public channels). Support (HiveData) runs the scripts below only after
+the owner has approved the case.
+
+Support (scripts, read `config.json` at run time; no HTTP route):
+- `node scripts/age_flag.js <account> --by <name>`: sets a support flag (source `'support'`,
+  `flagged_by`, `flagged_at`) and ends the account's sessions.
+- `node scripts/age_clear.js <account> --by <name> [--dry-run]`: clears a flag of any source
+  (`cleared_source: 'support'`) and prints the account's held rewards. After clearing, support
+  tells the user to clear the Actifit app's storage (or reinstall the app), so the phone's own
+  flag goes too.
+- `node scripts/age_held_rewards.js <account> [--mark-paid <id> --by <name>]`: lists the held
+  rewards (a held item its payout's own records show paid is marked `ALREADY PAID - do not pay`;
+  an item's `note` is printed); `--mark-paid` marks one paid by hand (refused while the account
+  is flagged, and when the payout's own records show it was paid automatically). Nothing is paid
+  automatically. Held ids can contain spaces (`web_reward:Web Edit:...`): quote them on the
+  command line.
+- Each script takes only its own options (another script's `--dry-run` or `--mark-paid` is refused). The three scripts refuse to act on an unknown option, an option where a value belongs, a
+  `--by` that is not a simple name (letters, digits, `.`, `_`, `-`, up to 32) or anything but
+  exactly one valid account. `age_flag.js` warns (and still flags) an account with no balance,
+  session or age record. A flag set again (app or support) drops the previous `cleared_*` fields.
+  `scripts/backfill_delegation_rewards.js --apply` records the held items first, as the daily job.
+
+Also refused / skipped for a flagged account. Public routes answer the same for every account
+until the signed transaction or payment is verified; a refusal is answered only after that
+proof, with an answer the route already gives.
+- gadget buys (AFIT and HIVE; a refused HIVE payment is recorded for a refund, with an internal
+  reason for support). `/productBuyCheck` has no age rule.
+- gadget activation by a flagged owner. The friend (benefic) is not checked: a flagged account
+  has no session and its payouts are skipped.
+- friend requests and acceptances signed by a flagged account (`/addFriend*`, `/acceptFriend*`;
+  cancel and drop stay allowed), and a failed lookup: answered exactly as the route answers a
+  transaction that does not verify (`/addFriend*` `200 {status: 'error'}`, `/acceptFriend*`
+  `200 {status: 'error', message: 'Transaction verification failed'}`; no session is involved, so
+  no `age_restricted`). The other side is not checked, for the same reason.
+- web vote/edit/comment AFIT rewards, ad rewards (`/ssv-verify`; a failed lookup puts the
+  intent back for a retry), earned-code redemption of a flagged owner.
+- the Arena tailer: `join`, `checkin`, `challenge_create` (`arena.NOT_ELIGIBLE`, after the
+  idempotency checks), logged without the trx id, as is the held-ops replay output.
+- settlement: flagged users left out of the settle (no place, prize or badge), matched by
+  `accountKey`; only `participants_kind: 'user'` challenges are filtered. Owner decision
+  (2026-12-26): a flagged player is set aside: everyone else moves up and the prizes go to the
+  other participants, exactly as the settlement always worked. No Arena prize is held, and
+  clearing a flag later gives back no place or prize for a round already settled.
+- Spotlight, Sleigh Bell and Spotlight Star (like a banned account).
+- paid signup: a refused submit for an existing PAID claim that is still open (pending or
+  processing, also while it is being finalized; paid or not yet) sets `age_refused_at` on it
+  (first time kept; read-only lookup, no claim is ever created; never on a created or failed
+  claim) and removes its expiry, so it stays on record. If that claim's account was already
+  created (a finalize stopped part-way), the mark flags the account at once. Such a claim is
+  never created: every later submit is refused, checked before the lease and again right
+  before the broadcast. If the mark lands while a broadcast is in flight or the signup is
+  being finalized, the new account is flagged; finalize checks again before the delegation and
+  its last write only lands on an unmarked claim, so whatever has not run yet is skipped. A
+  signup reward (and referral) the signup record already credited is never reversed
+  automatically: the claim keeps its real `reward_amount` with `reward_recorded_before_refusal`
+  and `referral_credited_to`, for support to decide. Support decides: signup_watch.js lists
+  each marked claim that received something under "Age refusals: review by hand" (status,
+  broadcast attempted, account flagged as read from `age_restrictions`, or unknown when that
+  read fails, listed again once it works or after an hour; every transfer seen on its memo,
+  naming those already in "Refunds owed"; a reward already credited), again whenever that
+  changes, with fixed instructions to check the chain first. The recorded payment is listed
+  even when the transfer index can't be read (a claim already listed waits for the index). An
+  open marked claim's transfers never appear under "Unmatched payments", and one digest never
+  names a transfer in both sections. The scan uses the partial index `signup_age_refused`.
+- delegations.js reward runs: the daily delegator AFIT, the weekly HIVE/HBD file, the AFIT ->
+  H-E move, the gadget buy prize draw and the BSC bridge queue (a flagged account's entries are
+  held: they stay pending). The AFITX airdrop is commented-out code.
+
+Held rewards: a payout skipped for a flagged account is never forfeited (the Arena excepted,
+above). What it would have been paid is recorded in `age_held_rewards` `{_id: <key per payout>,
+user, kind, amount, currency, ref, held_at, status: 'held'}` (upsert on the key, so a rerun never
+records it twice), then the payment is skipped as before. Each run holds only after its own ban,
+phishing and cap checks (ad ban list and once per tier and day; Sleigh Bell refusals and the
+inviter's monthly cap; Spotlight Star exclusions, bans and phishing list), so an item is only
+held if it would really have been paid.
+A reward is never both paid and held (`age_gate.paidInLedger` reads each payout's own record):
+- nothing is held that its payout record shows paid already (`user_gadgets.reward_key`, the
+  day's `Delegation` / `Delegation On Behalf` row of that delegator, the day's ad reward row, the
+  day's web reward row). api2 and the local checkout both write `HIVErewards<day>.json`, with
+  different contents, and only the local run's file is paid by hand, so being listed in a file an
+  earlier run wrote is not a payment: such an item is still held, with `note: 'listed by an
+  earlier run in <file> on <day> (host <host>); pay unless the file that was actually PAID (the
+  local run's) contains them'`;
+- a held item owns its payout: while it exists (any status) the automatic run never pays that
+  reward (the Sleigh Bell / Spotlight Star copy is not granted, the daily row and the weekly
+  file line are left out, the ad reward answers "already rewarded", the web reward is not
+  written). Support pays it by hand, under a record of its own (not the automatic run's key or
+  row), then marks it paid;
+- `--mark-paid` (`markHeldPaid`) is refused when the payout record shows it paid automatically.
+The weekly HIVE/HBD file's record is `weekly_reward_payees` `{_id: '<chain>:<week Monday>:<delegator>',
+chain, week, user, orig_account, steem, sbd, file, host, listed_at}` (`host`: `os.hostname()` of the
+machine that ran it), written just before the file (first listing kept); it only feeds that note. A held write in the daily delegation run and the weekly
+file, and the `weekly_reward_payees` write, are tried 3 times before the run stops (nothing paid,
+no file; the rerun does both). The weekly run refuses a start that is not a Monday (UTC), saying
+to run again on Monday after 00:00 UTC. Each run writes a new file: an earlier file of the same
+day is never replaced (`HIVErewards<day>.json`, then `HIVErewards<day>-2.json`, ...; a warning
+names the earlier file, and a name taken between the check and the write moves to the next free
+one, up to 50, the run's records following it), and a failed write fails the run. Pay only the
+file named in the run's last `fileName:` line. A failed daily AFIT run is logged at once and does
+not stop the Monday file; when both fail, the run's error names both.
+The HIVE and HBD items of one delegator are written together; a delegator left out with only one
+of them held gets the other held too.
+- `delegation_reward:<chain>:<day>:<delegator>` (daily AFIT, written with the run's rows, not in
+  a test run), `weekly_reward:<chain>:<week Monday>:<delegator>:<HIVE|HBD>` (the weekly file's sums);
+  `user` is the payee (an alt account when the rewards go there), `ref.orig_account` the
+  delegator;
+- `sleigh_bell:self:<invitee>` / `sleigh_bell:inviter:<invitee>` and
+  `spotlight_star:<challenge>:<account>`: the gadget copy (`amount: 1`, currency
+  `gadget:<product id>`) for each flagged side (Sleigh Bell then refuses the claim as before);
+- `ad_reward:<reward row id>` (`ad_reward:adreward:<user>:<tier>:<UTC day>`; v1 intents only:
+  the legacy format names the user without proof, so it is refused for a flagged account)
+  and `web_reward:<activity>:<day>:<account>`.
+Not held: the AFIT -> H-E move and the BSC bridge (the account's own funds; the order or entry
+stays as it is), and the random draws (the gadget buy prize draw, Spotlight): a flagged account
+is not in the draw, so there is no amount it would have been paid. AFIT for reports is paid by
+the actifit-voter repo, not here: it needs its own change.
+Rollback note: code from before the held rewards (master before #306) does not know them or the
+flag. It pays and grants to accounts that are still flagged, and pays the rewards held here
+(daily AFIT, the weekly file, ad and web rewards, and within its lookback the gadget copies,
+Spotlight Star 14 days), leaving the held items marked held. After such a rollback, check
+`age_held_rewards` against each payout's records (`user_gadgets.reward_key`, `token_transactions`,
+the weekly files) by hand before marking anything paid. Do not deploy (or roll back) between the
+two Monday runs (api2 writes the weekly file at 08:00 UTC, then the local `npm run delegate`
+writes the file that is paid), and update the local checkout at the same time as the servers.
+Every push to master deploys, so this also means: do not merge to master between those two runs.
+
+Lookups: checkHdrs and the routes above use that cache; login always reads the DB fresh. A
+failed lookup refuses (retryable where the route has a retry path).
+
+`age_gate_enabled` (default true): only `false` / `"false"` turn every check off;
+`/app/ageSignal` then still answers 200 ok and stores nothing.
+
 ## Gemini (AI) — the key lives only here
 
 `ai_proxy.js` serves the apps' AI features (`/ai/chat`, `/ai/workoutPlan`,

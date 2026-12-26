@@ -831,8 +831,12 @@ npm run delegate              # = node delegations.js, with BOT_THREAD UNSET
 #   then Ctrl-C
 ```
 
-Output: `HIVErewards<YYYY-MM-DD>.json` in the working directory (gitignored). That file
-**is** the deliverable — the transfers are done by hand afterwards. There is no transfer
+Output: `HIVErewards<YYYY-MM-DD>.json` (UTC date) in the working directory (gitignored). That file
+**is** the deliverable — the transfers are done by hand afterwards. A rerun the same day writes
+`HIVErewards<YYYY-MM-DD>-2.json` (then `-3`, ...) and leaves the earlier file as it is; the run
+logs a warning naming it. An earlier file may still list an account that has since been
+restricted, so **pay ONLY the file named in the last `fileName:` line of the run you are paying
+from**, never an older file of the same day. There is no transfer
 code in this path; what is commented out in `processSteemRewards` is a SteemConnect
 signing-URL builder and a mail send, never a broadcast.
 
@@ -867,13 +871,13 @@ means an hourly `claimRewards` against production — see §7 for why that one i
 process-killer.
 
 **3. Run it well after 00:00 UTC Monday.** The Monday gate is `new Date().getDay() == 1`
-— **local** time — while the reward window uses `moment().utc()`, and the filename is a
-UTC-midnight `Date` formatted in **local** mode. Those disagree on either side of UTC, in
-both directions: east of UTC, a run at 01:00 Monday local is still Sunday in UTC, so the
-gate passes but the window and the filename are a day early; west of UTC, a late-Sunday
-run is already Monday UTC and skips the gate entirely, producing no file and no error.
-Mid-morning UTC Monday avoids both. **If a weekly run ever silently produces nothing,
-check the clock first.**
+— **local** time — while the reward window and the filename use UTC. East of UTC (Beirut), a
+run between 00:00 local Monday and 00:00 UTC is still Sunday in UTC: the weekly step refuses
+it (`... is not a Monday; file not written. Run again on Monday after 00:00 UTC (02:00 Beirut
+in winter, 03:00 in summer).`), writes no file and holds nothing, and the run fails with that
+message. Do what it says. West of UTC, a late-Sunday run is already Monday UTC and skips the
+gate entirely, producing no file and no error. Mid-morning UTC Monday avoids both. **If a
+weekly run ever silently produces nothing, check the clock first.**
 
 **4. It signs with the production posting key.** `claimRewards` loads
 `config.full_pay_posting_key` from the local `config.json`. Treat that file as a
@@ -883,8 +887,9 @@ production secret on whatever machine this runs on.
 
 - **Check `config.testing`.** If it is `true`, `runRewards` silently uses
   `config.mongo_local` instead of production — an empty or garbage file with no error.
-- **`fs.writeFile` overwrites silently**, so a second run the same day replaces the first
-  file without warning.
+- **A second run the same day does not replace the first file**: it writes `-2.json` (then
+  `-3.json`, ...) and logs a warning naming the earlier file. Pay only the file named in the
+  last `fileName:` line.
 - **Wrong date in the filename** is the timezone problem in point 3.
 
 ---

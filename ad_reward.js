@@ -12,6 +12,7 @@
  */
 
 const crypto = require('crypto');
+const ageGate = require('./age_gate');
 
 // AFIT range per tier, the same ranges the apps used (random amount within the range)
 const TIERS = {
@@ -227,6 +228,8 @@ const ALREADY = { error: 'Account already rewarded today for this tier' };
 async function payReward(db, { user, tier, amount, note, ssv }, notify, nowMs) {
 	// rows paid before this format existed have ObjectId ids
 	if (await rewardedToday(db, user, tier, nowMs)) return ALREADY;
+	// age assurance (18+): a reward held for this user, tier and day is paid by hand by support
+	if (await ageGate.heldExists(db, heldId(user, tier, nowMs))) return ALREADY;
 	try {
 		await db.collection('token_transactions').insertOne({
 			_id: rewardRowId(user, tier, nowMs),
@@ -249,18 +252,31 @@ async function payReward(db, { user, tier, amount, note, ssv }, notify, nowMs) {
 	return { status: 'success', user, amount };
 }
 
+/** The held item key (age assurance) of an ad reward: one per reward row (user, tier, UTC day). */
+function heldId(user, tier, nowMs) {
+	return 'ad_reward:' + rewardRowId(user, tier, nowMs);
+}
+
 /**
  * Pays a verified v1 callback (`ssv` = its signed values). `banned(user)` is the ban-list
- * check, `notify(user, amount, tier)` the user notification. Throws on a database failure,
- * after putting the intent back so AdMob's retry can still pay it.
+ * check, `notify(user, amount, tier)` the user notification. `hold(user, item)` (age
+ * assurance, ageGate.holdIfRestricted), run after the ban check, records the reward as held
+ * for a flagged account and answers true; it then gets the banned answer. Throws on a
+ * database failure, after putting the intent back so AdMob's retry can still pay it.
  * @returns {Promise<{status: 'success', user, amount}|{error: string}>}
  */
-async function payIntent(db, ssv, banned, notify, now = Date.now) {
+async function payIntent(db, ssv, banned, notify, now = Date.now, hold = null) {
 	const intent = await consumeIntent(db, parseV1(ssv.custom_data), now);
 	if (!intent) return { error: 'Unknown or expired reward' };
-	if (banned(intent.user)) return { error: 'Account banned from rewards' };
 	const amount = rewardAmount(intent.tier);
 	try {
+		// inside the try: a failed ban/age lookup puts the intent back like a failed payment
+		if (await banned(intent.user)) return { error: 'Account banned from rewards' };
+		const nowMs = now();
+		const rowId = rewardRowId(intent.user, intent.tier, nowMs);
+		// keyed by the reward row (once per user, tier and day); not held when already paid today
+		if (hold && await hold(intent.user, { id: 'ad_reward:' + rowId, kind: 'ad_reward', amount, currency: 'AFIT',
+			ref: { row_id: rowId, tier: intent.tier, day: utcDay(nowMs) } })) return { error: 'Account banned from rewards' };
 		return await payReward(db, {
 			user: intent.user, tier: intent.tier, amount, ssv,
 			note: 'Rewarded ' + amount + ' AFIT in app gadget prize for tier ' + intent.tier,
@@ -306,12 +322,13 @@ async function knownAccount(db, user) {
  * with a date. The amount comes from the client, capped at the tier maximum. Throws on a
  * database failure.
  */
-async function payLegacy(db, ssv, banned, notify, nowMs = Date.now(), legacyUntil) {
+async function payLegacy(db, ssv, banned, notify, nowMs = Date.now(), legacyUntil, restricted = null) {
 	if (legacyRetired(legacyUntil, nowMs)) return { error: 'Please update the app to claim rewards' };
 	const data = ssv.custom_data.split('_');
 	const user = (data[0] || '').toLowerCase();
 	if (data.length < 4 || !HIVE_USER_RE.test(user) || isNaN(data[1])) return { error: 'Error performing action' };
-	if (banned(user)) return { error: 'Account banned from rewards' };
+	// age-restricted (18+) as banned: the legacy format names the user without proof, so nothing is held
+	if (await banned(user) || (restricted && await restricted(user))) return { error: 'Account banned from rewards' };
 	const amount = capLegacyAmount(data[2], data[1]);
 	if (amount === null) return { error: 'Error performing action' };
 	if (!(await knownAccount(db, user))) return { error: 'Unknown account' };
@@ -404,7 +421,7 @@ async function verifyCallback(rawQuery, adUnits, { now = Date.now(), fetchKeys =
  * instead of refused. Final outcomes, paid or not, answer 200 so AdMob stops retrying.
  * @returns {Promise<{status: number, body: Object|string}>}
  */
-async function handleCallback(db, rawQuery, { adUnits, banned, notify, now = Date.now, fetchKeys, legacyUntil } = {}) {
+async function handleCallback(db, rawQuery, { adUnits, banned, notify, now = Date.now, fetchKeys, legacyUntil, hold = null, restricted = null } = {}) {
 	const checked = await verifyCallback(rawQuery, adUnits, { now: now(), fetchKeys });
 	if (!checked.ok) {
 		// all public values (no secrets in an SSV callback); enough to diagnose a config mismatch
@@ -421,9 +438,10 @@ async function handleCallback(db, rawQuery, { adUnits, banned, notify, now = Dat
 	let out;
 	try {
 		out = { status: 'success' };
-		if (parseV1(ssv.custom_data)) out = await payIntent(db, ssv, banned, notify, now);
+		if (parseV1(ssv.custom_data)) out = await payIntent(db, ssv, banned, notify, now, hold);
+		// the legacy format names the user without proof: nothing is held for it (restricted answers)
 		else if (ssv.custom_data) {
-			out = await payLegacy(db, ssv, banned, notify, now(), legacyUntil);
+			out = await payLegacy(db, ssv, banned, notify, now(), legacyUntil, restricted);
 			// counted before ad_legacy_until is chosen: how many real users would be refused
 			if (out.error) console.log('ssv-verify legacy refused: ' + out.error + ' | ' + ssv.custom_data + ' | ' + ssv.transaction_id);
 		}
@@ -441,5 +459,5 @@ function resetKeyCacheForTests() {
 
 module.exports = {
 	TIERS, INTENT_TTL_MS, checkCallback, takeTransaction, verifyCallback, handleCallback, rewardAmount, capLegacyAmount,
-	parseV1, rewardRowId, rewardedToday, rewardsToday, createIntent, consumeIntent, payIntent, payLegacy, resetKeyCacheForTests,
+	parseV1, rewardRowId, heldId, rewardedToday, rewardsToday, createIntent, consumeIntent, payIntent, payLegacy, resetKeyCacheForTests,
 };

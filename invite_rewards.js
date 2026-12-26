@@ -12,7 +12,11 @@
  *   the first one an invitee finishes is theirs, once ever (invite_rewards, _id = invitee);
  * - the inviter: at most `maxPerInviterMonth` (3) per UTC calendar month of the finish; the
  *   invitee's copy is not capped;
- * - banned, phishing-listed and excluded (test/internal) accounts get nothing, on either side.
+ * - banned, phishing-listed and excluded (test/internal) accounts get nothing, on either side;
+ *   then, for an age-restricted (18+) side, the copy it would have got (the inviter's only
+ *   within the monthly cap, and none already granted) is recorded as held
+ *   (o.holdIfRestricted, age_gate.js) and nobody gets one, as for a refused side. A copy with
+ *   a held item is never granted here (support grants it by hand).
  *
  * A granted copy is a normal user_gadgets row with source 'reward', reward 'sleigh_bell',
  * reward_ref and a unique reward_key, so every step can be re-run after a crash without a
@@ -28,6 +32,7 @@ const arenaVerify = require('./arena_verify');
 const arenaSpotlight = require('./arena_spotlight');
 const gadgetRules = require('./gadget_rules');
 const { giftFriend: hiveAccount } = require('./gadget_extras');
+const ageGate = require('./age_gate');
 
 const REWARD = 'sleigh_bell';
 const RESOLUTIONS = 'challenge_resolutions';
@@ -96,11 +101,13 @@ function ensureIndexes(db) {
 
 /**
  * Gives `user` one copy of the product, keyed on rewardKey (a repeat never makes a second).
- * true when this call made it. Shared with other reward gadgets (spotlight_star.js): o.reward,
+ * true when this call made it. Never when the copy has a held item (age assurance: support
+ * grants it by hand). Shared with other reward gadgets (spotlight_star.js): o.reward,
  * o.noticeText(product, ref, active) and o.label override the Sleigh Bell defaults.
  */
 async function grantCopy(db, product, user, rewardKey, ref, o, both = true) {
 	if (await db.collection('user_gadgets').findOne({ reward_key: rewardKey }, { projection: { _id: 1 } })) return false;
+	if (await ageGate.heldExists(db, rewardKey)) return false;
 	const lock = o.lock ? await o.lock(user) : null;
 	let active = false;
 	try {
@@ -167,6 +174,11 @@ async function reserveSlot(db, inviter, month, invitee, max) {
 	}
 }
 
+/** The held item (age assurance) for a reward copy that was not granted. */
+function heldCopy(product, rewardKey, ref) {
+	return { id: rewardKey, kind: 'gadget_copy', amount: 1, currency: 'gadget:' + String(product._id), ref: { reward_ref: ref, gadget_name: product.name } };
+}
+
 /** One invitee's finish of round ch. Returns a short outcome for the summary. */
 async function rewardInvitee(db, product, ch, finishMs, invitee, inviter, o) {
 	const claims = db.collection(CLAIMS);
@@ -176,15 +188,25 @@ async function rewardInvitee(db, product, ch, finishMs, invitee, inviter, o) {
 	const claim = await claims.findOne({ _id: invitee });
 	if (!claim || claim.challenge_id !== ch.id) return 'earlier';
 	if (claim.refused) return 'refused';
-	if (await o.isRefused(invitee) || await o.isRefused(claim.inviter)) {
-		await claims.updateOne({ _id: invitee }, { $set: { refused: true } });
-		return 'refused';
-	}
+	const refuse = async (out) => { await claims.updateOne({ _id: invitee }, { $set: { refused: true } }); return out; };
+	if (await o.isRefused(invitee) || await o.isRefused(claim.inviter)) return refuse('refused');
 	let inviterOk = claim.inviter_slot;
-	if (inviterOk === undefined) {
-		inviterOk = await reserveSlot(db, claim.inviter, claim.month, invitee, o.maxPerInviterMonth);
-		await claims.updateOne({ _id: invitee }, { $set: { inviter_slot: inviterOk } });
+	const slot = async () => {
+		if (inviterOk === undefined) {
+			inviterOk = await reserveSlot(db, claim.inviter, claim.month, invitee, o.maxPerInviterMonth);
+			await claims.updateOne({ _id: invitee }, { $set: { inviter_slot: inviterOk } });
+		}
+		return inviterOk;
+	};
+	// age assurance (18+), after the checks above: each flagged side's copy is held (the
+	// inviter's only within the monthly cap); a copy already granted is not held again
+	if (o.holdIfRestricted) {
+		const selfHeld = await o.holdIfRestricted(invitee, heldCopy(product, REWARD + ':self:' + invitee, ch.id));
+		const inviterHeld = await o.holdIfRestricted(claim.inviter,
+			async () => ((await slot()) ? heldCopy(product, REWARD + ':inviter:' + invitee, 'invitee:' + invitee) : null));
+		if (selfHeld || inviterHeld) return refuse('held');
 	}
+	await slot();
 	await grantCopy(db, product, invitee, REWARD + ':self:' + invitee, ch.id, o, inviterOk);
 	if (inviterOk) await grantCopy(db, product, claim.inviter, REWARD + ':inviter:' + invitee, 'invitee:' + invitee, o);
 	return inviterOk ? 'both' : 'invitee_only';
@@ -228,7 +250,7 @@ async function runInviteRewards(db, opts = {}) {
 		{ projection: { _id: 1 } }).toArray()).map((d) => d._id));
 	const resolutions = recent.filter((r) => !done.has(r.challenge_id))
 		.sort((a, b) => String(a.at).localeCompare(String(b.at)));
-	const summary = { ok: true, rounds: 0, both: 0, invitee_only: 0, refused: 0 };
+	const summary = { ok: true, rounds: 0, both: 0, invitee_only: 0, refused: 0, held: 0 };
 	for (const res of resolutions) {
 		// one bad round is logged and retried next tick; it never holds back the others
 		try {
@@ -266,5 +288,5 @@ function resetForTests() { indexes = null; }
 
 module.exports = {
 	REWARD, DEFAULTS, isOn, accountKey, optionsFromConfig, qualifies, inviterOf, monthOf, noticeText,
-	reserveSlot, grantCopy, rewardProduct, ensureIndexes, runInviteRewards, resetForTests,
+	reserveSlot, grantCopy, heldCopy, rewardProduct, ensureIndexes, runInviteRewards, resetForTests,
 };
