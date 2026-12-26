@@ -55,7 +55,22 @@ function makeCollection(name, uniqueFields = []) {
 			if (docs.some((d) => d !== self && d[f] === doc[f])) throw dupError();
 		}
 	};
+	// an update pipeline ($set with field refs, $cond/$eq and $$REMOVE; $unset), as age_gate.flag uses
+	const evalExpr = (doc, e) => {
+		if (e === '$$REMOVE') return undefined;
+		if (typeof e === 'string' && e.startsWith('$')) return doc[e.slice(1)];
+		if (e && typeof e === 'object' && e.$cond) return evalExpr(doc, e.$cond[0]) ? evalExpr(doc, e.$cond[1]) : evalExpr(doc, e.$cond[2]);
+		if (e && typeof e === 'object' && e.$eq) return evalExpr(doc, e.$eq[0]) === evalExpr(doc, e.$eq[1]);
+		return e;
+	};
+	const applyPipeline = (doc, stages) => stages.reduce((d, st) => {
+		const next = { ...d };
+		if (st.$set) for (const [k, e] of Object.entries(st.$set)) { const v = evalExpr(d, e); if (v === undefined) delete next[k]; else next[k] = v; }
+		if (st.$unset) for (const k of [].concat(st.$unset)) delete next[k];
+		return next;
+	}, doc);
 	const apply = (doc, u) => {
+		if (Array.isArray(u)) return applyPipeline(doc, u);
 		const next = { ...doc };
 		if (u.$set) Object.assign(next, u.$set);
 		if (u.$unset) for (const k of Object.keys(u.$unset)) delete next[k];
@@ -64,7 +79,7 @@ function makeCollection(name, uniqueFields = []) {
 	};
 	const upsertDoc = (q, u) => {
 		const base = Object.fromEntries(Object.entries(q).filter(([, v]) => typeof v !== 'object'));
-		const d = apply({ ...base, ...(u.$setOnInsert || {}) }, u); checkUnique(d, null); docs.push(d); return d;
+		const d = apply({ ...base, ...((!Array.isArray(u) && u.$setOnInsert) || {}) }, u); checkUnique(d, null); docs.push(d); return d;
 	};
 	return {
 		name, docs,

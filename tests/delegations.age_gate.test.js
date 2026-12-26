@@ -6,14 +6,27 @@
 
 const path = require('path');
 
-// the weekly HIVE/HBD file is written with fs.writeFile: captured here, never written to disk
+// the weekly HIVE/HBD file is written with fs.writeFile: captured here, never written to disk.
+// `onDisk` stands for the files already there (existsSync, and the 'wx' flag); `failWrite`
+// makes the next write fail.
 const written = [];
+const onDisk = new Set();
+let failWrite = null;
+const isRewardsFile = (name) => /rewards\d{4}-\d{2}-\d{2}(-\d+)?\.json$/.test(String(name));
 for (const m of ['node:fs', 'fs']) {
 	jest.doMock(m, () => {
 		const actual = jest.requireActual('fs');
 		return {
 			...actual,
-			writeFile: jest.fn((name, data, cb) => { written.push({ name, data }); if (typeof cb === 'function') cb(null); }),
+			existsSync: jest.fn((p) => (isRewardsFile(p) ? onDisk.has(p) : actual.existsSync(p))),
+			writeFile: jest.fn((name, data, opts, cb) => {
+				if (typeof opts === 'function') { cb = opts; opts = {}; }
+				if (failWrite) { const e = failWrite; failWrite = null; return cb(e); }
+				if (opts && opts.flag === 'wx' && onDisk.has(name)) { const e = new Error('EEXIST: file already exists'); e.code = 'EEXIST'; return cb(e); }
+				onDisk.add(name);
+				written.push({ name, data, opts });
+				cb(null);
+			}),
 			readFileSync: jest.fn((p, o) => (path.basename(p) === 'config.json'
 				? actual.readFileSync(path.join(__dirname, 'test-config.json'), o)
 				: actual.readFileSync(p, o))),
@@ -54,6 +67,9 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 	afterAll(async () => { if (db) await db.dropDatabase(); if (client) await client.close(); });
 	beforeEach(async () => {
 		await db.dropDatabase();
+		onDisk.clear();
+		written.length = 0;
+		failWrite = null;
 		d.__setChainTotals(1, 1);
 		chainHp = { alice: 1000, kid: 500, bob: 200 };
 		const rows = [['alice', 1000], ['kid', 500], ['bob', 200]];
@@ -93,7 +109,7 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 	});
 
 	test('weekly HIVE/HBD file: the flagged payee is skipped, the others get exactly what they would have', async () => {
-		const start = new Date('2026-10-22T00:00:00Z');
+		const start = new Date('2026-10-19T00:00:00Z');
 		const ts = (d) => new Date(d).toISOString().slice(0, 19);
 		const node = {
 			database: {
@@ -131,7 +147,7 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		const kid = all.find((r) => r.user === 'kid');
 		await run();
 		const held = await db.collection(ag.HELD_COLLECTION).find({}).sort({ _id: 1 }).toArray();
-		// keyed on the week's Monday (the run's start is Thursday 2026-10-22), not on the day it ran
+		// keyed on the run's start (a Monday), not on the day it ran
 		const day = '2026-10-19';
 		expect(held.map((h) => [h._id, h.user, h.kind, h.amount, h.currency, h.status])).toEqual([
 			['weekly_reward:HIVE:' + day + ':kid:HBD', 'kid', 'weekly_delegation_reward', kid.sbd, 'HBD', 'held'],
@@ -147,9 +163,9 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			call: async (method, params) => (method === 'get_vesting_delegations' ? fakeNode.database.call(method, params)
 				// oldest first, as the node answers; the older entry ends the history walk
 				: [[1, { timestamp: '2026-09-22T00:00:00', op: ['transfer', {}] }],
-					[2, { timestamp: '2026-10-19T00:00:00', op: ['comment_benefactor_reward', { vesting_payout: '100.000000 VESTS', hive_payout: '0.000 HIVE', hbd_payout: '10.000 HBD' }] }]]),
+					[2, { timestamp: '2026-10-16T00:00:00', op: ['comment_benefactor_reward', { vesting_payout: '100.000000 VESTS', hive_payout: '0.000 HIVE', hbd_payout: '10.000 HBD' }] }]]),
 		} };
-		const run = () => d.processSteemRewards('HIVE', 1000, node, null, TRX, ACT, new Date('2026-10-22T00:00:00Z'));
+		const run = () => d.processSteemRewards('HIVE', 1000, node, null, TRX, ACT, new Date('2026-10-19T00:00:00Z'));
 		// not opted out: something is held (so the check below is not empty)
 		await run();
 		expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBeGreaterThan(0);
@@ -182,30 +198,133 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		getDynamicGlobalProperties: async () => ({ total_vesting_fund_hive: '1.000 HIVE', total_vesting_shares: '1.000000 VESTS' }),
 		call: async (method, params) => (method === 'get_vesting_delegations' ? fakeNode.database.call(method, params)
 			: [[1, { timestamp: '2026-09-22T00:00:00', op: ['transfer', {}] }],
-				[2, { timestamp: '2026-10-19T00:00:00', op: ['comment_benefactor_reward', { vesting_payout: '100.000000 VESTS', hive_payout: '0.000 HIVE', hbd_payout: '10.000 HBD' }] }]]),
+				[2, { timestamp: '2026-10-16T00:00:00', op: ['comment_benefactor_reward', { vesting_payout: '100.000000 VESTS', hive_payout: '0.000 HIVE', hbd_payout: '10.000 HBD' }] }]]),
 	} };
+	const MONDAY = new Date('2026-10-19T00:00:00Z');
 	const weekly = async () => {
 		written.length = 0;
-		await d.processSteemRewards('HIVE', 1000, weeklyNode, null, TRX, ACT, new Date('2026-10-22T00:00:00Z'));
+		await d.processSteemRewards('HIVE', 1000, weeklyNode, null, TRX, ACT, MONDAY);
 		return JSON.parse(written[0].data).map((r) => r.user).sort();
 	};
 	const unflag = () => ag.clearFlag(db, 'kid', { by: 'helper', source: ag.SUPPORT_SOURCE });
+	const heldRows = async () => (await db.collection(ag.HELD_COLLECTION).find({}).sort({ _id: 1 }).toArray());
 
-	test('weekly file rerun: listed in this week\'s file, then flagged: nothing held; held, then cleared: left out of the file', async () => {
+	test('weekly file rerun: listed in this week\'s file, then flagged: held with a note naming that file; held, then cleared: left out of the file', async () => {
 		await unflag();
 		expect(await weekly()).toEqual(['alice', 'bob', 'kid']);
-		expect(await db.collection(ag.WEEKLY_PAYEES).findOne({ _id: ag.weeklyPayeeId('HIVE', '2026-10-19', 'kid') })).toMatchObject({ user: 'kid', orig_account: 'kid', week: '2026-10-19' });
+		const first = written[0].name;
+		const listedRow = await db.collection(ag.WEEKLY_PAYEES).findOne({ _id: ag.weeklyPayeeId('HIVE', '2026-10-19', 'kid') });
+		expect(listedRow).toMatchObject({ user: 'kid', orig_account: 'kid', week: '2026-10-19', file: first });
 		await ag.flag(db, 'kid');
 		expect(await weekly()).toEqual(['alice', 'bob']);
-		expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBe(0);
-		// a new week's record is not this one: held, then the clear does not put kid back in
+		// a rerun the same day writes a new file; the first one is kept
+		expect(written[0].name).not.toBe(first);
+		expect(onDisk.has(first)).toBe(true);
+		const note = 'listed in the weekly file of ' + listedRow.listed_at.slice(0, 10) + ' (' + first + '); check that file before paying';
+		expect((await heldRows()).map((h) => [h._id, h.note])).toEqual([
+			['weekly_reward:HIVE:2026-10-19:kid:HBD', note], ['weekly_reward:HIVE:2026-10-19:kid:HIVE', note]]);
+		// a new week's record is not this one: held without a note, then the clear does not put kid back in
+		await db.collection(ag.HELD_COLLECTION).deleteMany({});
 		await db.collection(ag.WEEKLY_PAYEES).deleteMany({});
 		expect(await weekly()).toEqual(['alice', 'bob']);
-		expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBeGreaterThan(0);
+		expect((await heldRows()).map((h) => h.note)).toEqual([undefined, undefined]);
 		await unflag();
 		expect(await weekly()).toEqual(['alice', 'bob']);
 		expect(logs).toContain('weekly file: left out 1 delegator(s) with a held item');
 		expect(await db.collection(ag.WEEKLY_PAYEES).countDocuments({ orig_account: 'kid' })).toBe(0);
+	});
+
+	test('weekly file: only HBD held (a write that stopped part-way): left out, and the HIVE item is held too', async () => {
+		await unflag();
+		await ag.holdReward(db, { id: 'weekly_reward:HIVE:2026-10-19:kid:HBD', user: 'kid', kind: 'weekly_delegation_reward', amount: 1, currency: 'HBD',
+			ref: { chain: 'HIVE', date: '2026-10-19', orig_account: 'kid' } });
+		expect(await weekly()).toEqual(['alice', 'bob']);
+		expect(logs).toContain('weekly file: left out 1 delegator(s) with a held item');
+		const held = await heldRows();
+		expect(held.map((h) => [h._id, h.user, h.currency])).toEqual([
+			['weekly_reward:HIVE:2026-10-19:kid:HBD', 'kid', 'HBD'], ['weekly_reward:HIVE:2026-10-19:kid:HIVE', 'kid', 'HIVE']]);
+		expect(held[1].amount).toBeGreaterThan(0);
+		expect(held[0].amount).toBe(1); // the item already there is not changed
+	});
+
+	test('weekly file: a held write is retried; three failures stop before the record and the file', async () => {
+		d.__setHoldRetryMs(1);
+		const real = ag.holdRewards;
+		let fails = 2;
+		const spy = jest.spyOn(ag, 'holdRewards').mockImplementation(async (...a) => { if (fails-- > 0) throw new Error('db down'); return real(...a); });
+		try {
+			expect(await weekly()).toEqual(['alice', 'bob']);
+			expect(spy).toHaveBeenCalledTimes(3);
+			expect((await heldRows()).length).toBe(2);
+			await db.collection(ag.HELD_COLLECTION).deleteMany({});
+			await db.collection(ag.WEEKLY_PAYEES).deleteMany({});
+			fails = 3;
+			spy.mockClear();
+			written.length = 0;
+			await expect(d.processSteemRewards('HIVE', 1000, weeklyNode, null, TRX, ACT, MONDAY)).rejects.toThrow('db down');
+			expect(spy).toHaveBeenCalledTimes(3);
+			expect(written).toHaveLength(0);
+			expect(await db.collection(ag.WEEKLY_PAYEES).countDocuments({})).toBe(0);
+		} finally { d.__setHoldRetryMs(500); }
+	});
+
+	test('weekly file: the record write is retried; three failures stop before the file', async () => {
+		d.__setHoldRetryMs(1);
+		const { Collection } = jest.requireActual('mongodb');
+		const realBulk = Collection.prototype.bulkWrite;
+		let fails = 2;
+		const spy = jest.spyOn(Collection.prototype, 'bulkWrite').mockImplementation(function (...a) {
+			if (this.collectionName === ag.WEEKLY_PAYEES && fails-- > 0) return Promise.reject(new Error('db down'));
+			return realBulk.apply(this, a);
+		});
+		try {
+			expect(await weekly()).toEqual(['alice', 'bob']);
+			expect(await db.collection(ag.WEEKLY_PAYEES).countDocuments({})).toBe(2);
+			await db.collection(ag.WEEKLY_PAYEES).deleteMany({});
+			fails = 3;
+			written.length = 0;
+			await expect(d.processSteemRewards('HIVE', 1000, weeklyNode, null, TRX, ACT, MONDAY)).rejects.toThrow('db down');
+			expect(written).toHaveLength(0);
+		} finally { spy.mockRestore(); d.__setHoldRetryMs(500); }
+	});
+
+	test('weekly file: a failed file write fails the run', async () => {
+		failWrite = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+		await expect(d.processSteemRewards('HIVE', 1000, weeklyNode, null, TRX, ACT, MONDAY)).rejects.toThrow('ENOSPC');
+	});
+
+	test('weekly file: an earlier file of the same day is never replaced', async () => {
+		await weekly();
+		const first = written[0].name;
+		expect(first).toMatch(/^HIVErewards\d{4}-\d{2}-\d{2}\.json$/);
+		expect(written[0].opts).toEqual({ flag: 'wx' });
+		await weekly();
+		expect(written[0].name).toBe(first.replace('.json', '-2.json'));
+		await weekly();
+		expect(written[0].name).toBe(first.replace('.json', '-3.json'));
+	});
+
+	test('weekly file: a start that is not a Monday (UTC) is refused, nothing written or held', async () => {
+		for (const day of ['2026-10-22T00:00:00Z', '2026-10-18T23:00:00Z', '2026-10-20T00:00:00Z']) {
+			await expect(d.processSteemRewards('HIVE', 1000, weeklyNode, null, TRX, ACT, new Date(day))).rejects.toThrow(/is not a Monday/);
+		}
+		expect(written).toHaveLength(0);
+		expect(await db.collection(ag.HELD_COLLECTION).countDocuments({})).toBe(0);
+	});
+
+	test('weekly file: a flagged delegator with an alt account: the held items name the alt as payee, the delegator in ref', async () => {
+		const alt = d.ALT_BENEFICIARIES.find((a) => a.steem_reward_benefit === '1' && !d.ALT_BENEFICIARIES.some((b) => b.delegator === a.delegator && b !== a));
+		chainHp[alt.delegator] = 300;
+		await db.collection(TRX).insertOne({ delegator: alt.delegator, steem_power: 300, tx_date: longAgo, vesting_shares: '300 VESTS' });
+		await db.collection(ACT).insertOne({ _id: alt.delegator, delegator: alt.delegator, steem_power: 300, tx_date: longAgo });
+		await ag.flag(db, alt.delegator);
+		const users = await weekly();
+		expect(users).not.toContain(alt.alt_account);
+		const held = (await heldRows()).filter((h) => h.ref.orig_account === alt.delegator);
+		expect(held.map((h) => [h._id, h.user, h.currency])).toEqual([
+			['weekly_reward:HIVE:2026-10-19:' + alt.delegator + ':HBD', alt.alt_account, 'HBD'],
+			['weekly_reward:HIVE:2026-10-19:' + alt.delegator + ':HIVE', alt.alt_account, 'HIVE']]);
+		expect((await ag.heldRewards(db, alt.alt_account)).length).toBe(2);
 	});
 
 	test('daily AFIT rerun the same day: paid, then flagged: nothing held, the row stays', async () => {

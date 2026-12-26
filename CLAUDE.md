@@ -373,10 +373,14 @@ signal>, source: 'app_signal'}`, upserted. The bracket is never stored, logged o
 (ISO), `cleared_by` (`'app_18_plus'` or the support name), `cleared_source` (`'app_signal'` /
 `'support'`). Only an `'app_signal'` flag is cleared by an 18_plus login; a `'support'` flag
 only by support. A cleared account that signals under 18 again is flagged again (source
-`'app_signal'`, new `seen_at`; the earlier `cleared_*`, `flagged_by` and `flagged_at` go). Only a
+`'app_signal'`, new `seen_at`; the earlier `cleared_*`, `flagged_by` and `flagged_at` go). A flag
+is one write (`flag()`): a standing flag keeps its `seen_at` and source (a support flag stays
+support), and a row never reads as flagged and cleared at once. Only a
 "not flagged" answer is cached (60s, in-process); a "flagged" one is always read again, so a clear
-is seen everywhere at once. A flag written by another process is seen within 60s (logins always
-read the DB).
+is seen everywhere at once. A flag written by another process is seen within 60s by the session
+routes; logins and the reward paths (holds, gadget and friend routes, ad rewards, Spotlight,
+Sleigh Bell, Spotlight Star) always read the DB. A cached answer never replaces a newer one
+written while it was being read.
 
 Support: someone blocked by mistake contacts Actifit through info@actifit.io, Discord or
 Telegram (the existing public channels). Support (HiveData) runs the scripts below only after
@@ -390,8 +394,11 @@ Support (scripts, read `config.json` at run time; no HTTP route):
   tells the user to clear the Actifit app's storage (or reinstall the app), so the phone's own
   flag goes too.
 - `node scripts/age_held_rewards.js <account> [--mark-paid <id> --by <name>]`: lists the held
-  rewards; `--mark-paid` marks one paid by hand (refused while the account is flagged, and when
-  the payout's own records show it was paid automatically). Nothing is paid automatically.
+  rewards (a held item its payout's own records show paid is marked `ALREADY PAID - do not pay`;
+  an item's `note` is printed); `--mark-paid` marks one paid by hand (refused while the account
+  is flagged, and when the payout's own records show it was paid automatically). Nothing is paid
+  automatically. Held ids can contain spaces (`web_reward:Web Edit:...`): quote them on the
+  command line.
 - Each script takes only its own options (another script's `--dry-run` or `--mark-paid` is refused). The three scripts refuse to act on an unknown option, an option where a value belongs, a
   `--by` that is not a simple name (letters, digits, `.`, `_`, `-`, up to 32) or anything but
   exactly one valid account. `age_flag.js` warns (and still flags) an account with no balance,
@@ -406,7 +413,9 @@ proof, with an answer the route already gives.
 - gadget activation by a flagged owner. The friend (benefic) is not checked: a flagged account
   has no session and its payouts are skipped.
 - friend requests and acceptances signed by a flagged account (`/addFriend*`, `/acceptFriend*`;
-  cancel and drop stay allowed). The other side is not checked, for the same reason.
+  cancel and drop stay allowed): answered `200 {status: 'error'}`, the routes' usual failure
+  answer (no session is involved, so no `age_restricted`). The other side is not checked, for
+  the same reason.
 - web vote/edit/comment AFIT rewards, ad rewards (`/ssv-verify`; a failed lookup puts the
   intent back for a retry), earned-code redemption of a flagged owner.
 - the Arena tailer: `join`, `checkin`, `challenge_create` (`arena.NOT_ELIGIBLE`, after the
@@ -450,8 +459,10 @@ inviter's monthly cap; Spotlight Star exclusions, bans and phishing list), so an
 held if it would really have been paid.
 A reward is never both paid and held (`age_gate.paidInLedger` reads each payout's own record):
 - nothing is held that its payout record shows paid already (`user_gadgets.reward_key`, the
-  day's `Delegation` row of that delegator, `weekly_reward_payees`, the day's ad reward row, the
-  day's web reward row);
+  day's `Delegation` / `Delegation On Behalf` row of that delegator, the day's ad reward row, the
+  day's web reward row). The weekly HIVE/HBD file is paid by hand from the file of a local run,
+  so being listed in the file the bot wrote is not a payment: such an item is still held, with
+  `note: 'listed in the weekly file of <day> (<file>); check that file before paying'`;
 - a held item owns its payout: while it exists (any status) the automatic run never pays that
   reward (the Sleigh Bell / Spotlight Star copy is not granted, the daily row and the weekly
   file line are left out, the ad reward answers "already rewarded", the web reward is not
@@ -459,9 +470,14 @@ A reward is never both paid and held (`age_gate.paidInLedger` reads each payout'
   row), then marks it paid;
 - `--mark-paid` (`markHeldPaid`) is refused when the payout record shows it paid automatically.
 The weekly HIVE/HBD file's record is `weekly_reward_payees` `{_id: '<chain>:<week Monday>:<delegator>',
-chain, week, user, orig_account, steem, sbd, listed_at}`, written with the file (first listing kept).
-A held write in the daily delegation run and the weekly file is tried 3 times before the run
-stops (nothing paid; the rerun does both).
+chain, week, user, orig_account, steem, sbd, file, listed_at}`, written just before the file (first
+listing kept); it only feeds that note. A held write in the daily delegation run and the weekly
+file, and the `weekly_reward_payees` write, are tried 3 times before the run stops (nothing paid,
+no file; the rerun does both). The weekly run refuses a start that is not a Monday (UTC). Each
+run writes a new file: an earlier file of the same day is never replaced
+(`HIVErewards<day>.json`, then `HIVErewards<day>-2.json`, ...), and a failed write fails the run.
+The HIVE and HBD items of one delegator are written together; a delegator left out with only one
+of them held gets the other held too.
 - `delegation_reward:<chain>:<day>:<delegator>` (daily AFIT, written with the run's rows, not in
   a test run), `weekly_reward:<chain>:<week Monday>:<delegator>:<HIVE|HBD>` (the weekly file's sums);
   `user` is the payee (an alt account when the rewards go there), `ref.orig_account` the
@@ -476,10 +492,14 @@ Not held: the AFIT -> H-E move and the BSC bridge (the account's own funds; the 
 stays as it is), and the random draws (the gadget buy prize draw, Spotlight): a flagged account
 is not in the draw, so there is no amount it would have been paid. AFIT for reports is paid by
 the actifit-voter repo, not here: it needs its own change.
-Rollback note: code from before the held rewards (master before #306) does not know them. Within
-its lookback (Spotlight Star 14 days) it would grant the copies held here to an account whose flag
-was cleared, and leave the held items marked held: after such a rollback, check `age_held_rewards`
-against `user_gadgets` (`reward_key`) by hand before marking anything paid.
+Rollback note: code from before the held rewards (master before #306) does not know them or the
+flag. It pays and grants to accounts that are still flagged, and pays the rewards held here
+(daily AFIT, the weekly file, ad and web rewards, and within its lookback the gadget copies,
+Spotlight Star 14 days), leaving the held items marked held. After such a rollback, check
+`age_held_rewards` against each payout's records (`user_gadgets.reward_key`, `token_transactions`,
+the weekly files) by hand before marking anything paid. Do not deploy (or roll back) between the
+two Monday runs (api2 writes the weekly file at 08:00 UTC, then the local `npm run delegate`
+writes the file that is paid), and update the local checkout at the same time as the servers.
 
 Lookups: checkHdrs and the routes above use that cache; login always reads the DB fresh. A
 failed lookup refuses (retryable where the route has a retry path).

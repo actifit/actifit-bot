@@ -31,7 +31,8 @@
  * `age_gate_enabled: false` in config turns every check off (POST /app/ageSignal still
  * answers 200 {ok: true}, and stores nothing).
  *
- * Flag lookups are cached in-process for CACHE_MS; flag() updates the cache of the process
+ * Flag lookups are cached in-process for CACHE_MS (only a "not flagged" answer is served from
+ * the cache; reward paths and logins read fresh); flag() updates the cache of the process
  * that sets it at once (other processes see it within CACHE_MS).
  *
  * Load-time safe: no config or DB access at require.
@@ -91,16 +92,22 @@ function enabledIn(config) {
 // ---- cache (one per process, shared by every gate) ----------------------------------------
 
 const cache = new Map();
+// every cache write and every DB read gets the next number: a read only writes its answer when
+// nothing newer was written since it started (a slow "not flagged" read never replaces the
+// "flagged" that flag() wrote meanwhile)
+let cacheSeq = 0;
 
 function cached(user, nowMs) {
 	const hit = cache.get(user);
 	return hit && nowMs - hit.at < CACHE_MS ? hit.flagged : undefined;
 }
 
-function remember(user, flagged, nowMs) {
+function remember(user, flagged, nowMs, seq = ++cacheSeq) {
+	const hit = cache.get(user);
+	if (hit && hit.seq > seq) return;
 	cache.delete(user);
 	if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
-	cache.set(user, { flagged, at: nowMs });
+	cache.set(user, { flagged, at: nowMs, seq });
 }
 
 function invalidate(user) {
@@ -118,21 +125,25 @@ function resetCache() {
 const CLEARED_FIELDS = { cleared_at: '', cleared_by: '', cleared_source: '' };
 
 /**
- * Mark an account under 18. Keeps the first seen_at of a standing flag; a cleared row is
- * flagged again as a new app signal. Answers whether a row was written.
+ * Mark an account under 18, in one write (so a clear running at the same time never leaves a
+ * mixed row). A standing flag keeps its seen_at, source (a support flag stays support) and
+ * flagged_by/flagged_at; a new or cleared row becomes a new app signal (new seen_at, nothing
+ * of an earlier support flag stays). Any cleared_* goes. Answers whether a row was written.
  */
 async function flag(db, user, { now = Date.now } = {}) {
 	const u = accountKey(user);
 	if (!u) return false;
-	await db.collection(COLLECTION).updateOne(
-		{ _id: u, under18: false },
-		// a new app signal: nothing of the earlier support flag or clear stays on the row
-		{ $set: { under18: true, seen_at: new Date(now()).toISOString(), source: SOURCE },
-			$unset: { ...CLEARED_FIELDS, flagged_by: '', flagged_at: '' } });
-	await db.collection(COLLECTION).updateOne(
-		{ _id: u },
-		{ $set: { under18: true }, $setOnInsert: { seen_at: new Date(now()).toISOString(), source: SOURCE } },
-		{ upsert: true });
+	const keep = (field, otherwise) => ({ $cond: [{ $eq: ['$under18', true] }, '$' + field, otherwise] });
+	await db.collection(COLLECTION).updateOne({ _id: u }, [
+		{ $set: {
+			seen_at: keep('seen_at', new Date(now()).toISOString()),
+			source: keep('source', SOURCE),
+			flagged_by: keep('flagged_by', '$$REMOVE'),
+			flagged_at: keep('flagged_at', '$$REMOVE'),
+			under18: true,
+		} },
+		{ $unset: Object.keys(CLEARED_FIELDS) },
+	], { upsert: true });
 	remember(u, true, now());
 	return true;
 }
@@ -146,13 +157,14 @@ async function isFlagged(db, user, { now = Date.now, fresh = false } = {}) {
 	const u = accountKey(user);
 	if (!u) return false;
 	const nowMs = now();
+	const seq = ++cacheSeq;
 	const hit = fresh ? undefined : cached(u, nowMs);
 	// only "not flagged" is answered from the cache: a cached "flagged" is read again, so a clear
 	// made by another process is seen at once (an app that flags itself on age_restricted would
 	// otherwise lock the phone again). Flagged accounts are rare and have no session.
 	if (hit === false) return false;
 	const row = await db.collection(COLLECTION).findOne({ _id: u, under18: true }, { projection: { _id: 1 } });
-	remember(u, !!row, nowMs);
+	remember(u, !!row, nowMs, seq);
 	return !!row;
 }
 
@@ -204,7 +216,8 @@ const dayRange = (day) => {
 
 /**
  * Did the automatic run already pay the reward behind a held item? Read from the payout's own
- * records (item {id or _id, user, kind, ref}). An unknown kind has no automatic payer: false.
+ * records (item {id or _id, user, kind, ref}). An unknown kind, or one paid by hand (the weekly
+ * HIVE/HBD file), has no automatic payer: false.
  */
 async function paidInLedger(db, item) {
 	const ref = (item && item.ref) || {};
@@ -214,7 +227,10 @@ async function paidInLedger(db, item) {
 		case 'gadget_copy': col = 'user_gadgets'; q = { reward_key: id }; break;
 		case 'delegation_reward':
 			q = { chain: ref.chain, orig_account: ref.orig_account, reward_activity: /^Delegation/, date: dayRange(ref.date) }; break;
-		case 'weekly_delegation_reward': col = WEEKLY_PAYEES; q = { _id: weeklyPayeeId(ref.chain, ref.date, ref.orig_account) }; break;
+		// the weekly file is paid by hand from the file of a local run: being listed in the file
+		// the bot wrote is not a payment record (the held item carries a note instead, see
+		// delegations.js), so nothing here reads as paid
+		case 'weekly_delegation_reward': return false;
 		// the row of this user, tier and day, in either id format (older rows have ObjectIds)
 		case 'ad_reward':
 			q = { $or: [{ _id: ref.row_id }, { user: item.user, reward_activity: 'Ad Reward', tier: String(ref.tier), date: dayRange(ref.day) }] }; break;
@@ -241,29 +257,45 @@ async function heldIds(db, ids) {
 }
 
 /**
- * Record a reward a flagged account would have been paid: item {id (the key per payout),
- * user, kind, amount, currency, ref}. A rerun with the same id changes nothing. Answers
- * 'held' (recorded now or before), 'paid' (the payout's own records show it already paid:
- * nothing recorded) or false (a bad item).
+ * Record rewards a flagged account would have been paid, in one write: items [{id (the key per
+ * payout), user, kind, amount, currency, ref, note?}]. A rerun with the same id changes
+ * nothing. Answers, per item, 'held' (recorded now or before), 'paid' (the payout's own
+ * records show it already paid: nothing recorded) or false (a bad item). `note` (text for
+ * support) is stored when given.
  */
-async function holdReward(db, item, { now = Date.now } = {}) {
-	const u = accountKey(item && item.user);
-	const amount = Number(item && item.amount);
-	if (!u || typeof item.id !== 'string' || !item.id || !(amount > 0)) return false;
-	if (await heldExists(db, item.id)) return 'held';
-	if (await paidInLedger(db, Object.assign({}, item, { user: u }))) return 'paid';
-	try {
-		await db.collection(HELD_COLLECTION).updateOne({ _id: item.id }, {
-			$setOnInsert: {
-				user: u, kind: item.kind, amount, currency: item.currency,
-				ref: item.ref === undefined ? null : item.ref,
-				held_at: new Date(now()).toISOString(), status: 'held',
-			},
-		}, { upsert: true });
-	} catch (err) {
-		if (!(err && err.code === 11000)) throw err; // a parallel write of the same item
+async function holdRewards(db, items, { now = Date.now } = {}) {
+	const out = [];
+	const writes = [];
+	for (const item of Array.isArray(items) ? items : []) {
+		const u = accountKey(item && item.user);
+		const amount = Number(item && item.amount);
+		if (!u || typeof item.id !== 'string' || !item.id || !(amount > 0)) { out.push(false); continue; }
+		if (await heldExists(db, item.id)) { out.push('held'); continue; }
+		if (await paidInLedger(db, Object.assign({}, item, { user: u }))) { out.push('paid'); continue; }
+		const doc = {
+			user: u, kind: item.kind, amount, currency: item.currency,
+			ref: item.ref === undefined ? null : item.ref,
+			held_at: new Date(now()).toISOString(), status: 'held',
+		};
+		if (typeof item.note === 'string' && item.note) doc.note = item.note;
+		writes.push({ updateOne: { filter: { _id: item.id }, update: { $setOnInsert: doc }, upsert: true } });
+		out.push('held');
 	}
-	return 'held';
+	if (writes.length) {
+		try {
+			await db.collection(HELD_COLLECTION).bulkWrite(writes, { ordered: false });
+		} catch (err) {
+			// a parallel write of the same item is fine; anything else fails the call
+			const errs = (err && err.writeErrors) || (err && err.code === 11000 ? [err] : []);
+			if (!errs.length || errs.some((e) => e.code !== 11000)) throw err;
+		}
+	}
+	return out;
+}
+
+/** holdRewards for one item: 'held', 'paid' or false. */
+async function holdReward(db, item, opts) {
+	return (await holdRewards(db, [item], opts))[0];
 }
 
 /** Every held item for an account (as payee, or as the delegator behind it), oldest first. */
@@ -338,7 +370,8 @@ function createAgeGate({ getDb, getConfig, log = console.log, now = Date.now }) 
 
 	const gate = {
 		enabled,
-		isFlagged: async (user) => enabled() && isFlagged(getDb(), user, opts),
+		// `fresh` reads the DB (reward paths); otherwise a "not flagged" may come from the cache
+		isFlagged: async (user, { fresh = false } = {}) => enabled() && isFlagged(getDb(), user, { now, fresh }),
 		flaggedAmong: async (users) => (enabled() ? flaggedAmong(getDb(), users) : new Set()),
 		allFlagged: async () => (enabled() ? allFlagged(getDb()) : new Set()),
 
@@ -390,7 +423,7 @@ function createAgeGate({ getDb, getConfig, log = console.log, now = Date.now }) 
 		 * already paid (nothing held; the payer's once-only check answers as before).
 		 */
 		async holdIfRestricted(user, item) {
-			if (!(await gate.isFlagged(user))) return false;
+			if (!(await gate.isFlagged(user, { fresh: true }))) return false;
 			const it = typeof item === 'function' ? await item() : item;
 			if (!it) return true;
 			const r = await holdReward(getDb(), Object.assign({}, it, { user }), opts);
@@ -413,9 +446,9 @@ function createAgeGate({ getDb, getConfig, log = console.log, now = Date.now }) 
 			}
 		},
 
-		/** An isBlocked hook that also refuses flagged accounts (Spotlight, Sleigh Bell, Spotlight Star, ad rewards). */
+		/** An isBlocked hook that also refuses flagged accounts (Spotlight, Sleigh Bell, Spotlight Star, ad rewards; read fresh). */
 		orRestricted(isBlocked) {
-			return async (user) => (typeof isBlocked === 'function' && !!(await isBlocked(user))) || (await gate.isFlagged(user));
+			return async (user) => (typeof isBlocked === 'function' && !!(await isBlocked(user))) || (await gate.isFlagged(user, { fresh: true }));
 		},
 	};
 	return gate;
@@ -425,7 +458,7 @@ module.exports = {
 	COLLECTION, BRACKETS, CACHE_MS, REFUSAL, SIGNUP_REFUSAL, SOURCE, SUPPORT_SOURCE, APP_CLEAR, HELD_COLLECTION, WEEKLY_PAYEES,
 	parseBracket, isUnder18, under18Signal, accountKey, enabledIn,
 	flag, isFlagged, flaggedAmong, allFlagged, skipRestricted, invalidate, resetCache,
-	clearFlag, supportFlag, holdReward, heldRewards, markHeldPaid, paidInLedger, heldExists, heldIds, weeklyPayeeId,
+	clearFlag, supportFlag, holdReward, holdRewards, heldRewards, markHeldPaid, paidInLedger, heldExists, heldIds, weeklyPayeeId,
 	createAgeGate,
 	_unrecognisedCount: () => unrecognised,
 };

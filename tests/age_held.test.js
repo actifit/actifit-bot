@@ -253,6 +253,58 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			expect(await ag.supportFlag(db, 'kid3', {})).toBe(false);
 			expect(await row('kid3')).toBeNull();
 		});
+
+		test('flag() is one write: a standing support flag stays support (who, when, first seen kept); a cleared row becomes a new app signal', async () => {
+			const { Collection } = jest.requireActual('mongodb');
+			const spy = jest.spyOn(Collection.prototype, 'updateOne');
+			try {
+				await ag.supportFlag(db, 'sup', { by: 'helper', now: () => T - 5000 });
+				// a stray clear field on a standing flag (a clear that raced an older flag) goes too
+				await db.collection(ag.COLLECTION).updateOne({ _id: 'sup' }, { $set: { cleared_by: 'x' } });
+				spy.mockClear();
+				expect(await ag.flag(db, 'sup', { now: () => T })).toBe(true);
+				expect(spy).toHaveBeenCalledTimes(1);
+				expect(await row('sup')).toEqual({ _id: 'sup', under18: true, source: 'support', flagged_by: 'helper',
+					flagged_at: new Date(T - 5000).toISOString(), seen_at: new Date(T - 5000).toISOString() });
+				await ag.clearFlag(db, 'sup', { by: 'helper', source: ag.SUPPORT_SOURCE });
+				spy.mockClear();
+				await ag.flag(db, 'sup', { now: () => T + 1000 });
+				expect(spy).toHaveBeenCalledTimes(1);
+				expect(await row('sup')).toEqual({ _id: 'sup', under18: true, source: 'app_signal', seen_at: new Date(T + 1000).toISOString() });
+				// a new account: a new app signal
+				await ag.flag(db, 'brandnew', { now: () => T });
+				expect(await row('brandnew')).toEqual({ _id: 'brandnew', under18: true, source: 'app_signal', seen_at: new Date(T).toISOString() });
+			} finally { spy.mockRestore(); }
+		});
+
+		test('cache: a slow "not flagged" read never replaces a newer "flagged" written meanwhile', async () => {
+			let release;
+			const gateRead = new Promise((r) => { release = r; });
+			const slowDb = { collection: (name) => {
+				const real = db.collection(name);
+				if (name !== ag.COLLECTION) return real;
+				return Object.assign(Object.create(real), {
+					findOne: async (...a) => { const r = await real.findOne(...a); await gateRead; return r; },
+					updateOne: (...a) => real.updateOne(...a),
+				});
+			} };
+			const reading = ag.isFlagged(slowDb, 'racer');
+			await new Promise((r) => setTimeout(r, 20)); // the read has its (empty) answer, not yet returned
+			await ag.flag(db, 'racer');
+			release();
+			expect(await reading).toBe(false);
+			// the cache keeps "flagged": the next lookup reads the DB again and sees the flag
+			expect(await ag.isFlagged(db, 'racer')).toBe(true);
+		});
+
+		test('reward paths read fresh: holdIfRestricted holds even when "not flagged" is cached', async () => {
+			expect(await gate.isFlagged('freshkid')).toBe(false); // cached as not flagged
+			await db.collection(ag.COLLECTION).insertOne({ _id: 'freshkid', under18: true, source: 'app_signal' }); // another process
+			expect(await gate.isFlagged('freshkid')).toBe(false); // the cache, as documented
+			expect(await gate.holdIfRestricted('freshkid', { id: 'ad_reward:fresh', kind: 'ad_reward', amount: 1, currency: 'AFIT' })).toBe(true);
+			expect(await ag.heldExists(db, 'ad_reward:fresh')).toBe(true);
+			expect(await gate.orRestricted(null)('freshkid')).toBe(true);
+		});
 	});
 
 	describe('held rewards', () => {
@@ -308,8 +360,9 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 					() => db.collection('user_gadgets').insertOne({ user: 'kid', reward_key: 'sleigh_bell:self:kid' })],
 				[{ id: 'delegation_reward:HIVE:2026-12-24:kid', kind: 'delegation_reward', ref: { chain: 'HIVE', date: '2026-12-24', orig_account: 'kid' } },
 					() => db.collection('token_transactions').insertOne({ user: 'kid', chain: 'HIVE', date: day, reward_activity: 'Delegation', orig_account: 'kid', token_count: 1 })],
-				[{ id: 'weekly_reward:HIVE:2026-12-21:kid:HIVE', kind: 'weekly_delegation_reward', currency: 'HIVE', ref: { chain: 'HIVE', date: '2026-12-21', orig_account: 'kid' } },
-					() => db.collection(ag.WEEKLY_PAYEES).insertOne({ _id: ag.weeklyPayeeId('HIVE', '2026-12-21', 'kid'), user: 'kid' })],
+				// an alt account's AFIT row ('Delegation On Behalf'), found by the delegator
+				[{ id: 'delegation_reward:HIVE:2026-12-23:kid', kind: 'delegation_reward', user: 'kidalt', ref: { chain: 'HIVE', date: '2026-12-23', orig_account: 'kid' } },
+					() => db.collection('token_transactions').insertOne({ user: 'kidalt', chain: 'HIVE', date: new Date('2026-12-23T00:00:00Z'), reward_activity: 'Delegation On Behalf', orig_account: 'kid', token_count: 1 })],
 				[{ id: 'ad_reward:adreward:kid:3:2026-12-24', kind: 'ad_reward', ref: { row_id: 'adreward:kid:3:2026-12-24', tier: 3, day: '2026-12-24' } },
 					() => db.collection('token_transactions').insertOne({ _id: 'adreward:kid:3:2026-12-24', user: 'kid', reward_activity: 'Ad Reward', tier: '3', date: day })],
 				// an ad reward row from before the derived ids (ObjectId), same user, tier and day
@@ -334,6 +387,24 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			expect(await ag.paidInLedger(db, { ...ledgerCases()[1][0], ref: { chain: 'HIVE', date: '2026-12-25', orig_account: 'kid' } })).toBe(false);
 			expect(await ag.paidInLedger(db, { ...ledgerCases()[3][0], ref: { row_id: 'adreward:kid:1:2026-12-24', tier: 1, day: '2026-12-24' } })).toBe(false);
 			expect(await ag.paidInLedger(db, { id: 'x', kind: 'something_else', user: 'kid' })).toBe(false);
+		});
+
+		test('weekly file: being listed is not paid; the HIVE and HBD items are written in one write, with the note', async () => {
+			const weekly = (currency, extra = {}) => Object.assign({ id: 'weekly_reward:HIVE:2026-12-21:kid:' + currency, user: 'kid', kind: 'weekly_delegation_reward',
+				amount: 2, currency, ref: { chain: 'HIVE', date: '2026-12-21', orig_account: 'kid' } }, extra);
+			await db.collection(ag.WEEKLY_PAYEES).insertOne({ _id: ag.weeklyPayeeId('HIVE', '2026-12-21', 'kid'), user: 'kid' });
+			expect(await ag.paidInLedger(db, weekly('HIVE'))).toBe(false);
+			const { Collection } = jest.requireActual('mongodb');
+			const spy = jest.spyOn(Collection.prototype, 'bulkWrite');
+			try {
+				expect(await ag.holdRewards(db, [weekly('HIVE', { note: 'check it' }), weekly('HBD', { note: 'check it' }), weekly('X', { amount: 0 })])).toEqual(['held', 'held', false]);
+				expect(spy).toHaveBeenCalledTimes(1);
+			} finally { spy.mockRestore(); }
+			expect((await db.collection(ag.HELD_COLLECTION).find({}).sort({ _id: 1 }).toArray()).map((h) => [h.currency, h.note])).toEqual([['HBD', 'check it'], ['HIVE', 'check it']]);
+			expect(await ag.holdRewards(db, [weekly('HIVE', { amount: 9 })])).toEqual(['held']);
+			expect((await db.collection(ag.HELD_COLLECTION).findOne({ _id: weekly('HIVE').id })).amount).toBe(2);
+			// marking it paid by hand is not refused by the listing
+			expect(await ag.markHeldPaid(db, weekly('HIVE').id, { by: 'helper' })).toEqual({ ok: true });
 		});
 
 		test('markHeldPaid is refused when the payout record shows it paid automatically (each kind)', async () => {
@@ -384,6 +455,8 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 	});
 
 	describe('support scripts', () => {
+		const ledgerCasesForScripts = () => [[{ id: 'sleigh_bell:self:kid', user: 'kid', kind: 'gadget_copy', amount: 1, currency: 'gadget:x', ref: null },
+			() => db.collection('user_gadgets').insertOne({ user: 'kid', reward_key: 'sleigh_bell:self:kid' })]];
 		const out = () => { const lines = []; const print = (l) => lines.push(l); print.lines = lines; return print; };
 
 		test('age_flag.js: a support flag; usage without --by', async () => {
@@ -455,6 +528,23 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			expect(p.lines.join('\n')).toMatch(/k1 {2}ad_reward {2}2 AFIT {2}paid/);
 			expect((await db.collection(ag.HELD_COLLECTION).findOne({ _id: 'a1' })).status).toBe('held');
 			expect(await ageHeld.run(db, [], out())).toBe(2);
+		});
+
+		test('age_held_rewards.js marks an item its payout record shows paid, and prints an item\'s note', async () => {
+			const [[it, pay]] = ledgerCasesForScripts();
+			await ag.holdReward(db, it);
+			await ag.holdReward(db, { id: 'weekly_reward:HIVE:2026-12-21:kid:HIVE', user: 'kid', kind: 'weekly_delegation_reward', amount: 2, currency: 'HIVE',
+				ref: { chain: 'HIVE', date: '2026-12-21', orig_account: 'kid' }, note: 'listed in the weekly file of 2026-12-21; check that file before paying' });
+			let p = out();
+			await ageHeld.run(db, ['kid'], p);
+			expect(p.lines.join('\n')).not.toMatch(/ALREADY PAID/);
+			expect(p.lines.join('\n')).toMatch(/weekly_reward:HIVE:2026-12-21:kid:HIVE .* note: listed in the weekly file of 2026-12-21; check that file before paying/);
+			await pay();
+			p = out();
+			await ageHeld.run(db, ['kid'], p);
+			const line = p.lines.find((l) => l.includes(it.id));
+			expect(line).toMatch(/ {2}ALREADY PAID - do not pay/);
+			expect(p.lines.filter((l) => /ALREADY PAID/.test(l))).toHaveLength(1);
 		});
 
 		test('parseArgs is strict: a typo never acts', async () => {

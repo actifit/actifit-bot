@@ -1198,7 +1198,7 @@ app.get('/ssv-verify', async (req, res) => {
 			// recorded as held (age_held_rewards) and it gets the banned answer; the legacy
 			// format (no proof of the user) is refused for it, nothing held
 			hold: ageGate.holdIfRestricted,
-			restricted: (user) => ageGate.isFlagged(user),
+			restricted: (user) => ageGate.isFlagged(user, { fresh: true }),
 			notify: (user, amount, tier) => utils.sendNotification(db, user, 'actifit', 'receive_afit', 'payment', 'You received "' + amount + ' AFIT" via actifit app gadget prize in tier '+tier, 'https://actifit.io/'+user+'/wallet'),
 		});
 		return typeof out.body === 'string' ? res.status(out.status).end(out.body) : res.status(out.status).send(out.body);
@@ -4363,10 +4363,10 @@ app.get('/confirmProdReceipt', checkHdrs, async function(req, res){
 // once the signed transaction (or payment) is verified, with an answer the route already gives,
 // so before that proof every account gets the same answer. HIVE buys look the flag up before
 // the payment is verified, so a failed lookup is retryable there. true / false, or null when
-// the lookup failed (callers refuse).
+// the lookup failed (callers refuse). Read from the DB, not the cache.
 async function ageFlaggedSafe(user) {
 	try {
-		return !!(await ageGate.isFlagged(user));
+		return !!(await ageGate.isFlagged(user, { fresh: true }));
 	} catch (err) {
 		console.log('age gate: lookup failed - ' + (err && err.message ? err.message : err));
 		return null;
@@ -5664,16 +5664,11 @@ function friendshipFilter(user1, user2){
 }
 
 // Age assurance (18+) for a friend request or acceptance, after the signed transaction is
-// verified: a flagged signer (userA) is refused. userB goes through the usual path (a flagged
-// account has no session). Cancel and drop stay allowed. An answer to send, or null.
+// verified: a flagged signer (userA) is refused with the routes' usual failure answer
+// ({status: 'error'}, 200), as is a failed lookup. userB goes through the usual path (a
+// flagged account has no session). Cancel and drop stay allowed. An answer to send, or null.
 async function friendAgeRefusal(userA) {
-	const a = await ageFlaggedSafe(userA);
-	if (a === null) return ({status: 'error'});
-	return a ? ageGateLib.REFUSAL : null;
-}
-// The age refusal about the signer answers 403; every other answer keeps 200.
-function sendFriendOutcome(res, outc) {
-	res.status(outc === ageGateLib.REFUSAL ? 403 : 200).send(outc);
+	return (await ageFlaggedSafe(userA)) === false ? null : ({status: 'error'});
 }
 
 async function performAddFriendTrx(req){
@@ -5797,7 +5792,7 @@ app.get('/addFriendHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', keyRotat
 	}
 	
 	let outc = await performAddFriendTrx(req);
-	sendFriendOutcome(res, outc);
+	res.send(outc);
 
 });
 
@@ -5805,7 +5800,7 @@ app.get('/addFriendHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', keyRotat
 /* end point for adding user's friend */
 app.get('/addFriend/:userA/:userB/:blockNo/:trxID/:bchain', keyRotationGateByUserA, async function (req, res) {
 	let outc = await performAddFriendTrx(req);
-	sendFriendOutcome(res, outc);
+	res.send(outc);
 });
 
 async function performCancelFriendRequestTrx(req){
@@ -5941,14 +5936,14 @@ app.get('/acceptFriendHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', keyRo
 	}
 	
 	let outc = await performAcceptFriendTrx(req);
-	sendFriendOutcome(res, outc);
+	res.send(outc);
 	
 });
 
 /* end point for cancelling friend request */
 app.get('/acceptFriend/:userA/:userB/:blockNo/:trxID/:bchain', keyRotationGateByUserA, async function (req, res) {
 	let outc = await performAcceptFriendTrx(req);
-	sendFriendOutcome(res, outc);
+	res.send(outc);
 });
 
 

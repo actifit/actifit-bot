@@ -500,15 +500,18 @@ const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [
 			expect(notes.filter((_, i) => i % 2 === 0)).toEqual(notes.filter((_, i) => i % 2 === 1));
 		});
 
-		test('friend add/accept: a flagged signer is refused', async () => {
+		test('friend add/accept: a flagged signer is refused with the routes\' usual failure answer (200 {status: error})', async () => {
 			verifyFriend.mockImplementation(async () => true);
 			const kidAdd = await get('/addFriend/kidpub/adultfriend/1/trx16/HIVE');
-			expect(kidAdd.status).toBe(403);
-			expect(kidAdd.body).toEqual({ error: 'age_restricted' });
+			expect(kidAdd.status).toBe(200);
+			expect(kidAdd.body).toEqual({ status: 'error' });
 			await db.collection('user_requests').insertOne({ initiator: 'adultfriend', target: 'kidpub', request: 'friendship', status: 'pending', date: new Date() });
 			const kidAccept = await get('/acceptFriend/kidpub/adultfriend/1/trx17/HIVE');
-			expect(kidAccept.status).toBe(403);
-			expect(kidAccept.body).toEqual({ error: 'age_restricted' });
+			expect(kidAccept.status).toBe(200);
+			expect(kidAccept.body).toEqual({ status: 'error' });
+			// the same answer as a transaction that does not verify
+			verifyFriend.mockImplementation(async () => false);
+			expect((await get('/addFriend/adultpub/adultfriend/1/trx18/HIVE')).body).toEqual(kidAdd.body);
 			expect(await db.collection('user_requests').countDocuments({ status: 'pending' })).toBe(1);
 			expect(await db.collection('friends').countDocuments({})).toBe(0);
 		});

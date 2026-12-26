@@ -102,19 +102,37 @@ async function ageRestrictedSet() {
 	return ageGate.enabledIn(config) ? ageGate.allFlagged(db) : new Set();
 }
 
-// a held item's write is tried a few times before the run gives up (and pays nothing)
+// a held item's write (and the weekly file's record) is tried a few times before the run gives
+// up (and pays nothing)
 const HOLD_ATTEMPTS = 3;
 let holdRetryMs = 500;
-async function holdWithRetry(item) {
+async function withRetry(what, write) {
 	for (let attempt = 1; ; attempt++) {
 		try {
-			return await ageGate.holdReward(db, item);
+			return await write();
 		} catch (err) {
 			if (attempt >= HOLD_ATTEMPTS) throw err;
-			console.log('held reward write failed (attempt ' + attempt + ' of ' + HOLD_ATTEMPTS + '), retrying: ' + (err && err.message));
+			console.log(what + ' write failed (attempt ' + attempt + ' of ' + HOLD_ATTEMPTS + '), retrying: ' + (err && err.message));
 			await new Promise((r) => setTimeout(r, holdRetryMs * attempt));
 		}
 	}
+}
+const holdWithRetry = (item) => withRetry('held reward', () => ageGate.holdReward(db, item));
+
+// The weekly file's name for today (UTC): an earlier file of the same day is never replaced, the
+// next free name is used (HIVErewards2026-10-19.json, then HIVErewards2026-10-19-2.json, ...).
+function newWeeklyFileName(chain) {
+	const base = chain + 'rewards' + moment.utc().format('YYYY-MM-DD');
+	for (let n = 1; n <= 100; n++) {
+		const name = base + (n > 1 ? '-' + n : '') + '.json';
+		if (!fs.existsSync(name)) return name;
+	}
+	throw new Error('weekly file: no free file name for ' + base + '; file not written');
+}
+
+// Writes the weekly file only if that name is still free; throws on any failure.
+function writeNewFile(name, data) {
+	return new Promise((resolve, reject) => fs.writeFile(name, data, { flag: 'wx' }, (err) => (err ? reject(err) : resolve())));
 }
 
 /** The held item key of a delegator's daily AFIT reward (one per chain, day and delegator). */
@@ -1817,6 +1835,8 @@ async function processTokenRewards (chain, nodeLink, dbDelegLink, delTrxCol, act
 
 async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink, delTrxCol, activeDelColLink, start) {
   if (!start) start = moment().utc().startOf('date').toDate()
+  // the weekly file covers the week before a Monday (UTC); any other start is refused
+  if (moment.utc(start).isoWeekday() !== 1) throw new Error('weekly file: the start ' + moment.utc(start).format('YYYY-MM-DD') + ' (UTC) is not a Monday; file not written')
   // Get active delegations for the week
   console.log(config.pay_account)
   const to = moment(start).subtract(7, 'days').toDate()
@@ -1850,23 +1870,32 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
     const altOf = (u) => { const e = _.find(ALT_BENEFICIARIES, {'delegator': u, 'steem_reward_benefit': '1'}); return e ? e.alt_account : null }
     const weeklyAge = ageGate.skipRestricted(activeDelegations, await ageRestrictedSet(), (o) => [o.user, altOf(o.user)])
     if (weeklyAge.skipped) console.log('weekly file: skipped ' + weeklyAge.skipped + ' age-restricted account(s)')
-    // what they would have been paid (the same sums as the file below), held: one key per week (its Monday, so a
-    // rerun later that week finds the same key), delegator and currency
+    // what they would have been paid (the same sums as the file below), held: one key per week (its Monday),
+    // delegator and currency; HIVE and HBD of one delegator in one write, retried
     // (an opted-out delegator never gets here: chainBackedShares drops it)
-    // (each write retried; an item is not held when this week's file already listed the delegator)
-    const fileDay = moment.utc(start).startOf('isoWeek').format('YYYY-MM-DD')
+    const fileDay = moment.utc(start).format('YYYY-MM-DD')
     const weeklyHeldId = (u, currency) => 'weekly_reward:' + chain + ':' + fileDay + ':' + u + ':' + currency
-    for (const o of weeklyAge.left) {
-      const payee = altOf(o.user) || o.user
-      for (const [currency, perHp] of [['HIVE', rewardPerSteem], ['HBD', rewardPerSBD]]) {
-        await holdWithRetry({ id: weeklyHeldId(o.user, currency), user: payee, kind: 'weekly_delegation_reward',
-          amount: +(o.totalSteem * perHp).toFixed(3), currency, ref: { chain, date: fileDay, orig_account: o.user } })
-      }
-    }
     // a delegator with a held item this week is left out of the file (support pays it by hand)
     const heldNow = await ageGate.heldIds(db, weeklyAge.kept.flatMap((o) => [weeklyHeldId(o.user, 'HIVE'), weeklyHeldId(o.user, 'HBD')]))
-    const payable = weeklyAge.kept.filter((o) => !heldNow.has(weeklyHeldId(o.user, 'HIVE')) && !heldNow.has(weeklyHeldId(o.user, 'HBD')))
+    const heldHive = (o) => heldNow.has(weeklyHeldId(o.user, 'HIVE')), heldHbd = (o) => heldNow.has(weeklyHeldId(o.user, 'HBD'))
+    const payable = weeklyAge.kept.filter((o) => !heldHive(o) && !heldHbd(o))
     if (payable.length < weeklyAge.kept.length) console.log('weekly file: left out ' + (weeklyAge.kept.length - payable.length) + ' delegator(s) with a held item')
+    // held: the flagged ones, and a delegator left out with only one currency held (the other is held too)
+    const toHold = weeklyAge.left.concat(weeklyAge.kept.filter((o) => heldHive(o) !== heldHbd(o)))
+    // listed in a weekly file the bot wrote earlier this week is not paid (that file is paid by hand
+    // from a local run): the held item says so, for support to check that file first
+    const listedRows = toHold.length ? await db.collection(ageGate.WEEKLY_PAYEES).find({ _id: { $in: toHold.map((o) => ageGate.weeklyPayeeId(chain, fileDay, o.user)) } }).toArray() : []
+    const listedBy = new Map(listedRows.map((r) => [r.orig_account, r]))
+    for (const o of toHold) {
+      const payee = altOf(o.user) || o.user
+      const listedRow = listedBy.get(o.user)
+      const note = listedRow ? 'listed in the weekly file of ' + String(listedRow.listed_at).slice(0, 10)
+        + (listedRow.file ? ' (' + listedRow.file + ')' : '') + '; check that file before paying' : null
+      const items = [['HIVE', rewardPerSteem], ['HBD', rewardPerSBD]].map(([currency, perHp]) => Object.assign({
+        id: weeklyHeldId(o.user, currency), user: payee, kind: 'weekly_delegation_reward',
+        amount: +(o.totalSteem * perHp).toFixed(3), currency, ref: { chain, date: fileDay, orig_account: o.user } }, note ? { note } : {}))
+      await withRetry('held reward', () => ageGate.holdRewards(db, items))
+    }
     const listed = []
     const rewards = _.map(payable, function (o) {
 	 //skip opt out users from reward
@@ -1919,24 +1948,19 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
       totalUsers: rewards.length
     }
 	
-	var fs = require('fs');
-	
-	// the file's record (age assurance: a delegator listed in this week's file is never held for it)
-	if (listed.length) await db.collection(ageGate.WEEKLY_PAYEES).bulkWrite(listed.map((r) => ({ updateOne: {
-		filter: { _id: ageGate.weeklyPayeeId(chain, fileDay, r.orig_account) },
-		update: { $setOnInsert: { chain, week: fileDay, user: r.user, orig_account: r.orig_account, steem: r.steem, sbd: r.sbd, listed_at: new Date().toISOString() } },
-		upsert: true } })), { ordered: false })
-
-	var fileName = moment(moment().utc().startOf('date').toDate()).format('YYYY-MM-DD');
-	fileName = chain+"rewards"+fileName+".json";
+	// a new file each time (an earlier file of the same day is kept as it is)
+	const fileName = newWeeklyFileName(chain);
 	console.log("fileName:"+fileName);
-	fs.writeFile(fileName, JSON.stringify(rewards), function(err) {
-		if(err) {
-			return console.log(err);
-		}
+	// the file's record, first listing kept (age assurance: a delegator flagged after being listed gets
+	// a held item that names this file); retried, and a failure stops before the file is written
+	if (listed.length) await withRetry('weekly file record', () => db.collection(ageGate.WEEKLY_PAYEES).bulkWrite(listed.map((r) => ({ updateOne: {
+		filter: { _id: ageGate.weeklyPayeeId(chain, fileDay, r.orig_account) },
+		update: { $setOnInsert: { chain, week: fileDay, user: r.user, orig_account: r.orig_account, steem: r.steem, sbd: r.sbd, file: fileName, listed_at: new Date().toISOString() } },
+		upsert: true } })), { ordered: false }))
 
-		console.log("The file was saved!");
-	}); 
+	// a failed write fails the run
+	await writeNewFile(fileName, JSON.stringify(rewards));
+	console.log("The file was saved!");
 	/*
     const attachment = {
       filename: 'rewards.json',

@@ -43,14 +43,21 @@ function parseArgs(args, allowed) {
 	return out;
 }
 
+/**
+ * Prints the account's held items, one per line. A held item whose payout's own records show
+ * it paid is marked ALREADY PAID; an item's note (e.g. the weekly file to check) is printed too.
+ */
 async function printHeld(db, account, print) {
 	const items = await ageGate.heldRewards(db, account);
 	if (!items.length) { print('held rewards for @' + account + ': none'); return items; }
 	print('held rewards for @' + account + ' (' + items.length + '):');
 	for (const h of items) {
+		const paid = h.status === 'held' && await ageGate.paidInLedger(db, h);
 		print('  ' + h._id + '  ' + h.kind + '  ' + h.amount + ' ' + h.currency + '  ' + h.status
 			+ '  held ' + h.held_at + (h.user !== account ? '  payee @' + h.user : '')
-			+ (h.status === 'paid' ? '  paid ' + h.paid_at + ' by ' + h.paid_by : ''));
+			+ (h.status === 'paid' ? '  paid ' + h.paid_at + ' by ' + h.paid_by : '')
+			+ (paid ? '  ALREADY PAID - do not pay' : '')
+			+ (h.note ? '  note: ' + h.note : ''));
 	}
 	return items;
 }
