@@ -5,6 +5,7 @@ const utils = require('./utils')
 const afitBalance = require('./afit_balance')
 const afitTransfers = require('./afit_transfers')
 const mail = require('./mail')
+const ageGate = require('./age_gate')
 
 const config = utils.getConfig()
 
@@ -25,6 +26,7 @@ const hive_history_limit = 1000;
 const { Web3 } = require('web3');
 
 let fs = require('fs');
+const os = require('os');
 let jsonFile = "./AFIT_abi.json";
 
 let parsed= JSON.parse(fs.readFileSync(jsonFile));
@@ -90,6 +92,72 @@ const JOB_PAUSED = {
 	gadgetPrize: true,
 	bscBridge: true,
 };
+// Age assurance (18+, age_gate.js): the reward and payout runs below SKIP flagged accounts
+// and log a count, never names. Nothing is deleted, forfeited or moved: a reward run records
+// what a flagged account would have been paid in age_held_rewards (ageGate.holdReward), to be
+// paid by hand once the flag is cleared. Off with age_gate_enabled: false. A failed read
+// throws: the run pays nothing rather than paying a flagged account. A reward is never both
+// paid and held: nothing is held that this run's records show paid, and a reward with a
+// held item is left out of the payment (support pays it by hand).
+async function ageRestrictedSet() {
+	return ageGate.enabledIn(config) ? ageGate.allFlagged(db) : new Set();
+}
+
+// a held item's write (and the weekly file's record) is tried a few times before the run gives
+// up (and pays nothing)
+const HOLD_ATTEMPTS = 3;
+// what to do after the weekly run refused a start that is not a Monday (UTC)
+const WEEKLY_RERUN_HINT = 'Run again on Monday after 00:00 UTC (02:00 Beirut in winter, 03:00 in summer).';
+let holdRetryMs = 500;
+async function withRetry(what, write) {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await write();
+		} catch (err) {
+			if (attempt >= HOLD_ATTEMPTS) throw err;
+			console.log(what + ' write failed (attempt ' + attempt + ' of ' + HOLD_ATTEMPTS + '), retrying: ' + (err && err.message));
+			await new Promise((r) => setTimeout(r, holdRetryMs * attempt));
+		}
+	}
+}
+const holdWithRetry = (item) => withRetry('held reward', () => ageGate.holdReward(db, item));
+
+// The weekly file's name for today (UTC): an earlier file of the same day is never replaced, the
+// next free name is used (HIVErewards2026-10-19.json, then HIVErewards2026-10-19-2.json, ...),
+// starting at number `from`. Answers {name, n}.
+const WEEKLY_NAME_TRIES = 50;
+function newWeeklyFileName(chain, from = 1) {
+	const base = chain + 'rewards' + moment.utc().format('YYYY-MM-DD');
+	const nameOf = (n) => base + (n > 1 ? '-' + n : '') + '.json';
+	for (let n = from; n <= WEEKLY_NAME_TRIES; n++) {
+		const name = nameOf(n);
+		if (fs.existsSync(name)) continue;
+		if (n > 1) console.log('weekly file: WARNING an earlier file of the same day exists (' + nameOf(n - 1)
+			+ '), kept as it is; pay ONLY the file named in the last "fileName:" line');
+		return { name, n };
+	}
+	throw new Error('weekly file: no free file name for ' + base + '; file not written');
+}
+
+// Writes the weekly file only if that name is still free; throws on any failure.
+function writeNewFile(name, data) {
+	return new Promise((resolve, reject) => fs.writeFile(name, data, { flag: 'wx' }, (err) => (err ? reject(err) : resolve())));
+}
+
+/** The held item key of a delegator's daily AFIT reward (one per chain, day and delegator). */
+function delegationHeldId(chain, day, delegator) {
+	return 'delegation_reward:' + chain + ':' + day + ':' + delegator;
+}
+
+// The pending BSC bridge entries to process, oldest first. A flagged account's entries are held
+// (they stay pending, count only).
+async function bridgeEntriesToProcess() {
+	const entries = await db.collection('bsc_bridge_queue').find({status: 'pending'}).sort({'date': 1}).toArray();
+	const age = ageGate.skipRestricted(entries, await ageRestrictedSet());
+	if (age.skipped) console.log('BSC bridge: held ' + age.skipped + ' age-restricted entr(ies)');
+	return age.kept;
+}
+
 function payoutsPaused(job) {
 	if (process.env.NODE_ENV === 'test') return false;
 	if (JOB_PAUSED[job] !== false) {
@@ -231,7 +299,7 @@ async function processBSCTransfers(){
 		db = client.db(dbName)
 		
 		//fetch data of pending bridge items
-		let pendingBridgeEntries = await db.collection('bsc_bridge_queue').find({status: 'pending'}).sort({'date': 1}).toArray();
+		let pendingBridgeEntries = await bridgeEntriesToProcess();
 		console.log('found entries');
 		console.log(pendingBridgeEntries.length);
 		
@@ -516,6 +584,12 @@ async function processGadgetBuyPrize() {
 			console.log('kick off draw reward');
 			//fetch list of ticket holders
 			let entries = await utils.getGadgetBuyTickets(db);
+			// age assurance (18+): flagged accounts are not in the draw
+			if (Array.isArray(entries)) {
+				const ageSkip = ageGate.skipRestricted(entries, await ageRestrictedSet());
+				if (ageSkip.skipped) console.log('gadget buy prize: skipped ' + ageSkip.skipped + ' age-restricted ticket(s)');
+				entries = ageSkip.kept;
+			}
 			console.log(entries);
 			
 			//randomly pick winner and send rewards
@@ -801,6 +875,7 @@ async function processAfitMoves(testMode, deps = {}){
 
 		const poweringDown = await db.collection('powering_down_he').find().toArray();
 		const banned = new Set((await db.collection('banned_accounts').find({ban_status:"active"}).toArray()).map((b) => b.user));
+		const ageRestricted = await ageRestrictedSet();
 		const today = moment().utc().format('YYYY-MM-DD');
 		const winStart = moment().utc().startOf('date').toDate();
 		const expiryCutoff = moment(winStart).subtract(cfg.afit_powerdown_days || 7, 'days').toDate();
@@ -822,6 +897,12 @@ async function processAfitMoves(testMode, deps = {}){
 			}
 			if (banned.has(entry.user)){
 				console.log('user ' + entry.user + ' is banned. Skip');
+				summary.skipped++;
+				continue;
+			}
+			// age assurance (18+): skipped (the order stays as it is), no name logged
+			if (ageRestricted.has(ageGate.accountKey(entry.user))){
+				console.log('AFIT move: age-restricted account. Skip');
 				summary.skipped++;
 				continue;
 			}
@@ -1220,6 +1301,8 @@ async function airdropAFITX(){
 			
 			//let's also fetch banned accounts, to ensure they dont receive an airdrop
 			let banned_users = await db.collection('banned_accounts').find({ban_status:"active"}).toArray();
+			// age assurance (18+): flagged accounts are skipped like banned ones
+			const ageRestricted = await ageRestrictedSet();
 			
 			let delay = 0;
 			
@@ -1243,6 +1326,7 @@ async function airdropAFITX(){
 						break;
 					}
 				}
+				if (ageRestricted.has(ageGate.accountKey(entry.user))) user_banned = true;
 				if (!user_banned){
 				
 					setTimeout(function(){
@@ -1521,34 +1605,38 @@ async function startProcess (days, steemOnlyReward, updateDelegations) {
 	console.log('start:'+start);
 	console.log('txEnd:'+txEnd);
 	
-	// A failed AFIT day must not stop the Monday HIVE/HBD file below; it is re-thrown after.
-	let tokenRewardsError = null;
-	if (!steemOnlyReward) try {
+	var d = new Date();
+	var dayId = d.getDay();
+	await runRewardJobs(steemOnlyReward ? null : async () => {
 		console.log('processTokenRewards');
-		//steem based rewards
-		//await processTokenRewards('STEEM', client, bulk_delegation_entries, delegationTrxCol, actDelgCol, start, txEnd, days)
-		
 		//hive based rewards
 		await processTokenRewards('HIVE', hiveClient, bulk_hive_delegation_entries, hiveDelegationTrxCol, hiveActDelgCol, start, txEnd, days)
 		//update our user token count post reward
 		if (!testRun){
 			await updateUserTokens();
 		}
+	// Check if today is Monday, to calculate the HIVE/HBD rewards
+	}, dayId == 1 ? () => processSteemRewards('HIVE', hive_history_limit, hiveClient, bulk_hive_delegation_entries, hiveDelegationTrxCol, hiveActDelgCol, txEnd) : null);
+}
+
+// The daily AFIT day, then (on a Monday) the weekly HIVE/HBD file. A failed daily run does not
+// stop the weekly file: it is logged at once and thrown after; when both fail, the error names both.
+async function runRewardJobs(daily, weekly) {
+	const text = (err) => (err && err.message ? err.message : String(err));
+	let dailyError = null;
+	if (daily) try {
+		await daily();
 	} catch (err) {
-		tokenRewardsError = err;
+		dailyError = err;
+		console.log('daily AFIT rewards failed: ' + text(err));
 	}
-	var d = new Date();
-	var dayId = d.getDay();
-	// Check if today is Monday, to calculate steem rewards
-	if (dayId == 1){
-		//console.log('processSteemRewards');
-		//processTokenRewards (chain, nodeLink, dbDelegLink, delTrxCol, activeDelColLink, start, end, days) {
-		//let resSt = await processSteemRewards('STEEM', steem_history_limit, client, bulk_delegation_entries, delegationTrxCol, actDelgCol, txEnd)
-		//console.log('>>>>>STEEM REWARDS COMPLETE');
-		let resHv = await processSteemRewards('HIVE', hive_history_limit, hiveClient, bulk_hive_delegation_entries, hiveDelegationTrxCol, hiveActDelgCol, txEnd)
-		//console.log('>>>>>HIVE REWARDS COMPLETE');
+	if (weekly) try {
+		await weekly();
+	} catch (err) {
+		if (!dailyError) throw err;
+		throw new Error('daily AFIT rewards failed: ' + text(dailyError) + '; weekly file failed: ' + text(err));
 	}
-	if (tokenRewardsError) throw tokenRewardsError;
+	if (dailyError) throw dailyError;
 }
 
 // Alt beneficiaries: a delegator's rewards go to another account. This list is the
@@ -1683,7 +1771,7 @@ async function computeDelegationRewards (chain, nodeLink, delTrxCol, activeDelCo
 	const multiplier = chainTotalSP > weekly_rewd_cap ? weekly_rewd_cap / chainTotalSP : 1;
 	console.log('chain-backed HP: ' + chainTotalSP.toFixed(3) + ', cap: ' + weekly_rewd_cap + ', multiplier: ' + multiplier);
 
-	const rows = backed.map((u) => {
+	const computed = backed.map((u) => {
 		let reward_user = u.user;
 		let reward_activity = 'Delegation';
 		const alt = _.find(ALT_BENEFICIARIES, { delegator: u.user, reward_benefit: '1' });
@@ -1701,6 +1789,17 @@ async function computeDelegationRewards (chain, nodeLink, delTrxCol, activeDelCo
 			date: end
 		};
 	}).filter((r) => r.token_count > 0);
+	// age assurance (18+): a flagged payee or delegator is skipped (see ageRestrictedSet); the
+	// multiplier above is unchanged, so nobody else's reward moves
+	const ageSkip = ageGate.skipRestricted(computed, await ageRestrictedSet(), (r) => [r.user, r.orig_account]);
+	const rows = ageSkip.kept;
+	if (ageSkip.skipped) console.log('delegator rewards: skipped ' + ageSkip.skipped + ' age-restricted account(s)');
+	// what they would have been paid, recorded as held by processTokenRewards (one key per day and delegator)
+	const day = moment.utc(end).format('YYYY-MM-DD');
+	const held = ageSkip.left.map((r) => ({
+		id: delegationHeldId(chain, day, r.orig_account), user: r.user, kind: 'delegation_reward',
+		amount: r.token_count, currency: 'AFIT', ref: { chain, date: day, orig_account: r.orig_account },
+	}));
 
 	const total = rows.reduce((a, r) => a + r.token_count, 0);
 	const maxTotal = DAILY_TOTAL_TOLERANCE * days * weekly_rewd_cap;
@@ -1717,21 +1816,41 @@ async function computeDelegationRewards (chain, nodeLink, delTrxCol, activeDelCo
 	if (!(total <= maxTotal)) {
 		throw new Error('delegator rewards total ' + total.toFixed(3) + ' is above the limit ' + maxTotal.toFixed(3) + '; nothing paid');
 	}
-	return { rows, total, maxTotal, multiplier, skipped, capped, end };
+	return { rows, total, maxTotal, multiplier, skipped, capped, end, held };
+}
+
+/**
+ * Writes a computed day (computeDelegationRewards): the held items first (each write retried;
+ * if one still fails, nothing is paid and the rerun does both; an item whose reward this
+ * day's rows already paid is not held), then the rows, leaving out any row whose reward has a
+ * held item (support pays it by hand). Answers the rows written.
+ */
+async function writeDelegationRewards (chain, result) {
+	for (const item of result.held) await holdWithRetry(item);
+	const day = moment.utc(result.end).format('YYYY-MM-DD');
+	const keyOf = (r) => delegationHeldId(chain, day, r.orig_account);
+	const heldNow = await ageGate.heldIds(db, result.rows.map(keyOf));
+	const rows = result.rows.filter((r) => !heldNow.has(keyOf(r)));
+	if (rows.length < result.rows.length) console.log('delegator rewards: left out ' + (result.rows.length - rows.length) + ' reward(s) with a held item');
+	// wait for every write, so the balance rebuild that follows sees them all
+	await Promise.all(rows.map(upsertRewardTransaction));
+	return rows;
 }
 
 async function processTokenRewards (chain, nodeLink, dbDelegLink, delTrxCol, activeDelColLink, start, end, days) {
 	const result = await computeDelegationRewards(chain, nodeLink, delTrxCol, activeDelColLink, start, end, days);
 	//only send out funds if not a test run
 	if (!testRun){
-		// wait for every write, so the balance rebuild that follows sees them all
-		await Promise.all(result.rows.map(upsertRewardTransaction));
+		await writeDelegationRewards(chain, result);
 	}
 	return result;
 }
 
 async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink, delTrxCol, activeDelColLink, start) {
   if (!start) start = moment().utc().startOf('date').toDate()
+  // the weekly file covers the week before a Monday (UTC); any other start is refused
+  if (moment.utc(start).isoWeekday() !== 1) throw new Error('weekly file: the start ' + moment.utc(start).format('YYYY-MM-DD') + ' (UTC) is not a Monday; file not written.'
+    + ' ' + WEEKLY_RERUN_HINT)
   // Get active delegations for the week
   console.log(config.pay_account)
   const to = moment(start).subtract(7, 'days').toDate()
@@ -1760,7 +1879,39 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
     if (!(totalDelegatedSteem > 0)) throw new Error('weekly file: no chain-backed delegator; file not written')
     const rewardPerSteem = steemRewards / totalDelegatedSteem
 	const rewardPerSBD = sbdRewards / totalDelegatedSteem
-    const rewards = _.map(activeDelegations, function (o) {
+    // Age assurance (18+): a flagged delegator (or its alt account) is skipped AFTER the per-HP
+    // share is worked out, so its share is simply not paid and nobody else's moves.
+    const altOf = (u) => { const e = _.find(ALT_BENEFICIARIES, {'delegator': u, 'steem_reward_benefit': '1'}); return e ? e.alt_account : null }
+    const weeklyAge = ageGate.skipRestricted(activeDelegations, await ageRestrictedSet(), (o) => [o.user, altOf(o.user)])
+    if (weeklyAge.skipped) console.log('weekly file: skipped ' + weeklyAge.skipped + ' age-restricted account(s)')
+    // what they would have been paid (the same sums as the file below), held: one key per week (its Monday),
+    // delegator and currency; HIVE and HBD of one delegator in one write, retried
+    // (an opted-out delegator never gets here: chainBackedShares drops it)
+    const fileDay = moment.utc(start).format('YYYY-MM-DD')
+    const weeklyHeldId = (u, currency) => 'weekly_reward:' + chain + ':' + fileDay + ':' + u + ':' + currency
+    // a delegator with a held item this week is left out of the file (support pays it by hand)
+    const heldNow = await ageGate.heldIds(db, weeklyAge.kept.flatMap((o) => [weeklyHeldId(o.user, 'HIVE'), weeklyHeldId(o.user, 'HBD')]))
+    const heldHive = (o) => heldNow.has(weeklyHeldId(o.user, 'HIVE')), heldHbd = (o) => heldNow.has(weeklyHeldId(o.user, 'HBD'))
+    const payable = weeklyAge.kept.filter((o) => !heldHive(o) && !heldHbd(o))
+    if (payable.length < weeklyAge.kept.length) console.log('weekly file: left out ' + (weeklyAge.kept.length - payable.length) + ' delegator(s) with a held item')
+    // held: the flagged ones, and a delegator left out with only one currency held (the other is held too)
+    const toHold = weeklyAge.left.concat(weeklyAge.kept.filter((o) => heldHive(o) !== heldHbd(o)))
+    // listed in a weekly file an earlier run wrote this week is not a payment (api2 and the local
+    // checkout both write one; only the local run's file is paid by hand): the held item says so
+    const listedRows = toHold.length ? await db.collection(ageGate.WEEKLY_PAYEES).find({ _id: { $in: toHold.map((o) => ageGate.weeklyPayeeId(chain, fileDay, o.user)) } }).toArray() : []
+    const listedBy = new Map(listedRows.map((r) => [r.orig_account, r]))
+    for (const o of toHold) {
+      const payee = altOf(o.user) || o.user
+      const listedRow = listedBy.get(o.user)
+      const note = listedRow ? 'listed by an earlier run in ' + listedRow.file + ' on ' + String(listedRow.listed_at).slice(0, 10)
+        + ' (host ' + (listedRow.host || 'unknown') + '); pay unless the file that was actually PAID (the local run\'s) contains them' : null
+      const items = [['HIVE', rewardPerSteem], ['HBD', rewardPerSBD]].map(([currency, perHp]) => Object.assign({
+        id: weeklyHeldId(o.user, currency), user: payee, kind: 'weekly_delegation_reward',
+        amount: +(o.totalSteem * perHp).toFixed(3), currency, ref: { chain, date: fileDay, orig_account: o.user } }, note ? { note } : {}))
+      await withRetry('held reward', () => ageGate.holdRewards(db, items))
+    }
+    const listed = []
+    const rewards = _.map(payable, function (o) {
 	 //skip opt out users from reward
 		var user_opted_out = false;
 		for (var n = 0; n < config.exclude_rewards.length; n++) {
@@ -1789,6 +1940,7 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
 				steem: +(o.totalSteem * rewardPerSteem).toFixed(3),
 				sbd: +(o.totalSteem * rewardPerSBD).toFixed(3)
 			  }
+			listed.push(Object.assign({ orig_account: o.user }, reward))
 		}
 	
 	
@@ -1810,18 +1962,35 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
       totalUsers: rewards.length
     }
 	
-	var fs = require('fs');
-	
-	var fileName = moment(moment().utc().startOf('date').toDate()).format('YYYY-MM-DD');
-	fileName = chain+"rewards"+fileName+".json";
+	// a new file each time (an earlier file of the same day is kept as it is)
+	let { name: fileName, n: fileNo } = newWeeklyFileName(chain);
 	console.log("fileName:"+fileName);
-	fs.writeFile(fileName, JSON.stringify(rewards), function(err) {
-		if(err) {
-			return console.log(err);
-		}
+	// the file's record, first listing kept (age assurance: a delegator flagged after being listed gets
+	// a held item that names this file); retried, and a failure stops before the file is written
+	const listedAt = new Date().toISOString(), host = os.hostname()
+	const listedIds = listed.map((r) => ageGate.weeklyPayeeId(chain, fileDay, r.orig_account))
+	if (listed.length) await withRetry('weekly file record', () => db.collection(ageGate.WEEKLY_PAYEES).bulkWrite(listed.map((r, i) => ({ updateOne: {
+		filter: { _id: listedIds[i] },
+		update: { $setOnInsert: { chain, week: fileDay, user: r.user, orig_account: r.orig_account, steem: r.steem, sbd: r.sbd, file: fileName, host, listed_at: listedAt } },
+		upsert: true } })), { ordered: false }))
 
-		console.log("The file was saved!");
-	}); 
+	// a failed write fails the run; a name taken since it was chosen moves to the next free one
+	// (this run's records follow it)
+	for (;;) {
+		try {
+			await writeNewFile(fileName, JSON.stringify(rewards));
+			break;
+		} catch (err) {
+			if (err.code !== 'EEXIST') throw err;
+			const taken = fileName;
+			({ name: fileName, n: fileNo } = newWeeklyFileName(chain, fileNo + 1));
+			console.log('weekly file: ' + taken + ' was created meanwhile, the next free name is used');
+			console.log("fileName:"+fileName);
+			if (listed.length) await withRetry('weekly file record', () => db.collection(ageGate.WEEKLY_PAYEES).updateMany(
+				{ _id: { $in: listedIds }, file: taken, listed_at: listedAt }, { $set: { file: fileName } }))
+		}
+	}
+	console.log("The file was saved!");
 	/*
     const attachment = {
       filename: 'rewards.json',
@@ -2336,7 +2505,14 @@ module.exports = {
 	updateProperties,
 	updateUserTokens,
 	upsertRewardTransaction,
+	writeDelegationRewards,
+	delegationHeldId,
+	__setHoldRetryMs: (ms) => { holdRetryMs = ms; },
+	runRewardJobs,
+	WEEKLY_RERUN_HINT,
 	chainBackedShares,
+	processSteemRewards,
+	bridgeEntriesToProcess,
 	ALT_BENEFICIARIES,
 	payoutsPaused,
 	JOB_PAUSED,

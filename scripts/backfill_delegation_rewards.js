@@ -71,11 +71,12 @@ async function main() {
 		const end = m.toDate();
 		const start = m.clone().subtract(days, 'days').toDate();
 		const r = await d.computeDelegationRewards('HIVE', d.hiveClient, d.hiveDelegationTrxCol, d.hiveActDelgCol, start, end, days, chainCache);
-		console.log(m.format('YYYY-MM-DD') + ': ' + r.rows.length + ' payees, ' + r.total.toFixed(3) + ' AFIT (limit ' + r.maxTotal.toFixed(3) + '), skipped ' + r.skipped.length + ', capped ' + r.capped.length + (apply ? '' : '  [dry run]'));
+		console.log(m.format('YYYY-MM-DD') + ': ' + r.rows.length + ' payees, ' + r.total.toFixed(3) + ' AFIT (limit ' + r.maxTotal.toFixed(3) + '), skipped ' + r.skipped.length + ', capped ' + r.capped.length + ', held ' + r.held.length + (apply ? '' : '  [dry run]'));
 		if (apply) {
+			// as the daily job does: held items first (a failed hold stops the day before anything
+			// is paid), then the rows without a held item
 			touched = true; // set first: a partly failed write still needs the balance rebuild
-			await Promise.all(r.rows.map(d.upsertRewardTransaction));
-			wrote += r.rows.length;
+			wrote += (await d.writeDelegationRewards('HIVE', r)).length;
 		}
 	}
 	} finally {

@@ -38,6 +38,7 @@ const arenaRewards = require('./arena_rewards');
 const arenaFund = require('./arena_fund');
 const arenaApi = require('./arena_api');
 const arenaNotify = require('./arena_notify');
+const { accountKey } = require('./age_gate');
 
 // States a challenge can be aggregated in — everything that isn't terminal.
 // (draft challenges have no participants yet; open/active/resolving do.)
@@ -265,7 +266,9 @@ function nextOccurrence(ch, nowMs, officialAccount = DEFAULT_OFFICIAL_ACCOUNT) {
  * it, settle/recurrence are skipped and only Merits/results/events are written.
  *
  * @param {object} db
- * @param {object} [opts] { now, asOf, limit, officialAccount, broadcastOp, log, testAccounts }
+ * @param {object} [opts] { now, asOf, limit, officialAccount, broadcastOp, log, testAccounts, restrictedAmong }
+ *   restrictedAmong: async (entities) -> Set of the age-restricted (18+) accounts among them
+ *   (age_gate.js). They are left out of the settle entirely: no place, prize or badge.
  *   testAccounts: config arena_test_accounts as read for this sweep (default list when
  *   not an array, [] = nobody is internal).
  * @returns {Promise<{ok, processed, resolved, settled, recurred, failed, skipped}>}
@@ -382,11 +385,22 @@ async function resolveDueChallenges(db, opts = {}) {
 				});
 				const board = await db.collection('standings').findOne({ id: ch.id });
 				const rows = (board && Array.isArray(board.rows)) ? board.rows : [];
-				const boardStandings = rows.map((r) => ({
+				let boardStandings = rows.map((r) => ({
 					entity: r.entity,
 					rank: r.rank,
 					score_verified: r.score != null ? r.score : (r.points != null ? r.points : 0),
 				}));
+				// Age assurance (18+): flagged accounts leave the board before anything is drawn.
+				// Only new resolutions: one already recorded is never redone. User entities only (a
+				// squad id is not an account).
+				if (typeof opts.restrictedAmong === 'function' && boardStandings.length && (ch.participants_kind || 'user') === 'user') {
+					const restricted = await opts.restrictedAmong(boardStandings.map((r) => r.entity));
+					if (restricted && restricted.size) {
+						const before = boardStandings.length;
+						boardStandings = boardStandings.filter((r) => !restricted.has(accountKey(String(r.entity))));
+						log(`arena resolve: ${ch.id} left out ${before - boardStandings.length} age-restricted account(s)`);
+					}
+				}
 				// Our own test accounts (arena_test_accounts) never take a place, an AFIT
 				// prize or a podium badge: they leave the ranking BEFORE prizes are drawn,
 				// so the real finishers move up and every place is filled. They stay in the

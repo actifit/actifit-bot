@@ -222,6 +222,240 @@ describe('signup watch: claims', () => {
 	});
 });
 
+describe('signup watch: age refusals (18+)', () => {
+	const NOTE = 'Check the chain: if the account exists, make sure it is flagged and do not refund the signup payment;'
+		+ ' if it does not exist, refund the transfers not already refunded.';
+	const TITLE = /age refusals: review by hand: (\d+)/;
+	const refused = (over = {}) => paidClaim({ status: 'pending', age_refused_at: new Date(NOW), watch_created_at: new Date(NOW), ...over });
+	const next = async (t) => { t.deps.clock += 10 * 60 * 1000; return t.watch.run(); };
+
+	test('a refused claim is listed once for review, with its payment, broadcast and flag state and the fixed instructions', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A }); // trx0, its payment
+		t.addClaim(refused({ broadcast_attempted: true, paid_at: new Date(0) })); // long paid: not "stuck" either
+		t.addClaim(refused({ _id: MEMO_B, new_account: 'nobroadcast', payment_trx_id: 'trxB' }));
+		await t.watch.run();
+		expect(t.mails[0].subject).toMatch(TITLE);
+		expect(t.mails[0].subject.match(TITLE)[1]).toBe('2');
+		expect(t.mails[0].body).toContain('claim ' + MEMO_A + ', @newguy, pending, broadcast attempted yes, account flagged no;'
+			+ ' transfers: paid 3.000 HIVE from @payer in trx0. ' + NOTE);
+		expect(t.mails[0].body).toContain('claim ' + MEMO_B + ', @nobroadcast, pending, broadcast attempted no, account flagged no;'
+			+ ' transfers: paid 3.000 HIVE from @payer in trxB. ' + NOTE);
+		expect(t.mails[0].subject).not.toMatch(/unmatched|refunds owed|paid, account not created/);
+		await next(t);
+		expect(t.mails).toHaveLength(1); // listed once while nothing changes
+	});
+
+	test('index-only transfers are listed and not reported unmatched; a later one lists the claim again', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A, amount: '40.000 HIVE', from: 'kidpayer' }); // trx0
+		t.addClaim({ _id: MEMO_A, new_account: 'indexkid', status: 'pending', age_refused_at: new Date(NOW) });
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('@indexkid, pending, broadcast attempted no, account flagged no; transfers: 40.000 HIVE from @kidpayer in trx0. ');
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
+		expect(t.claims.docs[0].watch_age_sig).toEqual(expect.any(String));
+		t.chain.pay({ memo: MEMO_A, from: 'again' }); // trx1
+		await next(t);
+		expect(t.mails[1].subject).toMatch(TITLE);
+		expect(t.mails[1].subject).not.toMatch(/unmatched/);
+		expect(t.mails[1].body).toContain('transfers: 40.000 HIVE from @kidpayer in trx0, 3.000 HIVE from @again in trx1. ');
+		await next(t);
+		expect(t.mails).toHaveLength(2);
+	});
+
+	test('a refused claim with no payment is not listed; a payment arriving later is listed once', async () => {
+		const t = setup();
+		t.addClaim({ _id: MEMO_A, new_account: 'unpaidkid', status: 'pending', age_refused_at: new Date(NOW), broadcast_attempted: true });
+		t.addClaim({ _id: MEMO_B, new_account: 'quietkid', status: 'pending', age_refused_at: new Date(NOW) });
+		const r = await t.watch.run();
+		expect(r.mailed).toBe(false);
+		expect(t.claims.docs.every((c) => c.watch_age_sig === undefined)).toBe(true);
+		t.chain.pay({ memo: MEMO_A, from: 'latepayer' }); // trx0
+		t.chain.pay({ memo: MEMO_B, from: 'quietpayer' }); // trx1
+		await next(t);
+		expect(t.mails).toHaveLength(1);
+		expect(t.mails[0].subject.match(TITLE)[1]).toBe('2');
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
+		expect(t.mails[0].body).toContain('@unpaidkid, pending, broadcast attempted yes, account flagged no; transfers: 3.000 HIVE from @latepayer in trx0. ' + NOTE);
+		expect(t.mails[0].body).toContain('@quietkid, pending, broadcast attempted no, account flagged no; transfers: 3.000 HIVE from @quietpayer in trx1. ' + NOTE);
+		await next(t);
+		expect(t.mails).toHaveLength(1);
+	});
+
+	test('the flag state is read from age_restrictions, and a change lists the claim again', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A });
+		t.addClaim(paidClaim({ age_refused_at: new Date(NOW), reward_amount: 0, watch_created_at: new Date(NOW) }));
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('claim ' + MEMO_A + ', @newguy, created, broadcast attempted no, account flagged no;');
+		t.db.collection('age_restrictions').docs.push({ _id: 'newguy', under18: true, source: 'app_signal' });
+		await next(t);
+		expect(t.mails[1].body).toContain('@newguy, created, broadcast attempted no, account flagged yes;');
+		expect(t.mails[1].subject).not.toMatch(/unmatched|refunds owed/);
+		await next(t);
+		expect(t.mails).toHaveLength(2);
+	});
+
+	test('transfers already in the refund section are named as such', async () => {
+		const t = setup();
+		// the underpayment trxU has left the index; its id on the claim is still listed
+		t.chain.pay({ memo: MEMO_A, trx_id: 'trxV' }); // a full payment, not yet matched
+		t.addClaim({ _id: MEMO_A, new_account: 'under', status: 'pending', age_refused_at: new Date(NOW), needs_refund: true, insufficient_trx_id: 'trxU' });
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('transfers: transfer trxU (in Refunds owed), 3.000 HIVE from @payer in trxV. ');
+		expect(t.mails[0].body).toMatch(/Refunds owed \(1\)\n- @under \(pending, underpaid in trxU\)/);
+	});
+
+	test('the recorded payment is listed even when the transfer index cannot be read', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_B }); // would list the index-only claim, but the index is down
+		t.addClaim(refused({ paid_at: new Date(NOW) }));
+		t.addClaim({ _id: MEMO_B, new_account: 'indexonly', status: 'pending', age_refused_at: new Date(NOW) });
+		t.deps.hiveCall = async (m) => { if (m === 'get_account_history') throw new Error('node down'); return t.chain.call(m, [['actifit']]); };
+		const r = await t.watch.run();
+		expect(r.errors).toContain('unmatched');
+		expect(r.errors).not.toContain('age refusals');
+		expect(t.mails[0].subject.match(TITLE)[1]).toBe('1');
+		expect(t.mails[0].body).toContain('@newguy, pending, broadcast attempted no, account flagged no;'
+			+ ' transfers (transfer index unreadable this run: recorded transfers only): paid 3.000 HIVE from @payer in trx0. ');
+		// once the index is back, the claim it hid is listed (the other has not changed)
+		t.deps.hiveCall = (m, p) => t.chain.call(m, p);
+		await next(t);
+		expect(t.mails[1].subject.match(TITLE)[1]).toBe('1');
+		expect(t.mails[1].body).toContain('@indexonly, pending');
+		expect(t.mails[1].subject).not.toMatch(/unmatched/);
+	});
+
+	test('a flag that cannot be read shows as unknown, keeps the transfer out of unmatched, and is retried', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A, from: 'kidpayer' }); // trx0, two hours old
+		t.addClaim({ _id: MEMO_A, new_account: 'indexkid', status: 'pending', age_refused_at: new Date(NOW) });
+		const flags = t.db.collection('age_restrictions');
+		const read = flags.findOne;
+		flags.findOne = async () => { throw new Error('db hiccup'); };
+		const r = await t.watch.run();
+		expect(r.errors).toEqual([]);
+		expect(t.mails[0].body).toContain('@indexkid, pending, broadcast attempted no, account flagged unknown (not read); transfers: 3.000 HIVE from @kidpayer in trx0. ');
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
+		expect(t.claims.docs[0].watch_age_sig).toBeUndefined();
+		flags.findOne = read;
+		await next(t);
+		expect(t.mails[1].body).toContain('@indexkid, pending, broadcast attempted no, account flagged no;');
+		expect(t.mails[1].subject).not.toMatch(/unmatched/);
+		await next(t);
+		expect(t.mails).toHaveLength(2);
+	});
+
+	test('while the flag cannot be read, an unknown listing waits an hour before it is mailed again', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A });
+		t.addClaim(refused({ paid_at: new Date(NOW) }));
+		const flags = t.db.collection('age_restrictions');
+		const read = flags.findOne;
+		flags.findOne = async () => { throw new Error('db hiccup'); };
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('account flagged unknown (not read)');
+		await next(t);
+		await next(t);
+		expect(t.mails).toHaveLength(1);
+		t.deps.clock += 60 * 60 * 1000;
+		await t.watch.run();
+		expect(t.mails).toHaveLength(2);
+		expect(t.mails[1].body).toContain('account flagged unknown (not read)');
+		flags.findOne = read; // works again: listed at once with the real state
+		await next(t);
+		expect(t.mails).toHaveLength(3);
+		expect(t.mails[2].body).toContain('account flagged no;');
+	});
+
+	test('a claim listed with an unknown flag is not mailed again with a partial list while the index is unreadable', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A }); // trx0, the recorded payment
+		t.chain.pay({ memo: MEMO_A, from: 'again' }); // trx1, only in the index
+		t.addClaim(refused({ paid_at: new Date(NOW) }));
+		const flags = t.db.collection('age_restrictions');
+		flags.findOne = async () => { throw new Error('db hiccup'); };
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('in trx0, 3.000 HIVE from @again in trx1. ');
+		t.deps.hiveCall = async (m) => { if (m === 'get_account_history') throw new Error('node down'); return t.chain.call(m, [['actifit']]); };
+		t.deps.clock += 2 * 60 * 60 * 1000; // past the unknown back-off
+		await t.watch.run();
+		expect(t.mails.filter((m) => TITLE.test(m.subject))).toHaveLength(1);
+	});
+
+	test('a signup reward credited before the refusal is named, with the referral', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A });
+		t.addClaim(paidClaim({ age_refused_at: new Date(NOW), reward_amount: 50, reward_recorded_before_refusal: true,
+			referral_credited_to: 'friend', watch_created_at: new Date(NOW) }));
+		t.addClaim(paidClaim({ _id: MEMO_B, new_account: 'solo', payment_trx_id: 'trxB', age_refused_at: new Date(NOW), reward_amount: 50,
+			reward_recorded_before_refusal: true, referral_credited_to: null, watch_created_at: new Date(NOW) }));
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('in trx0; signup reward 50 AFIT credited to @newguy; referral credited to @friend. ' + NOTE);
+		expect(t.mails[0].body).toContain('in trxB; signup reward 50 AFIT credited to @solo; no referrer. ' + NOTE);
+	});
+
+	test('more marked claims than fit in one digest: the rest come next time, never as unmatched', async () => {
+		const t = setup();
+		for (let i = 0; i < 55; i++) {
+			const memo = 'signup:' + String(i).padStart(24, '0');
+			t.chain.pay({ memo });
+			t.addClaim({ _id: memo, new_account: 'kid' + i, status: 'pending', age_refused_at: new Date(NOW), updated_at: new Date(NOW + i) });
+		}
+		await t.watch.run();
+		expect(t.mails[0].subject.match(TITLE)[1]).toBe('50');
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
+		await next(t);
+		expect(t.mails[1].subject.match(TITLE)[1]).toBe('5');
+		expect(t.mails[1].subject).not.toMatch(/unmatched/);
+		await next(t);
+		expect(t.mails).toHaveLength(2);
+	});
+
+	test('one digest never names a transfer both here and under unmatched', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A });
+		t.chain.pay({ memo: MEMO_A, from: 'late' }); // trx1, two hours old
+		t.addClaim(paidClaim({ age_refused_at: new Date(NOW), reward_amount: 0, watch_created_at: new Date(NOW) }));
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('in trx1. ');
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
+		await next(t);
+		expect(t.mails[1].subject).toMatch(/unmatched payments: 1/);
+		expect(t.mails[1].subject).not.toMatch(TITLE);
+	});
+
+	test('a claim already reported is not mailed again while the index is unreadable', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A }); // trx0, the recorded payment
+		t.chain.pay({ memo: MEMO_A, from: 'again' }); // trx1, only in the index
+		t.addClaim(refused({ paid_at: new Date(NOW) }));
+		await t.watch.run();
+		expect(t.mails).toHaveLength(1);
+		expect(t.mails[0].body).toContain('in trx0, 3.000 HIVE from @again in trx1. ');
+		t.deps.hiveCall = async (m) => { if (m === 'get_account_history') throw new Error('node down'); return t.chain.call(m, [['actifit']]); };
+		t.deps.clock += 10 * 60 * 1000;
+		await t.watch.run();
+		t.deps.hiveCall = (m, p) => t.chain.call(m, p);
+		await next(t);
+		expect(t.mails.filter((m) => TITLE.test(m.subject))).toHaveLength(1);
+	});
+
+	test('another transfer to a created refused claim is still reported as unmatched', async () => {
+		const t = setup();
+		t.chain.pay({ memo: MEMO_A });
+		t.chain.pay({ memo: MEMO_A, from: 'late', ageMs: UNMATCHED_AFTER_MS / 2 }); // trx1, listed by the age section first
+		t.addClaim(paidClaim({ age_refused_at: new Date(NOW), reward_amount: 0, watch_created_at: new Date(NOW) }));
+		await t.watch.run();
+		expect(t.mails[0].body).toContain('@newguy, created, broadcast attempted no, account flagged no; transfers: paid 3.000 HIVE from @payer in trx0, 3.000 HIVE from @late in trx1. ');
+		expect(t.mails[0].subject).not.toMatch(/unmatched/);
+		t.deps.clock += UNMATCHED_AFTER_MS;
+		await t.watch.run();
+		expect(t.mails[1].subject).toMatch(/unmatched payments: 1/);
+		expect(t.mails[1].body).toMatch(/from @late in trx1/);
+	});
+});
+
 describe('signup watch: unmatched payments', () => {
 	test('reports a signup payment with no claim once it is an hour old, once', async () => {
 		const t = setup();
@@ -372,7 +606,7 @@ describe('signup watch: delivery', () => {
 		t.deps.getDb = () => { throw new Error('not connected'); };
 		const r = await t.watch.run();
 		expect(r.mailed).toBe(false);
-		expect(r.errors.sort()).toEqual(['created', 'refunds', 'rewards', 'stuck', 'tokens', 'unmatched']);
+		expect(r.errors.sort()).toEqual(['age refusals', 'created', 'refunds', 'rewards', 'stuck', 'tokens', 'unmatched']);
 	});
 
 	test('mail text never carries the signup email address', async () => {

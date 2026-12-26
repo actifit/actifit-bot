@@ -10,12 +10,14 @@ function fakeDb(opts = {}) {
 	const intents = new Map();
 	const tx = [];
 	const seen = new Map();
+	const held = new Map(); // age_held_rewards
 	const matchesTx = (d, q) => d.user === q.user && d.reward_activity === q.reward_activity
 		&& d.tier === q.tier && d.date >= q.date.$gte;
 	const dup = () => { const e = new Error('dup'); e.code = 11000; return e; };
 	return {
-		intents, tx, seen, opts,
+		intents, tx, seen, held, opts,
 		collection(name) {
+			if (name === 'age_held_rewards') return { findOne: async (q) => held.get(q._id) || null };
 			if (name === 'ad_reward_intents') return {
 				createIndex: async () => 'ok',
 				insertOne: async (doc) => { intents.set(doc._id, doc); return { insertedId: doc._id }; },
@@ -207,6 +209,72 @@ describe('payIntent', () => {
 		const db = fakeDb();
 		const { id } = await ar.createIntent(db, 'alice', 1, at(T0));
 		expect(await ar.payIntent(db, q(id), (u) => u === 'alice', () => {}, at(T0))).toEqual({ error: 'Account banned from rewards' });
+		expect(db.tx).toHaveLength(0);
+	});
+
+	test('age assurance: for a flagged account the reward is held (key per reward row) and not paid; banned answer', async () => {
+		const db = fakeDb();
+		const { id } = await ar.createIntent(db, 'alice', 3, at(T0));
+		const held = [];
+		const hold = async (u, item) => { held.push([u, item]); return true; };
+		const banned = jest.fn(async () => false);
+		expect(await ar.payIntent(db, q(id), banned, () => {}, at(T0), hold)).toEqual({ error: 'Account banned from rewards' });
+		expect(db.tx).toHaveLength(0);
+		expect(held).toHaveLength(1);
+		expect(held[0][0]).toBe('alice');
+		const row = ar.rewardRowId('alice', 3, T0);
+		expect(held[0][1]).toMatchObject({ id: 'ad_reward:' + row, kind: 'ad_reward', currency: 'AFIT', ref: { row_id: row, tier: 3, day: '2026-11-18' } });
+		expect(ar.heldId('alice', 3, T0)).toBe('ad_reward:' + row);
+		expect(held[0][1].amount).toBeGreaterThan(0);
+		// not flagged: paid as before
+		const b = await ar.createIntent(db, 'bob', 3, at(T0));
+		expect(await ar.payIntent(db, q(b.id), banned, () => {}, at(T0), async () => false)).toMatchObject({ status: 'success', user: 'bob' });
+	});
+
+	test('age assurance: the ban check runs first, so a banned account has nothing held', async () => {
+		const db = fakeDb();
+		const { id } = await ar.createIntent(db, 'alice', 3, at(T0));
+		const hold = jest.fn(async () => true);
+		expect(await ar.payIntent(db, q(id), async (u) => u === 'alice', () => {}, at(T0), hold)).toEqual({ error: 'Account banned from rewards' });
+		expect(hold).not.toHaveBeenCalled();
+	});
+
+	test('age assurance: a reward with a held item is not paid automatically (support pays it), by either format', async () => {
+		const db = fakeDb();
+		db.held.set(ar.heldId('alice', 3, T0), { _id: ar.heldId('alice', 3, T0), status: 'held' });
+		const { id } = await ar.createIntent(db, 'alice', 3, at(T0));
+		expect(await ar.payIntent(db, q(id), notBanned, () => {}, at(T0), async () => false)).toEqual({ error: 'Account already rewarded today for this tier' });
+		expect(await ar.payLegacy(db, q(null, { custom_data: 'alice_5_3_x' }), notBanned, () => {}, T0)).toEqual({ error: 'Account already rewarded today for this tier' });
+		expect(db.tx).toHaveLength(0);
+		// another tier, or the next day, is paid as before
+		const b = await ar.createIntent(db, 'alice', 1, at(T0));
+		expect(await ar.payIntent(db, q(b.id), notBanned, () => {}, at(T0), async () => false)).toMatchObject({ status: 'success' });
+	});
+
+	test('legacy format: a restricted account gets the banned answer, nothing is held', async () => {
+		const db = fakeDb();
+		const restricted = jest.fn(async (u) => u === 'alice');
+		expect(await ar.payLegacy(db, q(null, { custom_data: 'alice_5_3_x' }), notBanned, () => {}, T0, undefined, restricted)).toEqual({ error: 'Account banned from rewards' });
+		expect(db.tx).toHaveLength(0);
+		expect(await ar.payLegacy(db, q(null, { custom_data: 'bob_5_3_x' }), notBanned, () => {}, T0, undefined, restricted)).toMatchObject({ status: 'success' });
+	});
+
+	test('a failed ban/age lookup puts the intent back, so the retry still pays', async () => {
+		const db = fakeDb();
+		const { id } = await ar.createIntent(db, 'alice', 1, at(T0));
+		const spy = jest.spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			await expect(ar.payIntent(db, q(id), async () => { throw new Error('db down'); }, () => {}, at(T0))).rejects.toThrow('db down');
+		} finally { spy.mockRestore(); }
+		expect(db.tx).toHaveLength(0);
+		expect(await ar.payIntent(db, q(id), notBanned, () => {}, at(T0 + 1000))).toMatchObject({ status: 'success', user: 'alice' });
+		expect(db.tx).toHaveLength(1);
+	});
+
+	test('an async check (ban list or age assurance, 18+) is awaited: a flagged user is not paid', async () => {
+		const db = fakeDb();
+		const { id } = await ar.createIntent(db, 'alice', 1, at(T0));
+		expect(await ar.payIntent(db, q(id), async (u) => u === 'alice', () => {}, at(T0))).toEqual({ error: 'Account banned from rewards' });
 		expect(db.tx).toHaveLength(0);
 	});
 

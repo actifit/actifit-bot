@@ -37,6 +37,8 @@ const recaptcha = require('./recaptcha');
 const promoCampaigns = require('./promo_campaigns');
 var featured = require('./featured');
 const phishingAccounts = require('./phishing_accounts');
+// Age assurance (18+): the one gate for the apps and the website (load-time safe)
+const ageGateLib = require('./age_gate');
 const userPrefs = require('./user_prefs');
 const moment = require('moment')
 var crypto = require('crypto');
@@ -322,6 +324,8 @@ client.connect()
 	        keyRotationCheck: keyRotationTracker.checkChainOp,
 	        // JoinChallenge CAPI event for consented campaign accounts (fire and forget)
 	        onJoined: (ev) => promoJoinConversions(ev),
+	        // Age assurance (18+): join, checkin and challenge_create from a flagged signer are refused
+	        isAgeRestricted: (u) => ageGate.isFlagged(u),
 	        log: (m) => utils.log(m, 'arena'),
 	      });
 	      console.log('Arena tailer started');
@@ -483,6 +487,9 @@ app.use(function (req, res, next) {
 
 let jwt = require('jsonwebtoken');
 
+// Age assurance (18+), see age_gate.js and CLAUDE.md. Off with age_gate_enabled: false.
+const ageGate = ageGateLib.createAgeGate({ getDb: () => db, getConfig: () => config, log: (m) => utils.log(m, 'api') });
+
 //function ensures user is properly logged in
 //TODO consider adjusting to first token auth then move user auth to inner functions or skip it
 let checkHdrs = (req, res, next) => {
@@ -508,6 +515,15 @@ let checkHdrs = (req, res, next) => {
 			// if caller also supplies ?user=, it must match the token identity
 			if (req.query && req.query.user && req.query.user !== user) {
 				return res.send({error: 'User mismatch'});
+			}
+			// age assurance (18+): a flagged account has no session routes. Checked before the
+			// session lookup: flagging ends the sessions, and the app must still get this answer.
+			// Only for a name from a verified token.
+			try {
+				if (await ageGate.isFlagged(user)) return res.status(403).send(ageGateLib.REFUSAL);
+			} catch (e) {
+				console.error('age gate: lookup failed - ' + (e && e.message ? e.message : e));
+				return res.status(503).send({error: 'Please try again shortly'});
 			}
 			//check if user is validated with stored encrypted posting key
 			let db_col = db.collection('user_login_token');
@@ -1178,6 +1194,11 @@ app.get('/ssv-verify', async (req, res) => {
 			adUnits: config.admob_ad_units,
 			legacyUntil: config.ad_legacy_until,
 			banned: (user) => rewardBanList!=null && rewardBanList.includes(user),
+			// age assurance (18+), after the ban check: for a flagged account the reward is
+			// recorded as held (age_held_rewards) and it gets the banned answer; the legacy
+			// format (no proof of the user) is refused for it, nothing held
+			hold: ageGate.holdIfRestricted,
+			restricted: (user) => ageGate.isFlagged(user, { fresh: true }),
 			notify: (user, amount, tier) => utils.sendNotification(db, user, 'actifit', 'receive_afit', 'payment', 'You received "' + amount + ' AFIT" via actifit app gadget prize in tier '+tier, 'https://actifit.io/'+user+'/wallet'),
 		});
 		return typeof out.body === 'string' ? res.status(out.status).end(out.body) : res.status(out.status).send(out.body);
@@ -1528,6 +1549,8 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 					// our own test accounts never take a place, prize or podium badge (default
 					// ['vevita', 'mynewtestsample'] when unset; [] = nobody)
 					testAccounts: config.arena_test_accounts,
+					// age assurance (18+): flagged accounts take no place, prize or badge
+					restrictedAmong: (users) => ageGate.flaggedAmong(users),
 					log: (m) => utils.log(m, 'arena'),
 				});
 				// The summary used to be DISCARDED here, which is why a fully stalled
@@ -1605,7 +1628,8 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 							{
 								chain: arenaSpotlightChain,
 								// Same blacklist the site and apps use to flag hacked/phishing accounts.
-								isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+								// and age-restricted (18+) accounts, treated like banned ones
+								isBlocked: ageGate.orRestricted((u) => phishingAccounts.isPhishingAccount(u)),
 								// "You've been drawn" notices (inbox + push, 'arena' category).
 								notify: arenaNotifyUser,
 								log: (m) => utils.log(m, 'arena'),
@@ -1625,6 +1649,9 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 							inviteRewards.optionsFromConfig(config),
 							{
 								isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+								// age-restricted (18+) accounts, after the checks above: the copy is
+								// recorded as held for them (age_held_rewards), as for a refused side
+								holdIfRestricted: ageGate.holdIfRestricted,
 								blockListReady: () => phishingAccounts.isLoaded(),
 								lock: (u) => acquireUserLock('gadget-activate', u, 0),
 								notify: (u, text, url) => utils.sendNotification(db, u, 'actifit', 'gadget_reward', 'market', text, url),
@@ -1644,6 +1671,9 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 							spotlightStar.optionsFromConfig(config),
 							{
 								isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+								// age-restricted (18+) accounts, after the checks above: the copy is
+								// recorded as held for them (age_held_rewards)
+								holdIfRestricted: ageGate.holdIfRestricted,
 								blockListReady: () => phishingAccounts.isLoaded(),
 								lock: (u) => acquireUserLock('gadget-activate', u, 0),
 								notify: (u, text, url) => utils.sendNotification(db, u, 'actifit', 'gadget_reward', 'market', text, url),
@@ -2947,6 +2977,13 @@ async function completeLogin(req, res, username, account, loginsrc) {
 			{ upsert: true }
 		);
 
+		// age assurance (18+): a flag set while this login was in flight ends the session just
+		// written (read fresh: the session clean-up of the flag may have run before this write)
+		if (ageGate.enabled() && await ageGateLib.isFlagged(db, username, { fresh: true })) {
+			await db_col.deleteOne({ user: username, token_hash: user_tkn.token_hash });
+			return res.status(403).json(ageGateLib.REFUSAL);
+		}
+
 		// A flagged account just logged in with its new key: drop any other
 		// session rows, then clear the flag. If either step fails the flag stays.
 		if (rotatedFlag) {
@@ -2989,9 +3026,18 @@ const loginHandlers = loginChallenge.createHandlers({
 	getAccount: async (username) => { let data = await utils.getAccountData(username, 'HIVE'); return data && data.HIVE; },
 	isDeleted: async (username) => !!(await db.collection('deleted_accounts').findOne({ user: username })),
 	completeLogin: completeLogin,
+	// age assurance (18+), checked once the signature is verified
+	ageGate: ageGate,
 });
 app.post('/loginChallenge', loginChallengeRateLimit, loginHandlers.challenge);
 app.post('/loginVerify', loginRateLimit, loginHandlers.verify);
+
+/* Age assurance (18+): the apps send the OS age bracket for the logged-in account. Under 18
+   flags the account, ends all its sessions and answers 403 {error: 'age_restricted'};
+   18_plus or no signal answers {ok: true}. A flagged account never gets here (checkHdrs
+   refuses it first): an app-signal flag is cleared by 18_plus at login. See age_gate.js. */
+const ageSignalRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
+app.post('/app/ageSignal', ageSignalRateLimit, checkHdrs, (req, res) => ageGate.signalHandler(req, res));
 
 app.post('/loginAuth', loginRateLimit, async function (req, res) {
 	console.log('login');
@@ -3002,6 +3048,12 @@ app.post('/loginAuth', loginRateLimit, async function (req, res) {
     let ppkey = null;
 	if (req.body && req.body.ppkey){
 		ppkey = req.body.ppkey;
+	}
+	// same username rule as /loginVerify: a non-string or malformed name never reaches the DB or the chain
+	// ('Name' or '@name ' is read as 'name', as Hive names are)
+	if (typeof username === 'string') username = username.trim().replace(/^@/, '').toLowerCase();
+	if (username !== null && !loginChallenge.validUsername(username)) {
+		return res.status(400).send({ success: false, message: 'Authentication failed! Please check the request' });
 	}
     
 	let result = await db.collection('deleted_accounts').findOne({user: username});
@@ -3027,6 +3079,8 @@ app.post('/loginAuth', loginRateLimit, async function (req, res) {
 				//if (username === mockedUsername && ppkey === mockedPpkey) {
 				if (isValidUser.result){
 					try {
+						// age assurance (18+): only now that the key proved control of the account
+						if (await ageGate.loginRefused(username, req.body)) return res.status(403).json(ageGateLib.REFUSAL);
 						return await completeLogin(req, res, username, isValidUser.account, req.body && req.body.loginsource);
 					} catch (err) {
 						console.error('loginAuth error:', err && err.message ? err.message : err);
@@ -4305,6 +4359,26 @@ app.get('/confirmProdReceipt', checkHdrs, async function(req, res){
 	
 });
 
+// Age assurance (18+) on the public gadget and friend routes. The refusal is answered only
+// once the signed transaction (or payment) is verified, with an answer the route already gives,
+// so before that proof every account gets the same answer. HIVE buys look the flag up before
+// the payment is verified, so a failed lookup is retryable there. true / false, or null when
+// the lookup failed (callers refuse). Read from the DB, not the cache.
+async function ageFlaggedSafe(user) {
+	try {
+		return !!(await ageGate.isFlagged(user, { fresh: true }));
+	} catch (err) {
+		console.log('age gate: lookup failed - ' + (err && err.message ? err.message : err));
+		return null;
+	}
+}
+
+// HIVE buys look the flag up before the payment is verified, so a failed lookup takes the
+// retryable path (the trx stays unused); a flagged buyer is refused after the payment is
+// verified and recorded for a refund.
+const AGE_LOOKUP_FAILED = {'error': gadgetRules.ERRORS.requirements_unavailable, 'reason': 'requirements_unavailable'};
+const HIVE_AGE_REFUSAL = {'error': gadgetRules.ERRORS.inactive, 'reason': 'inactive'};
+
 // The purchase rules for a HIVE-paid order, the same as an AFIT buy (copies of one product
 // counted together). An error answer, or null when the order may be delivered.
 async function hiveOrderRefusal(user, products) {
@@ -4338,14 +4412,17 @@ function unverifiedRefusal(refusal) {
 // A HIVE order the rules refuse but whose payment did arrive (the transfer is made before this
 // route is called): recorded once under its trx, so it cannot be replayed and support can find
 // it, with the HIVE to be refunded by hand.
-async function refuseHiveOrder(req, refusal, ver_trx, productIds) {
-	console.log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed) for ' + req.params.user + ': ' + refusal.reason + ', trx ' + req.params.trxID + ', ' + ver_trx.amount_hive + ' ' + req.params.bchain);
+// `internal`, when given, is the real reason kept on the row and in the log for support (the
+// answer keeps the public refusal).
+async function refuseHiveOrder(req, refusal, ver_trx, productIds, internal) {
+	const why = internal || refusal.reason;
+	console.log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed) for ' + req.params.user + ': ' + why + ', trx ' + req.params.trxID + ', ' + ver_trx.amount_hive + ' ' + req.params.bchain);
 	try {
-		await db.collection('gadget_transactions_hive').insertOne({
+		await db.collection('gadget_transactions_hive').insertOne(Object.assign({
 			user: req.params.user, buyer: req.params.user, product_ids: productIds, trxID: req.params.trxID, bchain: req.params.bchain,
 			hive_paid: ver_trx.amount_hive, status: 'refused', reason: refusal.reason, refund_pending: true, date: new Date(),
-			note: 'Refused after payment (' + refusal.reason + '): refund the HIVE',
-		});
+			note: 'Refused after payment (' + why + '): refund the HIVE',
+		}, internal ? { refuse_reason_internal: internal } : {}));
 	} catch (err) {
 		console.log('!!! gadget HIVE buy: refused order NOT recorded for ' + req.params.user + ' trx ' + req.params.trxID + ' - ' + (err && err.message));
 	}
@@ -4388,6 +4465,8 @@ async function performBuyHiveTrx(req){
 	// the same purchase rules as an AFIT buy (sale window, stock, max_per_user, requirements)
 	const refusal = await hiveOrderRefusal(user, [product]);
 	if (refusal && refusal.reason === 'requirements_unavailable') return retryableHiveRefusal(req, refusal);
+	const ageFlag = await ageFlaggedSafe(user);
+	if (ageFlag === null) return retryableHiveRefusal(req, AGE_LOOKUP_FAILED);
 	
 	let price_options = product.price;
 	let price_options_count = price_options.length;
@@ -4421,6 +4500,7 @@ async function performBuyHiveTrx(req){
 		
 	}
 	if (refusal) return await refuseHiveOrder(req, refusal, ver_trx, [String(product._id)]);
+	if (ageFlag) return await refuseHiveOrder(req, HIVE_AGE_REFUSAL, ver_trx, [String(product._id)], 'ineligible');
 	
 	
 	product.provider = 'actifit';
@@ -4906,6 +4986,8 @@ async function performMultiBuyHiveTrx(req){
 	// the same purchase rules as an AFIT buy, for the whole order
 	const refusal = await hiveOrderRefusal(user, orderProducts);
 	if (refusal && refusal.reason === 'requirements_unavailable') return retryableHiveRefusal(req, refusal);
+	const ageFlag = await ageFlaggedSafe(user);
+	if (ageFlag === null) return retryableHiveRefusal(req, AGE_LOOKUP_FAILED);
 	
 	
 	//round down number
@@ -4925,6 +5007,7 @@ async function performMultiBuyHiveTrx(req){
 	
 	
 	if (refusal) return await refuseHiveOrder(req, refusal, ver_trx, product_ids);
+	if (ageFlag) return await refuseHiveOrder(req, HIVE_AGE_REFUSAL, ver_trx, product_ids, 'ineligible');
 
 	let provider = 'actifit';
 	
@@ -5316,6 +5399,10 @@ async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
 	if ((await afitBalance.readBalance(db, user)) < total) return ({'error': 'Account does not have enough AFIT funds'});
 
 	if (!(await verifyTx())) return verifyFailed;
+	// age assurance (18+), after the transaction is verified, before any stock or AFIT is taken
+	const ageFlag = await ageFlaggedSafe(user);
+	if (ageFlag === null) return ({'error': 'Error performing buy action'});
+	if (ageFlag) return ({'error': gadgetRules.ERRORS.inactive, 'reason': 'inactive'});
 
 	// take the stock first (atomically, only while enough is left), then the AFIT. Taken
 	// after the transaction is verified: if another buyer takes the last unit in between,
@@ -5576,16 +5663,28 @@ function friendshipFilter(user1, user2){
 	return { $or: [ { userA: user1, userB: user2 }, { userA: user2, userB: user1 } ] };
 }
 
+// Age assurance (18+) for a friend request or acceptance, after the signed transaction is
+// verified: a flagged signer (userA) is refused with the route's own failure answer for a
+// transaction that does not verify (`failure`, 200), as is a failed lookup. userB goes through
+// the usual path (a flagged account has no session). Cancel and drop stay allowed. An answer
+// to send, or null.
+async function friendAgeRefusal(userA, failure) {
+	return (await ageFlaggedSafe(userA)) === false ? null : failure;
+}
+
 async function performAddFriendTrx(req){
 	//ensure proper transaction
 	let ver_trx = await utils.verifyFriendTransaction(req.params.userA, req.params.userB, 'add-friend-request', req.params.blockNo, req.params.trxID, req.params.bchain, db);
+	const verifyFailed = {status: 'error'};
 	if (!ver_trx){
-		return ({status: 'error'});
+		return verifyFailed;
 	}
 	const userA = req.params.userA, userB = req.params.userB;
 	if (userA === userB){
 		return ({status: 'error', message: 'You cannot send a friend request to yourself'});
 	}
+	const ageRefusal = await friendAgeRefusal(userA, verifyFailed);
+	if (ageRefusal) return ageRefusal;
 	try{
 		if (await db.collection('friends').findOne(friendshipFilter(userA, userB))){
 			return ({status: 'error', message: 'You are already friends'});
@@ -5695,7 +5794,7 @@ app.get('/addFriendHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', keyRotat
 	}
 	
 	let outc = await performAddFriendTrx(req);
-	res.send(outc)
+	res.send(outc);
 
 });
 
@@ -5703,7 +5802,7 @@ app.get('/addFriendHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', keyRotat
 /* end point for adding user's friend */
 app.get('/addFriend/:userA/:userB/:blockNo/:trxID/:bchain', keyRotationGateByUserA, async function (req, res) {
 	let outc = await performAddFriendTrx(req);
-	res.send(outc)
+	res.send(outc);
 });
 
 async function performCancelFriendRequestTrx(req){
@@ -5761,9 +5860,12 @@ async function performAcceptFriendTrx(req) {
             db
         );
 
+        const verifyFailed = { status: 'error', message: 'Transaction verification failed' };
         if (!ver_trx) {
-            return { status: 'error', message: 'Transaction verification failed' };
+            return verifyFailed;
         }
+        const ageRefusal = await friendAgeRefusal(req.params.userA, verifyFailed);
+        if (ageRefusal) return ageRefusal;
 
         // 2. Only a pending request that userB sent to userA (the signer) can be
         // accepted: a sender must not be able to approve their own request.
@@ -5837,14 +5939,14 @@ app.get('/acceptFriendHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', keyRo
 	}
 	
 	let outc = await performAcceptFriendTrx(req);
-	res.send(outc)
+	res.send(outc);
 	
 });
 
 /* end point for cancelling friend request */
 app.get('/acceptFriend/:userA/:userB/:blockNo/:trxID/:bchain', keyRotationGateByUserA, async function (req, res) {
 	let outc = await performAcceptFriendTrx(req);
-	res.send(outc)
+	res.send(outc);
 });
 
 
@@ -7986,6 +8088,15 @@ async function withGadgetActivateLock(user, fn) {
 	}
 }
 
+// Age assurance (18+): a flagged account switches nothing on. Called after the signed
+// transaction is verified. The friend is not checked: a flagged account has no session and its
+// payouts are skipped. An answer to send, or null.
+async function gadgetAgeRefusal(user) {
+	const own = await ageFlaggedSafe(user);
+	if (own === null) return ({'error': 'Error activating gadget'});
+	return own ? ({'error': 'Product not found'}) : null;
+}
+
 async function performActivateMultiTrx(req){
 	return withGadgetActivateLock(req.params.user, () => performActivateMultiTrxLocked(req));
 }
@@ -8021,6 +8132,8 @@ async function performActivateMultiTrxLocked(req){
 		return({status: 'error'});
 		//return;
 	}
+	const ageRefusal = await gadgetAgeRefusal(user);
+	if (ageRefusal) return ageRefusal;
 	
 	let gadget_entries = req.params.gadgets.split('-');
 	let err = '';
@@ -8189,6 +8302,8 @@ async function performActivateTrxLocked(req){
 	if (!ver_trx){
 		return ({status: 'error'});
 	}
+	const ageRefusal = await gadgetAgeRefusal(user);
+	if (ageRefusal) return ageRefusal;
 	
 	// find item to activate and proceed activating
 	gadget = new ObjectId(gadget);
@@ -8752,6 +8867,8 @@ const promoJoinConversions = promoCampaigns.createJoinConversions({ getDb: () =>
 const signupCostUsd = () => (parseFloat(config.signupCostUsd) > 0 ? parseFloat(config.signupCostUsd) : 2.0);
 signupWithKeys.registerSignupWithKeysRoutes(app, {
 	getDb: () => db,
+	// age assurance (18+): an under-18 signup is refused before anything else
+	ageGate: ageGate,
 	getConfig: () => config,
 	log: (m) => utils.log(m, 'api'),
 	hiveCall: (method, params) => utils.hiveDatabaseCall(method, params),
@@ -8774,7 +8891,8 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 	// banned/phishing-listed, and capped per day overall and per owner
 	earned: earnedSignups.createRedemptionGuard({
 		getDb: () => db, getConfig: () => config,
-		isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
+		// an age-restricted (18+) owner's code is refused like a blocked owner's
+		isBlocked: ageGate.orRestricted((u) => phishingAccounts.isPhishingAccount(u)),
 		log: (m) => utils.log(m, 'api'),
 	}),
 	// the signup RC delegation (what utils.delegateToAccount(name, 10, 'HIVE') does), called
@@ -9538,7 +9656,6 @@ const rewardActifitTokenWeb = async function (req, reward_activity) {
 			console.log('rewardActifitTokenWeb: invalid token for user ' + req.params.user);
 			return rewarded;
 		}
-
 		// Blockchain verification: confirm the action was performed via the Actifit interface
 		if (reward_activity === 'Web Vote') {
 			const voteCount = await utils.countActifitVotesToday(req.params.user);
@@ -9570,6 +9687,15 @@ const rewardActifitTokenWeb = async function (req, reward_activity) {
 		
 		//only one reward per day, disregard time
 		reward_date.setHours(0,0,0,0);
+
+		// age assurance (18+): a flagged account is not rewarded; the reward is recorded as held
+		// (one per account, activity and day, like the reward itself; not when already paid)
+		const heldId = 'web_reward:' + reward_activity + ':' + reward_date.toISOString() + ':' + req.params.user;
+		if (await ageGate.holdIfRestricted(req.params.user, { id: heldId, kind: 'web_reward', amount: parseFloat(config.actifitWebEditRewardAmount),
+			currency: 'AFIT', ref: { activity: reward_activity, reward_date: reward_date.toISOString(), url: req.query.url } })) {
+			console.log('rewardActifitTokenWeb: age-restricted account, not rewarded');
+			return rewarded;
+		}
 		
 		let new_transaction = {
 			user: req.params.user,
@@ -9597,6 +9723,8 @@ const rewardActifitTokenWeb = async function (req, reward_activity) {
 		  //check if we have a match already to skip rewarding and/or notifying the user
 		  let user_pre_rewarded = await db.collection('token_transactions').findOne(query);
 		  if (user_pre_rewarded) return false;
+		  // a reward held (age assurance) for this day is paid by hand by support
+		  if (await ageGateLib.heldExists(db, heldId)) return false;
 		  console.log('first reward today');
 		  try{
 		    let transaction = await db.collection('token_transactions')
