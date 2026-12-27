@@ -102,6 +102,7 @@ function createFakeDb() {
 		return doc._id;
 	}
 	const collections = {};
+	const indexes = {};
 	function collection(name) {
 		if (collections[name]) return collections[name];
 		collections[name] = {
@@ -159,7 +160,11 @@ function createFakeDb() {
 			countDocuments: async (filter) => rows(name).filter((r) => matches(r, filter)).length,
 			distinct: async (f, filter) => [...new Set(rows(name).filter((r) => matches(r, filter)).map((r) => get(r, f)))],
 			aggregate: () => cursor([]),
-			createIndex: async () => 'ok',
+			createIndex: async (spec, opts = {}) => {
+				maybeFail(name, 'createIndex');
+				(indexes[name] = indexes[name] || []).push({ spec, ...opts });
+				return opts.name || 'ok';
+			},
 			createIndexes: async () => ['ok'],
 			indexes: async () => [],
 		};
@@ -168,6 +173,7 @@ function createFakeDb() {
 	return {
 		db: { collection, command: async () => ({ ok: 1 }) },
 		rows,
+		indexes: (name) => indexes[name] || [],
 		failOn: (name, op, n) => fails.push({ k: name + '.' + op, n }),
 		failNext: (name, op) => fails.push({ k: name + '.' + op, n: 'next' }),
 		reset: () => { for (const k of Object.keys(data)) delete data[k]; fails.length = 0; for (const k of Object.keys(calls)) delete calls[k]; },

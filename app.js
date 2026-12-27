@@ -4431,18 +4431,29 @@ function unverifiedRefusal(refusal) {
 // answer keeps the public refusal).
 async function refuseHiveOrder(req, refusal, ver_trx, productIds, internal) {
 	const why = internal || refusal.reason;
-	console.log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed) for ' + req.params.user + ': ' + why + ', trx ' + req.params.trxID + ', ' + ver_trx.amount_hive + ' ' + req.params.bchain);
+	const refundAnswer = ({ 'error': refusal.error + '. Your HIVE payment will be refunded: contact support if it has not arrived.', 'reason': refusal.reason, 'refund_pending': true });
+	const orderKey = hiveOrderDelivery.orderId(req.params.trxID);
 	try {
 		await db.collection('gadget_transactions_hive').insertOne(Object.assign({
-			_id: hiveOrderDelivery.orderId(req.params.trxID),
+			_id: orderKey,
 			user: req.params.user, buyer: req.params.user, product_ids: productIds, trxID: req.params.trxID, bchain: req.params.bchain,
 			hive_paid: ver_trx.amount_hive, status: 'refused', reason: refusal.reason, refund_pending: true, date: new Date(),
 			note: 'Refused after payment (' + why + '): refund the HIVE',
 		}, internal ? { refuse_reason_internal: internal } : {}));
 	} catch (err) {
-		console.log('!!! gadget HIVE buy: refused order NOT recorded for ' + req.params.user + ' trx ' + req.params.trxID + ' - ' + (err && err.message));
+		if (err && err.code === 11000) {
+			// a parallel request recorded this trx first (its order may be why this one is refused,
+			// e.g. max_per_user): answer from that order, nothing to refund here
+			const existing = await db.collection('gadget_transactions_hive').findOne({ _id: orderKey }).catch(() => null);
+			if (existing && existing.status === 'pending') return await resumeHiveOrder(req, existing);
+			if (existing && existing.status === 'refused') return refundAnswer;
+			return hiveOrderDelivery.ALREADY_VERIFIED;
+		}
+		console.log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed), order NOT recorded, for ' + req.params.user + ': ' + why + ', trx ' + req.params.trxID + ', ' + ver_trx.amount_hive + ' ' + req.params.bchain + ' - ' + (err && err.message));
+		return refundAnswer;
 	}
-	return ({ 'error': refusal.error + '. Your HIVE payment will be refunded: contact support if it has not arrived.', 'reason': refusal.reason, 'refund_pending': true });
+	console.log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed) for ' + req.params.user + ': ' + why + ', trx ' + req.params.trxID + ', ' + ver_trx.amount_hive + ' ' + req.params.bchain);
+	return refundAnswer;
 }
 
 // Take one copy from stock atomically after a HIVE-paid delivery (a product with no count is not

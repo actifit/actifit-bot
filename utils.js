@@ -20,6 +20,7 @@ const axios = require('axios');
 const dhive = require('@hiveio/dhive');
 const keyRotation = require('./key_rotation');
 const signedTx = require('./signed_tx');
+const hiveOrderDelivery = require('./hive_order_delivery');
 const afitBalance = require('./afit_balance');
 const phishingAccounts = require('./phishing_accounts');
 
@@ -2159,14 +2160,12 @@ async function verifyAFITBuyTransaction(userA, amount, afit_amount, matching_afi
 	return false;
 }
 
-// A gadget payment this trx already claimed (consumed_tx) whose order row was never written: the
-// order insert failed, or the claim's reply was lost. The payer may then continue to the order, which
-// is recorded once per trx (hive_order_delivery.orderId), so parallel requests cannot deliver twice.
-async function gadgetClaimWithoutOrder(db, tx_id, purpose) {
-	const id = String(tx_id);
-	const claim = await db.collection('consumed_tx').findOne({ _id: id });
-	if (!claim || claim.purpose !== purpose) return false;
-	return !(await db.collection('gadget_transactions_hive').findOne({ trxID: id }));
+// A gadget payment claimed with no order row written may go on to its order (see
+// hive_order_delivery.claimWithoutOrder). Off until hive_order_claim_recovery is set, once every
+// server runs this version.
+function gadgetClaimWithoutOrder(db, tx_id, purpose) {
+	const on = config.hive_order_claim_recovery === true || config.hive_order_claim_recovery === 'true';
+	return hiveOrderDelivery.claimWithoutOrder(db, tx_id, purpose, { enabled: on, maxAgeMs: signedTx.SIGNED_TX_MAX_AGE_MS });
 }
 
 async function verifyGadgetPayTransaction(userA, gadget_id, item_price, item_price_alt, tx_type, tx_id, bchain, db){

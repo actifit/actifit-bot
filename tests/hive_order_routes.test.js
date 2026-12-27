@@ -13,12 +13,15 @@ const { createFakeDb } = require('./helpers/fake_mongo');
 
 const mockFake = createFakeDb();
 
+// the test config plus a payee for gadget payments and the claim recovery switched on
+const mockConfigJson = () => JSON.stringify({ ...JSON.parse(jest.requireActual('fs').readFileSync(path.join(__dirname, 'test-config.json'), 'utf8')),
+  gadget_buy_account: 'gadget.payee', hive_order_claim_recovery: true });
 const mockReadConfig = () => {
   const actual = jest.requireActual('fs');
   return {
     ...actual,
     readFileSync: jest.fn((filePath, options) => (path.basename(filePath) === 'config.json'
-      ? actual.readFileSync(path.join(__dirname, 'test-config.json'), options)
+      ? mockConfigJson()
       : actual.readFileSync(filePath, options))),
   };
 };
@@ -71,7 +74,7 @@ let utils;
 
 const P1 = new ObjectId().toHexString();
 const P2 = new ObjectId().toHexString();
-const GADGET_ACCOUNT = require('./test-config.json').gadget_buy_account; // the payee the check compares with
+const GADGET_ACCOUNT = 'gadget.payee';
 
 function seed() {
   mockFake.reset();
@@ -81,10 +84,10 @@ function seed() {
 }
 
 // A HIVE transfer as findVerifyTrx stores it once found on chain.
-function paid(trx, from, memoIds) {
+function paid(trx, from, memoIds, to = GADGET_ACCOUNT) {
   const exp = new Date(Date.now() + 30 * 60 * 1000).toISOString().slice(0, 19);
   mockFake.rows('verified_tx').push({ tx_id: trx, chain: 'HIVE', date: new Date(),
-    tx: { expiration: exp, operations: [['transfer', { from, to: GADGET_ACCOUNT, amount: '5.000 HIVE', memo: 'buy-gadget:' + memoIds }]] } });
+    tx: { expiration: exp, operations: [['transfer', { from, to, amount: '5.000 HIVE', memo: 'buy-gadget:' + memoIds }]] } });
 }
 
 const ROUTES = {
@@ -154,7 +157,7 @@ describe.each(Object.keys(ROUTES))('%s route', (route) => {
   test('the trx was claimed but its order row was never written: a retry records and delivers it', async () => {
     paid('t3', 'alice', memoOf(route));
     mockFake.failNext('gadget_transactions_hive', 'insertOne');
-    expect(await get(ROUTES[route]('alice', 't3'))).toEqual({ error: 'Error performing buy action. DB storing issue' });
+    expect(await get(ROUTES[route]('alice', 't3'))).toEqual({ error: 'Error performing buy action. DB storing issue', retryable: true });
     expect(mockFake.rows('consumed_tx').map((c) => c._id)).toEqual(['t3']);
     expect(mockFake.rows('gadget_transactions_hive')).toHaveLength(0);
     expect(await get(ROUTES[route]('alice', 't3'))).toEqual({ status: 'Success' });
@@ -179,6 +182,53 @@ describe.each(Object.keys(ROUTES))('%s route', (route) => {
     expect(res.refund_pending).toBe(true);
     expect(gadgetsOf('alice')).toHaveLength(0);
     expect(mockFake.rows('gadget_transactions_hive')[0]).toMatchObject({ status: 'refused', refund_pending: true });
+  });
+});
+
+describe('payment checks', () => {
+  test('a transfer to another account is refused', async () => {
+    paid('t8', 'alice', P1, 'someone.else');
+    expect(await get(ROUTES.single('alice', 't8'))).toEqual({ status: 'error' });
+    expect(mockFake.rows('consumed_tx')).toHaveLength(0);
+  });
+
+  test('a claim older than 6 h, or of another purpose, does not continue to an order', async () => {
+    paid('t9', 'alice', P1);
+    mockFake.rows('consumed_tx').push({ _id: 't9', purpose: 'buy-gadget-hive', at: new Date(Date.now() - 7 * 60 * 60 * 1000) });
+    expect(await get(ROUTES.single('alice', 't9'))).toEqual({ status: 'error' });
+    paid('t10', 'alice', P1);
+    mockFake.rows('consumed_tx').push({ _id: 't10', purpose: 'activate-gadget', at: new Date() });
+    expect(await get(ROUTES.singleKeychain('alice', 't10'))).toEqual({ status: 'error' });
+    expect(mockFake.rows('gadget_transactions_hive')).toHaveLength(0);
+    expect(gadgetsOf('alice')).toHaveLength(0);
+  });
+});
+
+describe('refused orders', () => {
+  test('a refused paid order is recorded under its trx for a refund', async () => {
+    const gadgetRules = require('../gadget_rules');
+    gadgetRules.purchaseCheck.mockResolvedValueOnce({ ok: false, error: 'Sold out', reason: 'sold_out' });
+    paid('t11', 'alice', P1);
+    const res = await get(ROUTES.single('alice', 't11'));
+    expect(res).toMatchObject({ reason: 'sold_out', refund_pending: true });
+    expect(mockFake.rows('gadget_transactions_hive')[0]).toMatchObject({ _id: 'hive_order:t11', status: 'refused', refund_pending: true });
+  });
+
+  test('a refusal that finds the trx already recorded by a parallel request answers from that order', async () => {
+    const gadgetRules = require('../gadget_rules');
+    paid('t12', 'alice', P1);
+    // the parallel request's order, not yet visible to this request's first lookup by trx
+    mockFake.rows('gadget_transactions_hive').push({ _id: 'hive_order:t12', trxID: 'not-yet-visible', status: 'delivered' });
+    gadgetRules.purchaseCheck.mockResolvedValueOnce({ ok: false, error: 'Limit reached', reason: 'max_per_user' });
+    expect(await get(ROUTES.single('alice', 't12'))).toEqual({ error: 'Transaction already verified' });
+    expect(mockFake.rows('gadget_transactions_hive')).toHaveLength(1);
+  });
+});
+
+describe('start-up', () => {
+  test('the order indexes are created on connect', () => {
+    // seed() resets rows only; the index calls from boot are kept
+    expect(mockFake.indexes('gadget_transactions_hive').map((i) => i.name).sort()).toEqual(['pending_orders', 'trxID']);
   });
 });
 

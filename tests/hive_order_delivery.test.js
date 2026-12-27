@@ -210,6 +210,67 @@ describe('hive_order_delivery', () => {
 		expect(t.out.logs.join('\n')).toMatch(/sweep: 2 of 2 pending orders completed/);
 	});
 
+	test('the final delivered mark does not overwrite an order changed meanwhile', async () => {
+		const t = setup();
+		const o = t.build({ product_ids: [P1] });
+		await t.f.db.collection('gadget_transactions_hive').insertOne({ ...o });
+		await t.f.db.collection('gadget_transactions_hive').updateOne({ _id: o._id }, { $set: { status: 'refused' } });
+		expect(await t.delivery.deliver(o)).toEqual({ status: 'Success' });
+		expect(t.order().status).toBe('refused');
+		expect(t.out.logs.join('\n')).toMatch(/changed meanwhile/);
+	});
+
+	test('a stock mark left by an earlier attempt is logged for a check by hand', async () => {
+		const t = setup();
+		t.f.failOn('gadget_transactions_hive', 'updateOne', 3); // after the stock mark and the stock
+		await t.delivery.recordAndDeliver(t.build({ product_ids: [P1] }));
+		await t.delivery.resume(t.order());
+		expect(t.out.stock).toEqual(['Shoe:trx1']);
+		expect(t.out.logs.join('\n')).toMatch(/stock for Shoe trx trx1 was marked by an earlier attempt/);
+	});
+
+	test('a refusal counts the gadget rows actually written', async () => {
+		const t = setup();
+		t.f.failOn('gadget_transactions_hive', 'updateOne', 2); // the stock mark, after the gadget row
+		await t.delivery.recordAndDeliver(t.build({ product_ids: [P1, P2] }));
+		t.setFlag(true);
+		await t.delivery.resume(t.order());
+		expect(t.order().note).toMatch(/1 of 2 items delivered/);
+	});
+
+	test('the sweep leaves an old order whose lease is still held', async () => {
+		const t = setup();
+		await t.f.db.collection('gadget_transactions_hive').insertOne(t.build({ product_ids: [P1] }));
+		t.tick(hod.SWEEP_AFTER_MS + 1);
+		await t.f.db.collection('gadget_transactions_hive').updateOne({ _id: 'hive_order:trx1' }, { $set: { lease_until: new Date(Date.parse('2027-06-01')) } });
+		expect(await t.delivery.sweep()).toBe(0);
+		expect(t.order().status).toBe('pending');
+	});
+
+	test('an order that keeps failing waits longer before each new sweep attempt', async () => {
+		const t = setup();
+		const missing = new ObjectId().toHexString();
+		await t.delivery.recordAndDeliver(t.build({ product_ids: [missing], trxID: 'bad' })); // a deleted product: always fails
+		t.tick(hod.SWEEP_AFTER_MS + 1);
+		expect(await t.delivery.sweep()).toBe(0);
+		expect(t.order('bad')).toMatchObject({ status: 'pending', sweep_attempts: 1 });
+		t.tick(60 * 1000);
+		expect(await t.delivery.sweep()).toBe(0);
+		expect(t.order('bad').sweep_attempts).toBe(1); // not tried again yet
+		t.tick(5 * 60 * 1000);
+		await t.delivery.sweep();
+		expect(t.order('bad').sweep_attempts).toBe(2);
+		expect(t.order('bad').sweep_next_at.getTime() - (Date.parse('2026-12-27T12:00:00Z') + hod.SWEEP_AFTER_MS + 1 + 6 * 60 * 1000)).toBe(10 * 60 * 1000);
+	});
+
+	test('ensureIndexes creates each index even when the other fails', async () => {
+		const t = setup();
+		t.f.failOn('gadget_transactions_hive', 'createIndex', 1);
+		await t.delivery.ensureIndexes();
+		expect(t.f.indexes('gadget_transactions_hive').map((i) => i.name)).toEqual(['pending_orders']);
+		expect(t.out.logs.join('\n')).toMatch(/gadget HIVE order index/);
+	});
+
 	test('pendingOrder ignores old orders (no status), refused and delivered ones', () => {
 		expect(hod.pendingOrder([{ trxID: 'a' }, { status: 'refused' }, { status: 'delivered' }])).toBeNull();
 		expect(hod.pendingOrder([])).toBeNull();
@@ -222,5 +283,34 @@ describe('hive_order_delivery', () => {
 		const t = setup();
 		const fields = Object.keys(t.build({ product_ids: [P1] })).filter((k) => !['user', 'trxID', 'bchain', 'hive_paid', 'date', 'product_ids', '_id', 'status'].includes(k));
 		for (const k of fields) expect(hod.PUBLIC_PROJECTION[k]).toBe(0);
+	});
+});
+
+describe('claimWithoutOrder', () => {
+	const NOW = Date.parse('2026-12-27T12:00:00Z');
+	const opts = { enabled: true, maxAgeMs: 6 * 60 * 60 * 1000, now: () => NOW };
+	function db(claim, order) {
+		const f = createFakeDb();
+		if (claim) f.rows('consumed_tx').push({ _id: 'trx1', ...claim });
+		if (order) f.rows('gadget_transactions_hive').push({ _id: 'x', trxID: 'trx1' });
+		return f.db;
+	}
+	const recent = { purpose: 'buy-gadget-hive', at: new Date(NOW - 60 * 1000) };
+
+	test('a recent claim of this purpose with no order may continue', async () => {
+		expect(await hod.claimWithoutOrder(db(recent), 'trx1', 'buy-gadget-hive', opts)).toBe(true);
+	});
+
+	test('not while switched off', async () => {
+		expect(await hod.claimWithoutOrder(db(recent), 'trx1', 'buy-gadget-hive', { ...opts, enabled: false })).toBe(false);
+	});
+
+	test('not for an older claim, another purpose, no claim time, no claim, or an existing order', async () => {
+		const check = (claim, order) => hod.claimWithoutOrder(db(claim, order), 'trx1', 'buy-gadget-hive', opts);
+		expect(await check({ purpose: 'buy-gadget-hive', at: new Date(NOW - 6 * 60 * 60 * 1000 - 1) })).toBe(false);
+		expect(await check({ purpose: 'activate-gadget', at: new Date(NOW) })).toBe(false);
+		expect(await check({ purpose: 'buy-gadget-hive' })).toBe(false);
+		expect(await check(null)).toBe(false);
+		expect(await check(recent, true)).toBe(false);
 	});
 });

@@ -32,12 +32,12 @@ const IN_PROGRESS = {
 	'retryable': true,
 };
 const ALREADY_VERIFIED = { 'error': 'Transaction already verified' };
-const NOT_RECORDED = { 'error': 'Error performing buy action. DB storing issue' };
+const NOT_RECORDED = { 'error': 'Error performing buy action. DB storing issue', 'retryable': true };
 
 // Internal fields left out of the public purchase list (/gadgetPurchaseTrx).
 const PUBLIC_PROJECTION = {
 	lease_until: 0, lease_token: 0, ticket_row_ids: 0, gadget_row_ids: 0, ticket_prices: 0,
-	tickets_done: 0, stock_idx: 0, delivered_idx: 0, refuse_reason_internal: 0,
+	tickets_done: 0, stock_idx: 0, delivered_idx: 0, refuse_reason_internal: 0, sweep_attempts: 0, sweep_next_at: 0,
 };
 
 function orderId(trxID) {
@@ -54,6 +54,19 @@ function pendingOrder(entries) {
 	return (Array.isArray(entries) && entries.find((e) => e && e.status === 'pending')) || null;
 }
 
+// A gadget payment this trx claimed (consumed_tx) whose order row was never written: the order
+// insert failed, or the claim's reply was lost. The payer may then go on to the order, which is
+// recorded once per trx (orderId). Only a claim of this purpose made within `maxAgeMs` (the age
+// a trx may be claimed at all), and only while `enabled`: with servers on older code the order
+// is not recorded once per trx, so switch it on once every server runs this version.
+async function claimWithoutOrder(db, tx_id, purpose, { enabled, maxAgeMs, now = Date.now }) {
+	if (!enabled) return false;
+	const id = String(tx_id);
+	const claim = await db.collection('consumed_tx').findOne({ _id: id });
+	if (!claim || claim.purpose !== purpose || !(claim.at instanceof Date) || now() - claim.at.getTime() > maxAgeMs) return false;
+	return !(await db.collection('gadget_transactions_hive').findOne({ trxID: id }));
+}
+
 function createHiveOrderDelivery(deps) {
 	const {
 		getDb, ObjectId, grabProductInfo, grabUserTokens, minTicketTokens, afitHivePrice,
@@ -62,9 +75,13 @@ function createHiveOrderDelivery(deps) {
 	} = deps;
 	const orders = () => getDb().collection('gadget_transactions_hive');
 
+	// Each index on its own: one that exists under another name must not stop the other.
 	async function ensureIndexes() {
-		await orders().createIndex({ trxID: 1 }, { name: 'trxID' });
-		await orders().createIndex({ status: 1, date: 1 }, { name: 'pending_orders', partialFilterExpression: { status: 'pending' } });
+		const results = await Promise.allSettled([
+			orders().createIndex({ trxID: 1 }, { name: 'trxID' }),
+			orders().createIndex({ status: 1, date: 1 }, { name: 'pending_orders', partialFilterExpression: { status: 'pending' } }),
+		]);
+		for (const r of results) if (r.status === 'rejected') log('gadget HIVE order index: ' + (r.reason && r.reason.message));
 	}
 
 	// The fields that make a new order record resumable; it is written already leased to the
@@ -184,10 +201,12 @@ function createHiveOrderDelivery(deps) {
 				// stock once per item: only the request whose mark lands takes it
 				const mark = await orders().updateOne({ _id: order._id, stock_idx: { $ne: i } }, { $addToSet: { stock_idx: i } });
 				if (mark.modifiedCount === 1) await takeStock(p, order);
+				else log('gadget HIVE buy: stock for ' + p.name + ' trx ' + order.trxID + ' was marked by an earlier attempt (if that attempt failed right after, check stock by hand)');
 				await orders().updateOne({ _id: order._id }, { $addToSet: { delivered_idx: i } });
 			}
-			await orders().updateOne({ _id: order._id },
+			const fin = await orders().updateOne({ _id: order._id, status: 'pending', lease_token: order.lease_token },
 				{ $set: { status: 'delivered', delivered_at: new Date(now()) }, $unset: { lease_until: '', lease_token: '' } });
+			if (fin.matchedCount !== 1) log('gadget HIVE buy: trx ' + order.trxID + ' delivered, but its order was changed meanwhile (lease lost): left as it is');
 			return ({ 'status': 'Success' });
 		} catch (err) {
 			log('!!! gadget HIVE buy: delivery stopped for ' + user + ' trx ' + order.trxID + ' (a retry of the same trx resumes it) - ' + (err && err.message));
@@ -207,7 +226,8 @@ function createHiveOrderDelivery(deps) {
 	// recorded as refused for a refund by hand (what was already delivered is on the row).
 	async function refuseFlagged(order) {
 		const ids = orderProductIds(order);
-		const delivered = (order.delivered_idx || []).length;
+		const rowIds = Array.isArray(order.gadget_row_ids) ? order.gadget_row_ids : [];
+		const delivered = await getDb().collection('user_gadgets').countDocuments({ _id: { $in: rowIds } });
 		log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed) for ' + order.user + ': ineligible, trx ' + order.trxID + ', ' + delivered + ' of ' + ids.length + ' items delivered');
 		await orders().updateOne({ _id: order._id, lease_token: order.lease_token }, {
 			$set: {
@@ -257,12 +277,23 @@ function createHiveOrderDelivery(deps) {
 		const due = await orders().find({
 			status: 'pending',
 			date: { $lt: new Date(t.getTime() - SWEEP_AFTER_MS) },
-			$or: [{ lease_until: { $exists: false } }, { lease_until: { $lt: t } }],
+			$and: [
+				{ $or: [{ lease_until: { $exists: false } }, { lease_until: { $lt: t } }] },
+				{ $or: [{ sweep_next_at: { $exists: false } }, { sweep_next_at: { $lt: t } }] },
+			],
 		}).limit(SWEEP_BATCH).toArray();
 		let delivered = 0;
 		for (const o of due) {
 			const out = await resume(o);
-			if (out && out.status === 'Success') delivered++;
+			if (out && out.status === 'Success') { delivered++; continue; }
+			if (out === IN_PROGRESS) continue;
+			// an order that keeps failing (a deleted product) waits longer each time, so it cannot
+			// fill every batch: 5 min, 10, 20, ... up to 6 h
+			const attempts = (o.sweep_attempts || 0) + 1;
+			const wait = Math.min(6 * 60 * 60 * 1000, 5 * 60 * 1000 * 2 ** (attempts - 1));
+			try {
+				await orders().updateOne({ _id: o._id, status: 'pending' }, { $set: { sweep_attempts: attempts, sweep_next_at: new Date(now() + wait) } });
+			} catch (_) { /* tried again on the next sweep */ }
 		}
 		if (due.length) log('gadget HIVE buy sweep: ' + delivered + ' of ' + due.length + ' pending orders completed');
 		return delivered;
@@ -272,6 +303,6 @@ function createHiveOrderDelivery(deps) {
 }
 
 module.exports = {
-	createHiveOrderDelivery, orderId, orderProductIds, pendingOrder, PUBLIC_PROJECTION,
+	createHiveOrderDelivery, claimWithoutOrder, orderId, orderProductIds, pendingOrder, PUBLIC_PROJECTION,
 	DELIVERY_FAILED, IN_PROGRESS, ALREADY_VERIFIED, NOT_RECORDED, LEASE_MS, SWEEP_AFTER_MS,
 };
