@@ -9,6 +9,11 @@ const CATEGORY_KEYS = ['payment', 'friendship', 'post', 'common', 'ticket', 'com
 	'mention', 'reblog', 'hetokens', 'arena', 'badges', 'market'];
 const NODE_KEYS = ['stdNode', 'customNode', 'customNodeUrl', 'isTestnet', 'chainId'];
 const KEY_SHAPE = /^[a-z][a-z0-9_]{0,39}$/;
+// the chains a post goes to, as each client writes it: "['HIVE','BLURT']" (Android),
+// 'HIVE|BLURT' (web), 'HIVE|Steem|Blurt' (older iOS)
+const CHAIN_LIST = /^[A-Za-z|,'"\[\] ]{1,64}$/;
+// a custom node is a web address: http(s) only, or empty when cleared
+const NODE_URL = /^(https?:\/\/[^\s"'<>]*)?$/i;
 const MAX_STRING = 200;
 
 function plainObject(v) {
@@ -29,6 +34,7 @@ function nodeActive(v) {
 	for (const k of NODE_KEYS) {
 		if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
 		const x = v[k];
+		if (k === 'customNodeUrl' && !(typeof x === 'string' && NODE_URL.test(x))) continue;
 		if (typeof x === 'boolean' || (typeof x === 'number' && Number.isFinite(x)) || shortString(x)) out[k] = x;
 	}
 	return Object.keys(out).length ? out : undefined;
@@ -62,7 +68,7 @@ function sanitizeSettings(settings, opts = {}) {
 	for (const key of Object.keys(settings)) {
 		const v = settings[key];
 		let keep;
-		if (key === 'post_target_bchain') keep = typeof v === 'string' && /^[A-Za-z]{1,16}$/.test(v) ? v : undefined;
+		if (key === 'post_target_bchain') keep = typeof v === 'string' && CHAIN_LIST.test(v) ? v : undefined;
 		else if (key === 'notifications_active') keep = boolLike(v) ? v : undefined;
 		else if (key === 'default_vote_weight') keep = voteWeight(v);
 		else if (key === 'node_active') keep = nodeActive(v);

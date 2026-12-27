@@ -149,3 +149,18 @@ describe('freesignup perform', () => {
 		expect(docs).toHaveLength(0);
 	});
 });
+
+describe('unban leaves a security hold in place', () => {
+	const { createFakeDb } = require('./helpers/fake_mongo');
+	test('a plain ban is lifted, a hold is not', async () => {
+		const f = createFakeDb();
+		await f.db.collection('banned_accounts').insertMany([
+			{ user: 'spam', ban_status: 'active' },
+			{ user: 'held', ban_status: 'active', ban_type: 'security_hold' },
+		]);
+		expect(await m.perform(f.db, 'mod', 'unban', { user: 'spam' })).toEqual({ status: 'success' });
+		expect((await m.perform(f.db, 'mod', 'unban', { user: 'held' })).status).toMatch(/security hold/);
+		expect(await m.perform(f.db, 'mod', 'unban', { user: 'nobody' })).toEqual({ status: '@nobody was not banned' });
+		expect(f.rows('banned_accounts').map((r) => [r.user, r.ban_status])).toEqual([['spam', 'inactive'], ['held', 'active']]);
+	});
+});

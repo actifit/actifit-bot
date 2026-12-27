@@ -1,7 +1,8 @@
 // Active bans (`banned_accounts`, ban_status 'active'), read once a minute into memory so the
 // session and buy routes add no DB read per request. Every active ban stops gadget buying and
 // activation; a security hold (ban_type 'security_hold') also stops login and every session
-// route. Load-time safe: nothing runs until the first lookup.
+// route. A new ban counts from the first lookup after the next refresh. Load-time safe: nothing
+// runs until the first lookup.
 
 const SECURITY_HOLD = 'security_hold';
 const REFRESH_MS = 60 * 1000;
@@ -47,7 +48,11 @@ function createBanCheck(deps) {
 	}
 
 	async function status(user) {
-		if (!list || now() - loadedAt >= REFRESH_MS) await refresh();
+		// a list under 10 minutes old answers at once while a due refresh runs in the background,
+		// so a slow read never holds up requests; with no usable list, the lookup waits for it
+		const age = list ? now() - loadedAt : Infinity;
+		if (age >= STALE_MS) await refresh();
+		else if (age >= REFRESH_MS) refresh();
 		if (!list || now() - loadedAt >= STALE_MS) return null;
 		const key = accountKey(user);
 		if (!list.has(key)) return { banned: false, hold: false };

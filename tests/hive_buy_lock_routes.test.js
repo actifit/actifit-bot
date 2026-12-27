@@ -49,7 +49,7 @@ describe.each([
 
   test('a lock that stays busy answers retryable and leaves the payment unused', async () => {
     seedPayment(mockFake, 'r3', 'alice', P1, GADGET_ACCOUNT);
-    mockFake.rows('request_locks').push({ _id: 'gadget-buy-hive:alice', owner: 'other', at: new Date() });
+    mockFake.rows('request_locks').push({ _id: 'gadget-buy:alice', owner: 'other', at: new Date() });
     expect(await get(url('r3'))).toEqual({ error: expect.any(String), reason: 'busy', retryable: true });
     expect(mockFake.rows('consumed_tx')).toHaveLength(0);
     expect(mockFake.rows('gadget_transactions_hive')).toHaveLength(0);
@@ -61,13 +61,42 @@ describe.each([
 
 test('the lock is per buyer: another account is not held up', async () => {
   seedPayment(mockFake, 'r4', 'bob', P1, GADGET_ACCOUNT);
-  mockFake.rows('request_locks').push({ _id: 'gadget-buy-hive:alice', owner: 'other', at: new Date() });
+  mockFake.rows('request_locks').push({ _id: 'gadget-buy:alice', owner: 'other', at: new Date() });
   expect(await get(`/buyGadgetHive/bob/${P1}/1/r4/HIVE`)).toEqual({ status: 'Success' });
+});
+
+test('an order naming someone else\'s account takes no lock and is refused at once', async () => {
+  // the payment is from mallory, the URL names alice: nothing waits on alice's lock
+  seedPayment(mockFake, 'm1', 'mallory', P1, GADGET_ACCOUNT);
+  mockFake.rows('request_locks').push({ _id: 'gadget-buy:alice', owner: 'other', at: new Date() });
+  const t0 = Date.now();
+  expect(await get(`/buyGadgetHive/alice/${P1}/1/m1/HIVE`)).toEqual({ status: 'error' });
+  expect(Date.now() - t0).toBeLessThan(250);
+  expect(mockFake.rows('consumed_tx')).toHaveLength(0);
+});
+
+test('no stored payment: refused at once, no lock taken', async () => {
+  expect(await get(`/buyGadgetHive/alice/${P1}/1/nope/HIVE`)).toEqual({ status: 'error' });
+  expect(mockFake.rows('request_locks')).toHaveLength(0);
+});
+
+test('an AFIT gadget buy waits on the same per-buyer gadget lock', async () => {
+  mockFake.rows('request_locks').push({ _id: 'gadget-buy:alice', owner: 'other', at: new Date() });
+  const res = await get(`/buyGadget/alice/${P1}/1/afit1/HIVE`);
+  expect(res.error).toMatch(/still being processed/);
+  expect(mockFake.rows('consumed_tx')).toHaveLength(0);
+});
+
+test('a DB error while taking the lock answers busy (retryable)', async () => {
+  seedPayment(mockFake, 'r6', 'alice', P1, GADGET_ACCOUNT);
+  mockFake.failNext('request_locks', 'insertOne');
+  expect(await get(`/buyGadgetHive/alice/${P1}/1/r6/HIVE`)).toMatchObject({ reason: 'busy', retryable: true });
+  expect(mockFake.rows('consumed_tx')).toHaveLength(0);
 });
 
 test('the lock key ignores case', async () => {
   seedPayment(mockFake, 'r5', 'Alice', P1, GADGET_ACCOUNT);
-  mockFake.rows('request_locks').push({ _id: 'gadget-buy-hive:alice', owner: 'other', at: new Date() });
+  mockFake.rows('request_locks').push({ _id: 'gadget-buy:alice', owner: 'other', at: new Date() });
   expect((await get(`/buyGadgetHive/Alice/${P1}/1/r5/HIVE`)).reason).toBe('busy');
 });
 

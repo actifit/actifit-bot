@@ -27,6 +27,28 @@ describe('sanitizeSettings', () => {
     expect(sanitizeSettings({ node_active: { customNodeUrl: 'https://a"><img src=x>' } }).settings).toEqual({});
   });
 
+  test('post_target_bchain as each client stores it (live formats)', () => {
+    for (const v of ["['HIVE']", "['HIVE','BLURT']", "['HIVE','STEEM','BLURT']", '["HIVE","BLURT"]', 'HIVE|', 'HIVE|BLURT',
+      'HIVE|STEEMBLURT', 'HIVE|Steem|Blurt', 'HIVE', 'BOTH']) {
+      expect(sanitizeSettings({ post_target_bchain: v }).settings).toEqual({ post_target_bchain: v });
+    }
+    for (const v of ['<script>', 'HIVE;rm', 'x'.repeat(65), '', 5]) expect(sanitizeSettings({ post_target_bchain: v }).settings).toEqual({});
+  });
+
+  test('custom node address: http(s) or empty only', () => {
+    for (const v of ['https://api.hive.blog', 'http://127.0.0.1:8091', '']) {
+      expect(sanitizeSettings({ node_active: { customNodeUrl: v } }).settings).toEqual({ node_active: { customNodeUrl: v } });
+    }
+    for (const v of ['javascript:alert(1)', 'JaVaScRiPt:x', 'data:text/html,x', 'https://a"b', 'ftp://x', 5]) {
+      expect(sanitizeSettings({ node_active: { customNodeUrl: v } }).settings).toEqual({});
+    }
+  });
+
+  test('vote weight: an empty or negative value is dropped (clients read a missing one as unset)', () => {
+    expect(sanitizeSettings({ default_vote_weight: '' }).settings).toEqual({});
+    expect(sanitizeSettings({ default_vote_weight: '-80' }).settings).toEqual({});
+  });
+
   test('notification categories from config are kept too', () => {
     expect(sanitizeSettings({ newcat: true }).settings).toEqual({});
     expect(sanitizeSettings({ newcat: true, notifs: false }, {

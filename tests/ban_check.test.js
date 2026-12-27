@@ -33,7 +33,7 @@ test('a hold row wins over a plain ban row of the same account', async () => {
   expect(await setup(data, { t: 0 }).check.status('x')).toEqual({ banned: true, hold: true });
 });
 
-test('read once a minute, not per lookup; a new ban is seen after the minute', async () => {
+test('read once a minute, not per lookup; a new ban is seen once the due refresh has run', async () => {
   const data = { rows: [] };
   const clock = { t: 0 };
   const { check, finds } = setup(data, clock);
@@ -42,9 +42,27 @@ test('read once a minute, not per lookup; a new ban is seen after the minute', a
   data.rows.push({ user: 'a', ban_status: 'active' });
   clock.t = 59 * 1000;
   expect((await check.status('a')).banned).toBe(false);
+  expect(finds()).toBe(1);
   clock.t = 60 * 1000;
+  // the lookup that finds the list due answers from it at once and refreshes in the background
+  expect((await check.status('a')).banned).toBe(false);
+  await new Promise((r) => setImmediate(r));
   expect((await check.status('a')).banned).toBe(true);
   expect(finds()).toBe(2);
+});
+
+test('a slow refresh does not hold up lookups while the list is under 10 minutes old', async () => {
+  const rows = [{ user: 'a', ban_status: 'active' }];
+  const clock = { t: 0 };
+  let calls = 0;
+  // the first read answers, every later one never does
+  const db = { collection: () => ({ find: () => ({ toArray: () => (++calls === 1 ? Promise.resolve(rows) : new Promise(() => {})) }) }) };
+  const check = createBanCheck({ getDb: () => db, now: () => clock.t });
+  expect((await check.status('a')).banned).toBe(true);
+  clock.t = 2 * 60 * 1000;
+  expect(await check.status('a')).toEqual({ banned: true, hold: false });
+  expect(await check.status('b')).toEqual({ banned: false, hold: false });
+  expect(calls).toBe(2);
 });
 
 test('no list yet and the read fails: null (refuse, retry)', async () => {
