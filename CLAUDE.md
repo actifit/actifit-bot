@@ -336,7 +336,13 @@ order whose payment is verified is recorded in `gadget_transactions_hive` with
 failure (`requirements_unavailable`) answers before the payment is verified, so the client can retry
 (logged with the trx; an Arena requirement with no challenge id is a set-up error, refused as `requirements`).
 Stock for a HIVE buy is taken by an atomic decrement AFTER delivery (the HIVE is already paid):
-a race past the last copy is logged as OVERSOLD, not undone. Activation ids must be 24 lower-case
+a race past the last copy is logged as OVERSOLD, not undone. Delivery of a HIVE order (`hive_order_delivery.js`) is resumable: the
+order row is written as `status: 'pending'` (leased via `lease_until`, with the ticket and gadget row
+_ids picked up front) before tickets, gadgets, badges and stock, each step is marked
+(`tickets_done`, `delivered_idx`), and the row ends `status: 'delivered'`. A retry of the same trx
+while it is pending delivers only what is missing (the row's own user and gadgets); one during
+another request's lease answers `retryable`. Rows with no status (older orders) or `refused` are
+never resumed. A pending order of an age-flagged account is not delivered (logged for a refund). Activation ids must be 24 lower-case
 hex (`isGadgetId`), and the friend's copy is decided under the friend's own `gadget-activate`
 lock (busy = it waits as bought).
 
