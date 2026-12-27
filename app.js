@@ -40,6 +40,8 @@ const phishingAccounts = require('./phishing_accounts');
 // Age assurance (18+): the one gate for the apps and the website (load-time safe)
 const ageGateLib = require('./age_gate');
 const userPrefs = require('./user_prefs');
+// MongoDB connection with retry, reachability and the 503 gate (db_ready.js)
+const dbReady = require('./db_ready');
 const moment = require('moment')
 var crypto = require('crypto');
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
@@ -54,7 +56,9 @@ var appPort = process.env.PORT || 3120;
 // failing DB write or notification must not end every in-flight request with it. This is
 // a last line of defence, not error handling - each path should still catch its own
 // errors. A burst (more than REJECTION_BURST_MAX within REJECTION_BURST_MS) means the
-// process is wedged (e.g. lost its DB connection), so it exits and pm2 restarts it.
+// process is wedged, so it exits and pm2 restarts it. A database outage is not counted:
+// a restart does not bring the database back (db_ready.js retries and reconnects), and it
+// would drop in-memory work such as signup payment polls.
 // Registered once per process (the test suites require app.js more than once).
 const REJECTION_BURST_MAX = 20;
 const REJECTION_BURST_MS = 60 * 1000;
@@ -65,6 +69,7 @@ if (!process.__actifitRejectionLogger) {
 		try {
 			console.error('unhandledRejection (process kept running): ' + (reason && reason.stack ? reason.stack : reason));
 		} catch (_) { /* logging must never throw */ }
+		if (dbReady.isMongoUnavailableError(reason) || !dbReady.isDbReady()) return;
 		const now = Date.now();
 		recentRejections.push(now);
 		while (recentRejections.length && recentRejections[0] < now - REJECTION_BURST_MS) recentRejections.shift();
@@ -194,17 +199,16 @@ const afitxBNBLPContract = new web3.eth.Contract(minABI, config.afitxBNBLPTokenB
 
 let rewardBanList = ['gelvirglenn12', 'yasirgujrati'];
 
-//setInterval(connectWithRetry, 5000);
-
 const client = new MongoClient(url);
 
-connectDB();
+// Retries the first connection until MongoDB answers, then runs onDbConnected once.
+const dbConnection = dbReady.createDbConnection({
+	client,
+	onFirstConnect: onDbConnected,
+	log: (m) => { try { utils.log(m, 'api'); } catch (_) { /* logging must not throw */ } },
+});
 
-function connectDB () {
-
-// Use connect method to connect to the server
-client.connect()
-	.then(client => {
+function onDbConnected (client) {
 	  console.log("Connected successfully to server");
 
 	  db = client.db(db_name);
@@ -333,11 +337,6 @@ client.connect()
 	  } catch (e) {
 	    utils.log(e, 'api');
 	  }
-	})
-	.catch(err => {
-		utils.log(err, 'api');
-	});
-  
 }
 
 async function clearCorruptData(){
@@ -463,6 +462,20 @@ if (process.env.BOT_THREAD != 'SECOND_API'){
 
 app.get('/', function (req, res) {
     res.send('{}');
+});
+
+// Process and database state, for monitoring. 503 while the database is not reachable.
+app.get('/health', function (req, res) {
+	const ready = dbConnection.isReady();
+	res.status(ready ? 200 : 503).send({ status: ready ? 'ok' : 'degraded', db: dbConnection.state() });
+});
+
+// While the database is not reachable, the routes below answer 503 at once instead of
+// failing on an undefined db or waiting for the driver's 30 s timeout and never answering.
+app.use(function (req, res, next) {
+	if (dbConnection.isReady()) return next();
+	res.set('Retry-After', '30');
+	return res.status(503).send({ error: 'Service temporarily unavailable, please retry shortly' });
 });
 
 var bodyParser = require('body-parser');
