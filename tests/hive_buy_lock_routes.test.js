@@ -75,6 +75,28 @@ test('an order naming someone else\'s account takes no lock and is refused at on
   expect(mockFake.rows('consumed_tx')).toHaveLength(0);
 });
 
+test('the buyer\'s own payment already used by a finished order: answered at once, no lock taken', async () => {
+  seedPayment(mockFake, 'u1', 'alice', P1, GADGET_ACCOUNT);
+  mockFake.rows('gadget_transactions_hive').push({ _id: 'hive_order:u1', trxID: 'u1', user: 'alice', status: 'delivered' });
+  mockFake.rows('request_locks').push({ _id: 'gadget-buy:alice', owner: 'other', at: new Date() });
+  const t0 = Date.now();
+  expect(await get(`/buyGadgetHive/alice/${P1}/1/u1/HIVE`)).toEqual({ error: 'Transaction already verified' });
+  expect(Date.now() - t0).toBeLessThan(250);
+  expect(mockFake.rows('request_locks')).toEqual([expect.objectContaining({ owner: 'other' })]);
+});
+
+test('the buyer\'s payment for another product: refused at once, no lock taken', async () => {
+  const other = new ObjectId().toHexString();
+  seedPayment(mockFake, 'o1', 'alice', other, GADGET_ACCOUNT);
+  mockFake.rows('request_locks').push({ _id: 'gadget-buy:alice', owner: 'other', at: new Date() });
+  const t0 = Date.now();
+  expect(await get(`/buyGadgetHive/alice/${P1}/1/o1/HIVE`)).toEqual({ status: 'error' });
+  expect(await get(`/buyMultiGadgetHive/alice/${P1}/1/o1/HIVE`)).toEqual({ status: 'error' });
+  expect(Date.now() - t0).toBeLessThan(400);
+  expect(mockFake.rows('request_locks')).toEqual([expect.objectContaining({ owner: 'other' })]);
+  expect(mockFake.rows('consumed_tx')).toHaveLength(0);
+});
+
 test('no stored payment: refused at once, no lock taken', async () => {
   expect(await get(`/buyGadgetHive/alice/${P1}/1/nope/HIVE`)).toEqual({ status: 'error' });
   expect(mockFake.rows('request_locks')).toHaveLength(0);

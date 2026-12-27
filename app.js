@@ -4581,13 +4581,18 @@ async function withGadgetBuyLock(user, fn) {
 }
 
 // Before a HIVE order takes the buyer's lock: its trx must be a stored transfer from this buyer
-// to the gadget account, so calls naming someone else's account cannot hold up that account's
-// orders. Read only: the buy itself checks memo and amount, and claims the trx.
+// to the gadget account for these gadgets, not already used by a finished order, so calls naming
+// someone else's account (or replaying one of their public trx ids) cannot hold up that account's
+// orders. A pending order still goes on, so a retry resumes it. Read only: the buy itself checks
+// the amount and claims the trx. Answers true, false, or 'used'.
 async function hivePaymentFromBuyer(req) {
 	const row = await db.collection('verified_tx').findOne({ tx_id: req.params.trxID });
 	const op = row && row.tx && Array.isArray(row.tx.operations) ? row.tx.operations[0] : null;
-	return Array.isArray(op) && op[0] === 'transfer' && !!op[1]
-		&& op[1].from === req.params.user && op[1].to === config.gadget_buy_account;
+	if (!(Array.isArray(op) && op[0] === 'transfer' && !!op[1]
+		&& op[1].from === req.params.user && op[1].to === config.gadget_buy_account
+		&& op[1].memo === 'buy-gadget:' + (req.params.gadget || req.params.gadgets))) return false;
+	const orders = await db.collection('gadget_transactions_hive').find({ trxID: req.params.trxID }).toArray();
+	return orders.length === 0 || hiveOrderDelivery.pendingOrder(orders) ? true : 'used';
 }
 
 async function withHiveBuyLock(req, fn) {
@@ -4599,6 +4604,7 @@ async function withHiveBuyLock(req, fn) {
 		return HIVE_BUY_BUSY;
 	}
 	if (!fromBuyer) return ({status: 'error'});
+	if (fromBuyer === 'used') return hiveOrderDelivery.ALREADY_VERIFIED;
 	const locked = await withGadgetBuyLock(req.params.user, fn);
 	if (locked.busy) {
 		console.log('gadget HIVE buy busy for ' + req.params.user + ', trx ' + req.params.trxID + ' (not used: retry)');
