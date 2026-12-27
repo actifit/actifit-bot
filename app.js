@@ -13,6 +13,7 @@ const adReward = require('./ad_reward');
 const badges = require('./badges');
 const gadgetRules = require('./gadget_rules');
 const gadgetExtras = require('./gadget_extras');
+const hiveOrderDelivery = require('./hive_order_delivery');
 const cosmetics = require('./cosmetics');
 const inviteRewards = require('./invite_rewards');
 const spotlightStar = require('./spotlight_star');
@@ -4454,6 +4455,28 @@ async function takeHiveStock(product, req) {
 	}
 }
 
+// Delivery of a paid HIVE order, resumable after a failure part-way (hive_order_delivery.js).
+const hiveDelivery = hiveOrderDelivery.createHiveOrderDelivery({
+	getDb: () => db,
+	ObjectId,
+	grabProductInfo,
+	grabUserTokens: grabUserTokensFunc,
+	minTicketTokens: () => config.minUserTokensGadgetTicket,
+	afitHivePrice: () => exchangeAfitPrice.afitHiveLastPrice,
+	grantBadge: (user, product) => gadgetExtras.grantPurchaseBadge(db, user, product, badges),
+	takeStock: (product, order) => takeHiveStock(product, { params: { user: order.user, trxID: order.trxID } }),
+	notifyTicket: (user, product) => utils.sendNotification(db, user, 'actifit', 'ticket_collected', 'ticket', 'You collected a ticket for purchasing gadget "' + product.name + ' - L'+ product.level + '" to enter Actifit Gadget Prize Draw!', 'https://actifit.io/'+user),
+	isAgeFlagged: (user) => ageFlaggedSafe(user),
+});
+
+// A retry of a trx whose order was recorded but not fully delivered: deliver the rest.
+async function resumeHiveOrder(req, order) {
+	const out = await hiveDelivery.resume(order);
+	if (out && out.refusal === 'age_lookup_failed') return retryableHiveRefusal(req, AGE_LOOKUP_FAILED);
+	if (out && out.refusal === 'age_flagged') return ({ ...HIVE_AGE_REFUSAL, 'error': HIVE_AGE_REFUSAL.error + '. Your HIVE payment will be refunded: contact support if it has not arrived.', 'refund_pending': true });
+	return out;
+}
+
 async function performBuyHiveTrx(req){
 	
 	let user = req.params.user;
@@ -4471,6 +4494,8 @@ async function performBuyHiveTrx(req){
 			trxID: req.params.trxID
 		}).toArray();
 	
+	const pendingEntry = hiveOrderDelivery.pendingOrder(matchingEntries);
+	if (pendingEntry) return await resumeHiveOrder(req, pendingEntry);
 	if (Array.isArray(matchingEntries) && matchingEntries.length > 0){
 		return ({'error': 'Transaction already verified'});
 		
@@ -4537,10 +4562,12 @@ async function performBuyHiveTrx(req){
 		bchain: req.params.bchain,
 		note: 'Bought Product '+product.name+ ' Level '+product.level,
 		date: new Date(),
+		...hiveDelivery.newOrderFields([product_id]),
 	}
 	try{
 		console.log(productBuyTrans);
 		let transaction = await db.collection('gadget_transactions_hive').insertOne(productBuyTrans);
+		productBuyTrans._id = transaction.insertedId;
 		console.log('success inserting post data');
 	}catch(err){
 		console.log(err);
@@ -4548,61 +4575,8 @@ async function performBuyHiveTrx(req){
 		
 	}
 	
-	//add a ticket to the user to enter draw if user meets min requirements
-	let user_info = await grabUserTokensFunc (user);
-	console.log(user_info);
-	let cur_user_token_count = parseFloat(user_info.tokens);
-	
-	if (cur_user_token_count >= config.minUserTokensGadgetTicket){
-		//perform transaction
-		let ticketEntry = {
-			user: user,
-			product_id: product_id,
-			product_name: product.name,
-			product_level: product.level,
-			product_price_afit: item_price_afit,
-			product_price_hive: item_price,
-			hive_paid: ver_trx.amount_hive,
-			currency: req.params.bchain,
-			count: 1,
-			date: new Date(),
-		}
-		let transaction = await db.collection('gadget_buy_tickets').insertOne(ticketEntry);
-	}
-	// Store into user_gadgets table as well
-	let userGadgetTrans = {
-		user: user,
-		gadget: new ObjectId(product_id),
-		product_type: product.type,
-		gadget_name: product.name,
-		gadget_level: product.level,
-		status: "bought",
-		span: parseInt(product.benefits.time_span),
-		span_unit: product.benefits.time_unit,
-		consumed: 0,
-		posts_consumed: [],
-		date_bought: new Date(),
-		last_updated: new Date(),
-		note: 'Bought Product ' + product.name + ' Level ' + product.level,
-	};
-
-	try {
-		console.log(userGadgetTrans);
-		// You've already got insertOne here—perfect.
-		let transaction = await db.collection('user_gadgets').insertOne(userGadgetTrans);
-		console.log('success inserting post data');
-	} catch (err) {
-		console.log(err);
-		// Ensure you return the error properly
-		return ({ 'error': 'Error performing buy action. DB storing issue' });
-	}
-
-	// a limited badge that comes with the gadget (never throws; a failure is logged)
-	await gadgetExtras.grantPurchaseBadge(db, user, product, badges);
-
-	await takeHiveStock(product, req);
-	
-	return ({'status': 'Success'});
+	// tickets, the gadget, its badge and stock; a retry of this trx resumes a delivery that stopped
+	return await hiveDelivery.deliver(productBuyTrans);
 }
 
 /* end point for tracking gadget buy orders with HIVE via keychain*/
@@ -4992,6 +4966,8 @@ async function performMultiBuyHiveTrx(req){
 			trxID: req.params.trxID
 		}).toArray();
 	
+	const pendingEntry = hiveOrderDelivery.pendingOrder(matchingEntries);
+	if (pendingEntry) return await resumeHiveOrder(req, pendingEntry);
 	if (Array.isArray(matchingEntries) && matchingEntries.length > 0){
 		return ({'error': 'Transaction already verified'});
 		;
@@ -5040,10 +5016,12 @@ async function performMultiBuyHiveTrx(req){
 		bchain: req.params.bchain,
 		note: 'Bought Products '+req.params.gadgets,
 		date: new Date(),
+		...hiveDelivery.newOrderFields(product_ids),
 	}
 	try{
 		console.log(productBuyTrans);
 		let transaction = await db.collection('gadget_transactions_hive').insertOne(productBuyTrans);
+		productBuyTrans._id = transaction.insertedId;
 		console.log('success inserting post data');
 	}catch(err){
 		console.log(err);
@@ -5051,88 +5029,8 @@ async function performMultiBuyHiveTrx(req){
 		;
 	}
 	
-	//add a ticket to the user to enter draw if user meets min requirements
-	let user_info = await grabUserTokensFunc (user);
-	console.log(user_info);
-	let cur_user_token_count = parseFloat(user_info.tokens);
-	
-	if (cur_user_token_count >= config.minUserTokensGadgetTicket){
-		for (let i=0;i<product_ids.length;i++){
-			//fetch product info
-			let product = await grabProductInfo (product_ids[i]);
-			
-			let price_options = product.price;
-			let price_options_count = price_options.length;
-			let item_price = 0;
-			let item_price_afit = 0;
-			let item_currency = req.params.bchain;
-			let item_price_alt = 0;
-			for (let i=0; i < price_options_count; i++){
-				let entry = price_options[i];
-				//calculate HIVE price
-				item_price_afit = entry.price;
-				item_price = entry.price * exchangeAfitPrice.afitHiveLastPrice;
-				//alternate price to match if at a time where AFIT price changes
-				item_price_alt = entry.price * priorExchangeAfitHivePrice;
-				item_currency = entry.currency;
-			}
-			
-			//perform transaction
-			let ticketEntry = {
-				user: user,
-				product_id: product_ids[i],
-				product_name: product.name,
-				product_level: product.level,
-				product_price_afit: item_price_afit,
-				product_price_hive: item_price,
-				hive_paid: ver_trx.amount_hive,
-				multi_transaction: true,
-				currency: req.params.bchain,
-				count: 1,
-				date: new Date(),
-			}
-			let transaction = await db.collection('gadget_buy_tickets').insertOne(ticketEntry);
-			
-			//insert notification to user about new ticket
-			utils.sendNotification(db, user, 'actifit', 'ticket_collected', 'ticket', 'You collected a ticket for purchasing gadget "' + product.name + ' - L'+ product.level + '" to enter Actifit Gadget Prize Draw!', 'https://actifit.io/'+user);
-		}
-	}
-	
-	for (let i=0;i<product_ids.length;i++){
-		//fetch product info
-		let product = await grabProductInfo (product_ids[i]);
-		//store into user_gadgets table as well
-		let userGadgetTrans = {
-			user: user,
-			gadget: new ObjectId(product_ids[i]),
-			product_type: product.type,
-			gadget_name: product.name,
-			gadget_level: product.level,
-			status: "bought",
-			span: parseInt(product.benefits.time_span),
-			span_unit: product.benefits.time_unit,
-			consumed: 0,
-			posts_consumed: [],
-			date_bought: new Date(),
-			last_updated: new Date(),
-			note: 'Bought Product '+product.name+ ' Level '+product.level,
-		}
-		try{
-			console.log(userGadgetTrans);
-			let transaction = await db.collection('user_gadgets').insertOne(userGadgetTrans);
-			console.log('success inserting post data');
-		}catch(err){
-			console.log(err);
-			return ({'error': 'Error performing buy action. DB storing issue'});
-			;
-		}
-		// a limited badge that comes with the gadget (never throws), then stock (atomic)
-		await gadgetExtras.grantPurchaseBadge(db, user, product, badges);
-		await takeHiveStock(product, req);
-		
-	}
-	
-	return ({'status': 'Success'});
+	// tickets, gadgets, badges and stock; a retry of this trx resumes a delivery that stopped
+	return await hiveDelivery.deliver(productBuyTrans);
 }
 
 /* end point for tracking multi-gadget buy orders via keychain*/
