@@ -153,6 +153,15 @@ const clientIpKey = function (req) {
 	return ipKeyGenerator(req.ip);
 };
 
+// For a route guarded by a shared secret: wrong secrets are limited per IP (20 per 15 minutes),
+// so the secret cannot be guessed at speed. A request with the right secret is never counted or
+// blocked. `provided(req)` reads what was sent, `expected()` the configured secret.
+function wrongSecretLimit(provided, expected) {
+	return rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey,
+		skip: (req) => adminSecretOk(provided(req), expected()) });
+}
+const adminTokenHeader = (req) => req.headers['x-admin-token'];
+
 let ObjectId = require('mongodb').ObjectId;
 
 const axios = require("axios");
@@ -1287,7 +1296,7 @@ app.get('/proposalNotified', async function (req, res){
 	res.send(propNotif);
 })
 
-app.get('/updateProposalNotified', async function (req, res){
+app.get('/updateProposalNotified', wrongSecretLimit((req) => req.query.secr, () => config.prop_key), async function (req, res){
 	if (!req.query || !req.query.author || !req.query.permlink || !req.query.secr){
 		res.send({})
 		return;
@@ -2933,8 +2942,8 @@ app.get('/userSettings/:user', async function (req, res) {
 // Every user's settings: only for Actifit's own services (the voter's notifier reads it), with
 // the x-admin-token header. Anyone else gets an empty list (an array, as before, so an older
 // caller does not break).
-app.get('/userSettings/', async function (req, res) {
-	if (!adminSecretOk(req.headers['x-admin-token'], config.admin_ops_token)) return res.send([]);
+app.get('/userSettings/', wrongSecretLimit(adminTokenHeader, () => config.admin_ops_token), async function (req, res) {
+	if (!adminSecretOk(adminTokenHeader(req), config.admin_ops_token)) return res.send([]);
 	let setgs = await db.collection('user_settings').find({}, {projection : { _id:0, user: 1, settings: 1} }).toArray();
 	res.send(setgs.map((r) => userSettings.publicRow(r, settingsRuleOpts())));
 });
@@ -2953,9 +2962,8 @@ app.get('/notificationTypes/', async function (req, res) {
 });
 
 const loginRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
-// the specPass admin routes, so the password cannot be guessed at speed (wrong passwords only count)
-const adminPassRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey,
-	skip: (req) => adminSecretOk(req.query.specPass, config.specPass) });
+// the specPass admin routes share one count
+const adminPassRateLimit = wrongSecretLimit((req) => req.query.specPass, () => config.specPass);
 const modActionRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
 // moderator actions: one action uses two requests (challenge + signed approval)
 const modSignedRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 40, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
@@ -4555,6 +4563,8 @@ if (process.env.BOT_THREAD == 'SECOND_API' && !(config.hive_order_sweep_enabled 
 // Returns {busy: true} or {value: <what fn returned>}.
 const GADGET_BUY_LOCK = 'gadget-buy';
 const MAX_GADGET_BUY_WAITERS = 3;
+// a purchase that runs long renews its lock, so it is never taken over as stale mid-delivery
+const GADGET_BUY_LOCK_RENEW_MS = 30 * 1000;
 const gadgetBuyWaiters = new Map();
 const HIVE_BUY_BUSY = { 'error': 'Another purchase of yours is still being processed. Please try again in a moment.', 'reason': 'busy', 'retryable': true };
 async function withGadgetBuyLock(user, fn) {
@@ -4573,9 +4583,12 @@ async function withGadgetBuyLock(user, fn) {
 		else gadgetBuyWaiters.delete(key);
 	}
 	if (!lock) return { busy: true };
+	const renewing = setInterval(() => lock.renew(), GADGET_BUY_LOCK_RENEW_MS);
+	if (renewing && renewing.unref) renewing.unref();
 	try {
 		return { value: await fn() };
 	} finally {
+		clearInterval(renewing);
 		await lock.release();
 	}
 }
@@ -4595,6 +4608,10 @@ async function hivePaymentFromBuyer(req) {
 	return orders.length === 0 || hiveOrderDelivery.pendingOrder(orders) ? true : 'used';
 }
 
+// HIVE trx ids being handled in this process: a trx holds at most one place (waiting or running),
+// so replaying one stored payment cannot fill the buyer's waiter slots.
+const hiveTrxInFlight = new Set();
+
 async function withHiveBuyLock(req, fn) {
 	let fromBuyer;
 	try {
@@ -4605,12 +4622,19 @@ async function withHiveBuyLock(req, fn) {
 	}
 	if (!fromBuyer) return ({status: 'error'});
 	if (fromBuyer === 'used') return hiveOrderDelivery.ALREADY_VERIFIED;
-	const locked = await withGadgetBuyLock(req.params.user, fn);
-	if (locked.busy) {
-		console.log('gadget HIVE buy busy for ' + req.params.user + ', trx ' + req.params.trxID + ' (not used: retry)');
-		return HIVE_BUY_BUSY;
+	const trx = String(req.params.trxID);
+	if (hiveTrxInFlight.has(trx)) return HIVE_BUY_BUSY;
+	hiveTrxInFlight.add(trx);
+	try {
+		const locked = await withGadgetBuyLock(req.params.user, fn);
+		if (locked.busy) {
+			console.log('gadget HIVE buy busy for ' + req.params.user + ', trx ' + trx + ' (not used: retry)');
+			return HIVE_BUY_BUSY;
+		}
+		return locked.value;
+	} finally {
+		hiveTrxInFlight.delete(trx);
 	}
-	return locked.value;
 }
 
 function performBuyHiveTrx(req){
@@ -4770,7 +4794,7 @@ app.post('/registerUserNotification', async function(req,res){
 });
 
 
-app.get('/mintProducts', async function(req,res){
+app.get('/mintProducts', wrongSecretLimit((req) => req.query.secret, () => config.prodMintSecret), async function(req,res){
 	// constant-time, fail-closed (see adminSecretOk)
 	if (!adminSecretOk(req.query.secret, config.prodMintSecret)){
 		res.send({error: 'error'});
@@ -9042,7 +9066,7 @@ if (process.env.BOT_THREAD == 'SECOND_API') {
 
 // Per code / campaign / UTC day report of promo signups (admin token only). IPs never leave
 // the server: clusters name them ip-1, net-1. Same data as scripts/promo_report.js.
-app.get('/admin/promoReport', async function (req, res) {
+app.get('/admin/promoReport', wrongSecretLimit(adminTokenHeader, () => config.admin_ops_token), async function (req, res) {
 	// header only: a token in the URL ends up in access logs
 	if (!adminSecretOk(req.headers['x-admin-token'], config.admin_ops_token)) { return res.status(403).send({ error: 'forbidden' }); }
 	const days = Math.min(Math.max(parseInt(req.query.days, 10) || 7, 1), 90);
@@ -9096,7 +9120,7 @@ app.get('/getRC', async function (req, res){
 })
 
 //send notification
-app.get('/sendNotification', async function(req,res){
+app.get('/sendNotification', wrongSecretLimit((req) => req.query[config.verifyNotifParam], () => config.verifyNotifToken), async function(req,res){
 	try {
 		let passed_var = req.query[config.verifyNotifParam];
 		console.log('sendnotification');
@@ -9241,7 +9265,7 @@ app.get('/findUniqueUsers', async function(req,res){
 });
 
 //function handles storing verified actifit posts to add additional security measures they came through our API and to avoid json metadata modifications
-app.get('/appendVerifiedPost', async function(req,res){
+app.get('/appendVerifiedPost', wrongSecretLimit((req) => req.query[config.verifyParam], () => config.verifyPostToken), async function(req,res){
 	var passed_var = req.query[config.verifyParam];
 	//console.log(passed_var);
 	//make sure needed security var is passed, and with proper value

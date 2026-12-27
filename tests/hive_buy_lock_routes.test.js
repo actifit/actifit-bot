@@ -97,6 +97,25 @@ test('the buyer\'s payment for another product: refused at once, no lock taken',
   expect(mockFake.rows('consumed_tx')).toHaveLength(0);
 });
 
+test('one trx holds one place: a repeat of a trx already waiting answers busy at once', async () => {
+  seedPayment(mockFake, 'q1', 'alice', P1, GADGET_ACCOUNT);
+  mockFake.rows('request_locks').push({ _id: 'gadget-buy:alice', owner: 'other', at: new Date() });
+  const t0 = Date.now();
+  const first = get(`/buyGadgetHive/alice/${P1}/1/q1/HIVE`).then((b) => ({ b, ms: Date.now() - t0 }));
+  await sleep(20);
+  const repeat = await get(`/buyGadgetHive/alice/${P1}/1/q1/HIVE`);
+  const repeatMs = Date.now() - t0;
+  expect(repeat).toMatchObject({ reason: 'busy', retryable: true });
+  const done = await first;
+  // the first waited out its lock wait (300 ms here); the repeat did not
+  expect(done.b).toMatchObject({ reason: 'busy' });
+  expect(repeatMs).toBeLessThan(done.ms);
+  expect(repeatMs).toBeLessThan(200);
+  // once nothing holds it, the same trx goes through
+  mockFake.rows('request_locks').length = 0;
+  expect(await get(`/buyGadgetHive/alice/${P1}/1/q1/HIVE`)).toEqual({ status: 'Success' });
+});
+
 test('no stored payment: refused at once, no lock taken', async () => {
   expect(await get(`/buyGadgetHive/alice/${P1}/1/nope/HIVE`)).toEqual({ status: 'error' });
   expect(mockFake.rows('request_locks')).toHaveLength(0);
