@@ -14,6 +14,7 @@ const badges = require('./badges');
 const gadgetRules = require('./gadget_rules');
 const gadgetExtras = require('./gadget_extras');
 const hiveOrderDelivery = require('./hive_order_delivery');
+const userSettings = require('./user_settings');
 const cosmetics = require('./cosmetics');
 const inviteRewards = require('./invite_rewards');
 const spotlightStar = require('./spotlight_star');
@@ -2813,7 +2814,12 @@ app.get('/updateSettingsKeychain/:trxID', async function (req, res){
 				res.send({status: 'error'});
 				return;
 			}
-			let setgs = await db.collection('user_settings').replaceOne({user: req.query.user}, {user: req.query.user, settings: json}, {upsert : true });
+			const clean = userSettings.sanitizeSettings(json, settingsRuleOpts()).settings;
+			if (!clean){
+				res.send({status: 'error'});
+				return;
+			}
+			let setgs = await db.collection('user_settings').replaceOne({user: req.query.user}, {user: req.query.user, settings: clean}, {upsert : true });
 			//console.log(setgs);
 			res.send({success: true});
 		}catch(err){
@@ -2886,7 +2892,12 @@ app.get('/updateSettings/', checkHdrs, async function (req, res) {
 		res.send({error:'invalid request'})
 		return;
 	}
-	console.log(newSettings);
+	// known keys with valid values only (user_settings.js); anything else is dropped
+	newSettings = userSettings.sanitizeSettings(newSettings, settingsRuleOpts()).settings;
+	if (!newSettings){
+		res.send({error:'Invalid settings format'});
+		return;
+	}
 	try{
 		let setgs = await db.collection('user_settings').replaceOne({user: req.query.user}, {user: req.query.user, settings: newSettings}, {upsert : true });
 		//console.log(setgs);
@@ -2897,24 +2908,26 @@ app.get('/updateSettings/', checkHdrs, async function (req, res) {
 });
 
 
+function settingsRuleOpts() {
+	return { notificationTypes: config.notificationTypes, mainNotificationsControl: config.mainNotificationsControl };
+}
+
 app.get('/userSettings/:user', async function (req, res) {
 	let setgs = await db.collection('user_settings').findOne({user: req.params.user}, {projection : { _id:0} });
-	console.log(setgs);
 	if (!setgs){
 		res.send({});
 	}else{
-		res.send(setgs);
+		res.send(userSettings.publicRow(setgs, settingsRuleOpts()));
 	}
 });
 
+// Every user's settings: only for Actifit's own services (the voter's notifier reads it), with
+// the x-admin-token header. Anyone else gets an empty list (an array, as before, so an older
+// caller does not break).
 app.get('/userSettings/', async function (req, res) {
-	let setgs = await db.collection('user_settings').find().toArray();
-	console.log(setgs);
-	if (!setgs){
-		res.send({});
-	}else{
-		res.send(setgs);
-	}
+	if (!adminSecretOk(req.headers['x-admin-token'], config.admin_ops_token)) return res.send([]);
+	let setgs = await db.collection('user_settings').find({}, {projection : { _id:0, user: 1, settings: 1} }).toArray();
+	res.send(setgs.map((r) => userSettings.publicRow(r, settingsRuleOpts())));
 });
 
 
@@ -4509,7 +4522,29 @@ if (process.env.BOT_THREAD == 'SECOND_API' && !(config.hive_order_sweep_enabled 
 	}, 5 * 60 * 1000);
 }
 
-async function performBuyHiveTrx(req){
+// One HIVE gadget order at a time per buyer: the per-user limits (max_per_user, requirements)
+// are checked and the order delivered under this lock, so two orders sent together cannot both
+// pass the check. A request that cannot get it in time answers before its payment is used, so
+// the same call can be retried. (AFIT buys already run under the AFIT lock.)
+const HIVE_BUY_BUSY = { 'error': 'Another purchase of yours is still being processed. Please try again in a moment.', 'reason': 'busy', 'retryable': true };
+async function withHiveBuyLock(req, fn) {
+	const lock = await acquireUserLock('gadget-buy-hive', String(req.params.user).toLowerCase(), Number(config.hive_buy_lock_wait_ms) || 15000);
+	if (!lock) {
+		console.log('gadget HIVE buy busy for ' + req.params.user + ', trx ' + req.params.trxID + ' (not used: retry)');
+		return HIVE_BUY_BUSY;
+	}
+	try {
+		return await fn();
+	} finally {
+		await lock.release();
+	}
+}
+
+function performBuyHiveTrx(req){
+	return withHiveBuyLock(req, () => performBuyHiveTrxLocked(req));
+}
+
+async function performBuyHiveTrxLocked(req){
 	
 	let user = req.params.user;
 	let product_id = req.params.gadget;
@@ -4944,7 +4979,11 @@ async function purchaseRealProduct(req, res){
 }
 
 
-async function performMultiBuyHiveTrx(req){
+function performMultiBuyHiveTrx(req){
+	return withHiveBuyLock(req, () => performMultiBuyHiveTrxLocked(req));
+}
+
+async function performMultiBuyHiveTrxLocked(req){
 	let user = req.params.user;
 	let product_ids = req.params.gadgets.split('-');
 	
