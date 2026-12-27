@@ -32,7 +32,8 @@ const IN_PROGRESS = {
 	'retryable': true,
 };
 const ALREADY_VERIFIED = { 'error': 'Transaction already verified' };
-const NOT_RECORDED = { 'error': 'Error performing buy action. DB storing issue', 'retryable': true };
+// the order row could not be written: retryable only while a claimed trx may go on to its order
+const NOT_RECORDED = { 'error': 'Error performing buy action. DB storing issue' };
 
 // Internal fields left out of the public purchase list (/gadgetPurchaseTrx).
 const PUBLIC_PROJECTION = {
@@ -59,6 +60,10 @@ function pendingOrder(entries) {
 // recorded once per trx (orderId). Only a claim of this purpose made within `maxAgeMs` (the age
 // a trx may be claimed at all), and only while `enabled`: with servers on older code the order
 // is not recorded once per trx, so switch it on once every server runs this version.
+function claimRecoveryEnabled(config) {
+	return !!config && (config.hive_order_claim_recovery === true || config.hive_order_claim_recovery === 'true');
+}
+
 async function claimWithoutOrder(db, tx_id, purpose, { enabled, maxAgeMs, now = Date.now }) {
 	if (!enabled) return false;
 	const id = String(tx_id);
@@ -70,7 +75,7 @@ async function claimWithoutOrder(db, tx_id, purpose, { enabled, maxAgeMs, now = 
 function createHiveOrderDelivery(deps) {
 	const {
 		getDb, ObjectId, grabProductInfo, grabUserTokens, minTicketTokens, afitHivePrice,
-		grantBadge, takeStock, notifyTicket, isAgeFlagged, log = console.log,
+		grantBadge, takeStock, notifyTicket, isAgeFlagged, claimRecoveryOn = () => false, log = console.log,
 		now = () => Date.now(), leaseMs = LEASE_MS, token = () => crypto.randomBytes(12).toString('hex'),
 	} = deps;
 	const orders = () => getDb().collection('gadget_transactions_hive');
@@ -132,8 +137,8 @@ function createHiveOrderDelivery(deps) {
 			await orders().insertOne(order);
 		} catch (err) {
 			if (!(err && err.code === 11000)) {
-				log(err);
-				return NOT_RECORDED;
+				log('!!! gadget HIVE buy: order NOT recorded for ' + order.user + ' trx ' + order.trxID + ' (paid, nothing delivered) - ' + (err && err.message));
+				return claimRecoveryOn() ? { ...NOT_RECORDED, 'retryable': true } : NOT_RECORDED;
 			}
 			let existing = null;
 			try { existing = await orders().findOne({ _id: order._id }); } catch (_) { return DELIVERY_FAILED; }
@@ -206,7 +211,7 @@ function createHiveOrderDelivery(deps) {
 			}
 			const fin = await orders().updateOne({ _id: order._id, status: 'pending', lease_token: order.lease_token },
 				{ $set: { status: 'delivered', delivered_at: new Date(now()) }, $unset: { lease_until: '', lease_token: '' } });
-			if (fin.matchedCount !== 1) log('gadget HIVE buy: trx ' + order.trxID + ' delivered, but its order was changed meanwhile (lease lost): left as it is');
+			if (fin.matchedCount !== 1) log('!!! gadget HIVE buy: trx ' + order.trxID + ' FULLY DELIVERED, but its order was changed meanwhile (lease lost, or refused): do NOT refund it; correct the row by hand');
 			return ({ 'status': 'Success' });
 		} catch (err) {
 			log('!!! gadget HIVE buy: delivery stopped for ' + user + ' trx ' + order.trxID + ' (a retry of the same trx resumes it) - ' + (err && err.message));
@@ -303,6 +308,6 @@ function createHiveOrderDelivery(deps) {
 }
 
 module.exports = {
-	createHiveOrderDelivery, claimWithoutOrder, orderId, orderProductIds, pendingOrder, PUBLIC_PROJECTION,
+	createHiveOrderDelivery, claimWithoutOrder, claimRecoveryEnabled, orderId, orderProductIds, pendingOrder, PUBLIC_PROJECTION,
 	DELIVERY_FAILED, IN_PROGRESS, ALREADY_VERIFIED, NOT_RECORDED, LEASE_MS, SWEEP_AFTER_MS,
 };

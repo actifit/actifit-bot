@@ -2164,8 +2164,7 @@ async function verifyAFITBuyTransaction(userA, amount, afit_amount, matching_afi
 // hive_order_delivery.claimWithoutOrder). Off until hive_order_claim_recovery is set, once every
 // server runs this version.
 function gadgetClaimWithoutOrder(db, tx_id, purpose) {
-	const on = config.hive_order_claim_recovery === true || config.hive_order_claim_recovery === 'true';
-	return hiveOrderDelivery.claimWithoutOrder(db, tx_id, purpose, { enabled: on, maxAgeMs: signedTx.SIGNED_TX_MAX_AGE_MS });
+	return hiveOrderDelivery.claimWithoutOrder(db, tx_id, purpose, { enabled: hiveOrderDelivery.claimRecoveryEnabled(config), maxAgeMs: signedTx.SIGNED_TX_MAX_AGE_MS });
 }
 
 async function verifyGadgetPayTransaction(userA, gadget_id, item_price, item_price_alt, tx_type, tx_id, bchain, db){

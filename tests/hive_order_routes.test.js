@@ -1,80 +1,20 @@
 /**
- * The four HIVE gadget buy routes, booted from app.js on an in-memory database: a normal order, a
- * retry after a delivery that stopped part-way (also on the Keychain routes, whose retry finds the
- * trx already stored), a claim whose order row was never written, and a trx someone else used first.
- * The chain is not called: findVerifyTrx is stubbed and verified_tx is seeded; the payment check
- * itself (utils.verifyGadgetPayTransaction, with its consumed_tx claim) is the real one, with fixed
- * prices because the AFIT price is not loaded in tests.
+ * The four HIVE gadget buy routes on app.js (see helpers/app_on_fake_db.js), with the claim recovery
+ * on: a normal order, a retry after a delivery that stopped part-way (also on the Keychain routes,
+ * whose retry finds the trx already stored), a claim whose order row was never written, a trx
+ * someone else used first, refusals and the purchase list.
  */
 
-const path = require('path');
 const { ObjectId } = require('mongodb');
-const { createFakeDb } = require('./helpers/fake_mongo');
+const { bootHiveBuyApp, seedPayment } = require('./helpers/app_on_fake_db');
 
-const mockFake = createFakeDb();
-
-// the test config plus a payee for gadget payments and the claim recovery switched on
-const mockConfigJson = () => JSON.stringify({ ...JSON.parse(jest.requireActual('fs').readFileSync(path.join(__dirname, 'test-config.json'), 'utf8')),
-  gadget_buy_account: 'gadget.payee', hive_order_claim_recovery: true });
-const mockReadConfig = () => {
-  const actual = jest.requireActual('fs');
-  return {
-    ...actual,
-    readFileSync: jest.fn((filePath, options) => (path.basename(filePath) === 'config.json'
-      ? mockConfigJson()
-      : actual.readFileSync(filePath, options))),
-  };
-};
-jest.doMock('node:fs', mockReadConfig);
-jest.doMock('fs', mockReadConfig);
-jest.doMock('firebase-admin', () => ({
-  initializeApp: jest.fn(),
-  credential: { cert: jest.fn(() => 'mock-cert') },
-  messaging: jest.fn(() => ({ sendEach: jest.fn(() => Promise.resolve({ successCount: 1, failureCount: 0 })) })),
-}));
-const mockChain = () => ({
-  api: { setOptions: jest.fn(), getAccountsAsync: jest.fn(() => Promise.resolve([{}])), getDynamicGlobalPropertiesAsync: jest.fn(() => Promise.resolve({})) },
-  broadcast: {},
-  database: { getDynamicGlobalProperties: jest.fn(() => Promise.resolve({})) },
-});
-jest.doMock('dsteem', () => ({ Client: jest.fn(mockChain) }));
-jest.doMock('@hiveio/dhive', () => ({ Client: jest.fn(mockChain) }));
-jest.doMock('dblurt', () => ({ Client: jest.fn(() => ({})) }));
-jest.doMock('@hiveio/hive-js', () => ({ config: { set: jest.fn() }, ...mockChain() }));
-jest.doMock('@blurtfoundation/blurtjs', () => mockChain());
-jest.doMock('web3', () => {
-  const MockWeb3 = jest.fn(() => ({
-    eth: { Contract: jest.fn(() => ({ methods: {} })), accounts: { wallet: { add: jest.fn(), create: jest.fn() } } },
-    utils: { fromWei: jest.fn((v) => v), toWei: jest.fn((v) => v) },
-  }));
-  MockWeb3.Web3 = MockWeb3;
-  return MockWeb3;
-});
-jest.doMock('sscjs', () => jest.fn(() => ({ find: jest.fn(() => Promise.resolve([])) })));
-jest.doMock('mongodb', () => {
-  const actual = jest.requireActual('mongodb');
-  const { EventEmitter: MockEmitter } = require('events');
-  const MockMongoClient = jest.fn(() => {
-    const client = new MockEmitter();
-    client.db = () => mockFake.db;
-    client.connect = jest.fn(() => {
-      client.emit('topologyDescriptionChanged', { newDescription: { hasDataBearingServers: true } });
-      return Promise.resolve(client);
-    });
-    return client;
-  });
-  return { ...actual, MongoClient: MockMongoClient };
-});
-
-process.on('unhandledRejection', () => {});
-
+const GADGET_ACCOUNT = 'gadget.payee';
+const ctx = bootHiveBuyApp({ gadget_buy_account: GADGET_ACCOUNT, hive_order_claim_recovery: true });
+const mockFake = ctx.fake;
 const request = require('supertest');
-let app;
-let utils;
 
 const P1 = new ObjectId().toHexString();
 const P2 = new ObjectId().toHexString();
-const GADGET_ACCOUNT = 'gadget.payee';
 
 function seed() {
   mockFake.reset();
@@ -83,12 +23,7 @@ function seed() {
   mockFake.rows('products').push(product(P1, 'Shoe'), product(P2, 'Band'));
 }
 
-// A HIVE transfer as findVerifyTrx stores it once found on chain.
-function paid(trx, from, memoIds, to = GADGET_ACCOUNT) {
-  const exp = new Date(Date.now() + 30 * 60 * 1000).toISOString().slice(0, 19);
-  mockFake.rows('verified_tx').push({ tx_id: trx, chain: 'HIVE', date: new Date(),
-    tx: { expiration: exp, operations: [['transfer', { from, to, amount: '5.000 HIVE', memo: 'buy-gadget:' + memoIds }]] } });
-}
+const paid = (trx, from, memoIds, to = GADGET_ACCOUNT) => seedPayment(mockFake, trx, from, memoIds, to);
 
 const ROUTES = {
   single: (user, trx) => `/buyGadgetHive/${user}/${P1}/1/${trx}/HIVE`,
@@ -98,36 +33,9 @@ const ROUTES = {
 };
 const memoOf = (route) => (route.startsWith('multi') ? `${P1}-${P2}` : P1);
 const itemsOf = (route) => (route.startsWith('multi') ? 2 : 1);
-const get = (url) => request(app).get(url).then((r) => r.body);
+const get = (url) => request(ctx.app).get(url).then((r) => r.body);
 const gadgetsOf = (user) => mockFake.rows('user_gadgets').filter((g) => g.user === user);
 
-beforeAll((done) => {
-  const origSetTimeout = global.setTimeout;
-  jest.spyOn(global, 'setTimeout').mockImplementation((fn, delay) => (typeof delay === 'number' && delay > 5000 ? null : origSetTimeout(fn, delay)));
-  jest.spyOn(global, 'setInterval').mockImplementation(() => null);
-  const express = require('express');
-  const origListen = express.application.listen;
-  express.application.listen = jest.fn(() => ({ setTimeout: jest.fn(), close: jest.fn() }));
-  global.client = mockChain();
-
-  app = require('../app');
-  utils = require('../utils');
-  utils.getAccountData = jest.fn(() => Promise.resolve({}));
-  utils.getChainInfo = jest.fn(() => Promise.resolve({}));
-  utils.sendNotification = jest.fn();
-  const realVerify = utils.verifyGadgetPayTransaction;
-  jest.spyOn(utils, 'verifyGadgetPayTransaction').mockImplementation((u, g, _p, _alt, ...rest) => realVerify(u, g, 1, 1, ...rest));
-  // the Keychain routes' chain lookup: a trx is "found" the first time, then already stored
-  jest.spyOn(utils, 'findVerifyTrx').mockImplementation(async (req) => (
-    mockFake.rows('keychain_seen').some((r) => r._id === req.params.trxID)
-      ? { error: 'trx already exists' }
-      : (mockFake.rows('keychain_seen').push({ _id: req.params.trxID }), { success: true })));
-  const gadgetRules = require('../gadget_rules');
-  jest.spyOn(gadgetRules, 'purchaseCheck').mockResolvedValue({ ok: true });
-
-  express.application.listen = origListen;
-  origSetTimeout(done, 300);
-}, 30000);
 
 beforeEach(seed);
 
@@ -225,6 +133,40 @@ describe('refused orders', () => {
   });
 });
 
+describe('refusals that meet an order recorded by a parallel request', () => {
+  const gadgetRules = () => require('../gadget_rules');
+  const refuse = () => gadgetRules().purchaseCheck.mockResolvedValueOnce({ ok: false, error: 'Limit reached', reason: 'max_per_user' });
+  const logs = () => console.log.mock.calls.map((c) => String(c[0])).join('\n');
+  beforeEach(() => jest.spyOn(console, 'log').mockImplementation(() => {}));
+  afterEach(() => console.log.mockRestore());
+
+  test('a pending order still being delivered: in progress, no refund logged', async () => {
+    paid('t13', 'alice', P1);
+    mockFake.rows('gadget_transactions_hive').push({ _id: 'hive_order:t13', trxID: 'not-yet-visible', user: 'alice', status: 'pending',
+      lease_until: new Date(Date.now() + 60 * 1000), lease_token: 'theirs' });
+    refuse();
+    expect(await get(ROUTES.single('alice', 't13'))).toMatchObject({ retryable: true });
+    expect(logs()).not.toMatch(/REFUSED AFTER PAYMENT/);
+  });
+
+  test('a refused order: the refund answer, logged once by the request that recorded it', async () => {
+    paid('t14', 'alice', P1);
+    mockFake.rows('gadget_transactions_hive').push({ _id: 'hive_order:t14', trxID: 'not-yet-visible', status: 'refused', refund_pending: true });
+    refuse();
+    expect(await get(ROUTES.single('alice', 't14'))).toMatchObject({ refund_pending: true, reason: 'max_per_user' });
+    expect(logs()).not.toMatch(/REFUSED AFTER PAYMENT/);
+    expect(mockFake.rows('gadget_transactions_hive')).toHaveLength(1);
+  });
+
+  test('the refund is logged after the refused row is written', async () => {
+    paid('t15', 'alice', P1);
+    refuse();
+    await get(ROUTES.single('alice', 't15'));
+    expect(logs()).toMatch(/!!! gadget HIVE buy REFUSED AFTER PAYMENT \(refund needed\) for alice: max_per_user, trx t15/);
+    expect(mockFake.rows('gadget_transactions_hive')[0].status).toBe('refused');
+  });
+});
+
 describe('start-up', () => {
   test('the order indexes are created on connect', () => {
     // seed() resets rows only; the index calls from boot are kept
@@ -235,7 +177,7 @@ describe('start-up', () => {
 describe('Keychain routes', () => {
   test('a chain check that fails for another reason still answers error', async () => {
     paid('t6', 'alice', P1);
-    utils.findVerifyTrx.mockResolvedValueOnce({ error: 'verification unavailable' }).mockResolvedValueOnce(false);
+    ctx.utils.findVerifyTrx.mockResolvedValueOnce({ error: 'verification unavailable' }).mockResolvedValueOnce(false);
     expect(await get(ROUTES.singleKeychain('alice', 't6'))).toEqual({ status: 'error' });
     expect(await get(ROUTES.multiKeychain('alice', 't6'))).toEqual({ status: 'error' });
     expect(mockFake.rows('gadget_transactions_hive')).toHaveLength(0);

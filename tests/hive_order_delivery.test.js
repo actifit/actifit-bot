@@ -12,7 +12,7 @@ const products = {
 	[P2]: { _id: P2, name: 'Band', level: 2, type: 'ticket', price: [{ price: 50, currency: 'AFIT' }], benefits: { time_span: 5, time_unit: 'posts' } },
 };
 
-function setup({ tokens = 1000, flagged = false } = {}) {
+function setup({ tokens = 1000, flagged = false, claimRecovery = false } = {}) {
 	const f = createFakeDb();
 	let clock = Date.parse('2026-12-27T12:00:00Z');
 	let n = 0;
@@ -28,6 +28,7 @@ function setup({ tokens = 1000, flagged = false } = {}) {
 		takeStock: async (p, order) => { out.stock.push(p.name + ':' + order.trxID); },
 		notifyTicket: (user, p) => out.notices.push(user + ':' + p.name),
 		isAgeFlagged: async () => flagged,
+		claimRecoveryOn: () => claimRecovery,
 		log: (m) => out.logs.push(String(m)),
 		now: () => clock,
 		token: () => 'lease' + (++n),
@@ -82,11 +83,17 @@ describe('hive_order_delivery', () => {
 		}
 	});
 
-	test('the order row cannot be written: nothing delivered, the old answer', async () => {
+	test('the order row cannot be written: nothing delivered, logged, and retryable only with the claim recovery on', async () => {
 		const t = setup();
 		t.f.failNext('gadget_transactions_hive', 'insertOne');
-		expect(await t.delivery.recordAndDeliver(t.build({ product_ids: [P1] }))).toEqual(hod.NOT_RECORDED);
+		const off = await t.delivery.recordAndDeliver(t.build({ product_ids: [P1] }));
+		expect(off).toEqual(hod.NOT_RECORDED);
+		expect(off.retryable).toBeUndefined();
 		expect(t.f.rows('user_gadgets')).toHaveLength(0);
+		expect(t.out.logs.join('\n')).toMatch(/!!! gadget HIVE buy: order NOT recorded for alice trx trx1/);
+		const on = setup({ claimRecovery: true });
+		on.f.failNext('gadget_transactions_hive', 'insertOne');
+		expect(await on.delivery.recordAndDeliver(on.build({ product_ids: [P1] }))).toEqual({ ...hod.NOT_RECORDED, retryable: true });
 	});
 
 	test('a trx recorded by a parallel request: in progress while its lease holds, already verified once delivered', async () => {
@@ -217,7 +224,16 @@ describe('hive_order_delivery', () => {
 		await t.f.db.collection('gadget_transactions_hive').updateOne({ _id: o._id }, { $set: { status: 'refused' } });
 		expect(await t.delivery.deliver(o)).toEqual({ status: 'Success' });
 		expect(t.order().status).toBe('refused');
-		expect(t.out.logs.join('\n')).toMatch(/changed meanwhile/);
+		expect(t.out.logs.join('\n')).toMatch(/!!! .*FULLY DELIVERED.*do NOT refund/);
+	});
+
+	test('the final delivered mark needs the lease token it was delivered under', async () => {
+		const t = setup();
+		const o = t.build({ product_ids: [P1] });
+		await t.f.db.collection('gadget_transactions_hive').insertOne({ ...o });
+		await t.f.db.collection('gadget_transactions_hive').updateOne({ _id: o._id }, { $set: { lease_token: 'someone-else' } });
+		await t.delivery.deliver(o);
+		expect(t.order().status).toBe('pending');
 	});
 
 	test('a stock mark left by an earlier attempt is logged for a check by hand', async () => {
@@ -243,8 +259,11 @@ describe('hive_order_delivery', () => {
 		await t.f.db.collection('gadget_transactions_hive').insertOne(t.build({ product_ids: [P1] }));
 		t.tick(hod.SWEEP_AFTER_MS + 1);
 		await t.f.db.collection('gadget_transactions_hive').updateOne({ _id: 'hive_order:trx1' }, { $set: { lease_until: new Date(Date.parse('2027-06-01')) } });
+		// were it picked, taking its lease would fail here and the sweep would count an attempt
+		t.f.failNext('gadget_transactions_hive', 'findOneAndUpdate');
 		expect(await t.delivery.sweep()).toBe(0);
 		expect(t.order().status).toBe('pending');
+		expect(t.order().sweep_attempts).toBeUndefined();
 	});
 
 	test('an order that keeps failing waits longer before each new sweep attempt', async () => {

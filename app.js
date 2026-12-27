@@ -4444,7 +4444,8 @@ async function refuseHiveOrder(req, refusal, ver_trx, productIds, internal) {
 		if (err && err.code === 11000) {
 			// a parallel request recorded this trx first (its order may be why this one is refused,
 			// e.g. max_per_user): answer from that order, nothing to refund here
-			const existing = await db.collection('gadget_transactions_hive').findOne({ _id: orderKey }).catch(() => null);
+			let existing;
+			try { existing = await db.collection('gadget_transactions_hive').findOne({ _id: orderKey }); } catch (_) { return hiveOrderDelivery.DELIVERY_FAILED; }
 			if (existing && existing.status === 'pending') return await resumeHiveOrder(req, existing);
 			if (existing && existing.status === 'refused') return refundAnswer;
 			return hiveOrderDelivery.ALREADY_VERIFIED;
@@ -4480,6 +4481,7 @@ const hiveDelivery = hiveOrderDelivery.createHiveOrderDelivery({
 	takeStock: (product, order) => takeHiveStock(product, { params: { user: order.user, trxID: order.trxID } }),
 	notifyTicket: (user, product) => utils.sendNotification(db, user, 'actifit', 'ticket_collected', 'ticket', 'You collected a ticket for purchasing gadget "' + product.name + ' - L'+ product.level + '" to enter Actifit Gadget Prize Draw!', 'https://actifit.io/'+user),
 	isAgeFlagged: (user) => ageFlaggedSafe(user),
+	claimRecoveryOn: () => hiveOrderDelivery.claimRecoveryEnabled(config),
 });
 
 // A retry of a trx whose order was recorded but not fully delivered: deliver the rest.
