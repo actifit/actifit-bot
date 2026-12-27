@@ -25,7 +25,7 @@ tailer is off, no routes write, no jobs are scheduled).
 
 ## 1. Indexes (automatic, verify)
 
-On boot `connectDB()` calls `ensureArenaIndexes`, `ensureStandingsIndexes`,
+Once MongoDB is connected (`onDbConnected()` in `app.js`, run once by `db_ready.js` after the first successful connection, which it retries until the database answers) it calls `ensureArenaIndexes`, `ensureStandingsIndexes`,
 `ensureMeritsIndexes`, `ensurePoolsIndexes`, and `ensureEventsIndexes`
 (best-effort, non-fatal). Verify in mongo:
 

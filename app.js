@@ -199,11 +199,9 @@ const afitxBNBLPContract = new web3.eth.Contract(minABI, config.afitxBNBLPTokenB
 
 let rewardBanList = ['gelvirglenn12', 'yasirgujrati'];
 
-const client = new MongoClient(url);
-
 // Retries the first connection until MongoDB answers, then runs onDbConnected once.
 const dbConnection = dbReady.createDbConnection({
-	client,
+	createClient: () => new MongoClient(url),
 	onFirstConnect: onDbConnected,
 	log: (m) => { try { utils.log(m, 'api'); } catch (_) { /* logging must not throw */ } },
 });
@@ -470,12 +468,14 @@ app.get('/health', function (req, res) {
 	res.status(ready ? 200 : 503).send({ status: ready ? 'ok' : 'degraded', db: dbConnection.state() });
 });
 
-// While the database is not reachable, the routes below answer 503 at once instead of
-// failing on an undefined db or waiting for the driver's 30 s timeout and never answering.
+// While the driver reports the database unreachable, the routes below answer 503 instead
+// of failing on an undefined db or waiting for the driver's 30 s timeout and never
+// answering. retryable/retry_after: clients that poll (the signup page) keep polling.
+// CORS preflights pass, so browsers see the real answer instead of a network error.
 app.use(function (req, res, next) {
-	if (dbConnection.isReady()) return next();
+	if (req.method === 'OPTIONS' || dbConnection.isReady()) return next();
 	res.set('Retry-After', '30');
-	return res.status(503).send({ error: 'Service temporarily unavailable, please retry shortly' });
+	return res.status(503).send({ error: 'Service temporarily unavailable, please retry shortly', retryable: true, retry_after: 30 });
 });
 
 var bodyParser = require('body-parser');

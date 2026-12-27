@@ -114,7 +114,9 @@ jest.doMock('mongodb', () => {
       aggregate: jest.fn(() => ({ toArray: jest.fn(() => Promise.resolve([])) })),
       distinct: jest.fn(() => Promise.resolve([])),
     })),
+    command: jest.fn(() => Promise.resolve({ ok: 1 })),
   };
+  mockDbState.mockDb = mockDb;
   const MockMongoClient = jest.fn(() => {
     const client = new MockEmitter();
     client.db = () => mockDb;
@@ -125,6 +127,8 @@ jest.doMock('mongodb', () => {
         e.name = 'MongoServerSelectionError';
         return Promise.reject(e);
       }
+      // like the driver: the server is reported before connect() resolves
+      client.emit('topologyDescriptionChanged', { newDescription: { hasDataBearingServers: true } });
       return Promise.resolve(client);
     });
     mockDbState.clients.push(client);
@@ -187,6 +191,9 @@ describe('API while MongoDB is down', () => {
     expect(res.status).toBe(503);
     expect(res.headers['retry-after']).toBe('30');
     expect(res.body.error).toMatch(/temporarily unavailable/);
+    // the signup page keeps polling on a retryable answer instead of showing a final failure
+    expect(res.body.retryable).toBe(true);
+    expect(res.body.retry_after).toBe(30);
     expect(Date.now() - started).toBeLessThan(2000);
 
     const health = await request(app).get('/health');
@@ -222,6 +229,25 @@ describe('API while MongoDB is down', () => {
     const back = await request(app).get('/workouts');
     expect(back.status).not.toBe(503);
     expect((await request(app).get('/health')).status).toBe(200);
+  });
+
+  test('with no request in flight, a down server is pinged so the driver notices it is back', async () => {
+    mockDbState.mockDb.command.mockClear();
+    topology(false);
+    await wait(1300);
+    const pings = mockDbState.mockDb.command.mock.calls.filter((c) => c[0] && c[0].ping === 1).length;
+    expect(pings).toBeGreaterThanOrEqual(2);
+    topology(true);
+    mockDbState.mockDb.command.mockClear();
+    await wait(1200);
+    expect(mockDbState.mockDb.command).not.toHaveBeenCalled();
+  });
+
+  test('CORS preflights pass the gate while the database is down', async () => {
+    topology(false);
+    const res = await request(app).options('/workouts');
+    expect(res.status).not.toBe(503);
+    topology(true);
   });
 
   test('/ still answers while the database is down', async () => {
