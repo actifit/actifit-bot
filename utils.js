@@ -20,6 +20,7 @@ const axios = require('axios');
 const dhive = require('@hiveio/dhive');
 const keyRotation = require('./key_rotation');
 const signedTx = require('./signed_tx');
+const hiveOrderDelivery = require('./hive_order_delivery');
 const afitBalance = require('./afit_balance');
 const phishingAccounts = require('./phishing_accounts');
 
@@ -2159,6 +2160,13 @@ async function verifyAFITBuyTransaction(userA, amount, afit_amount, matching_afi
 	return false;
 }
 
+// A gadget payment claimed with no order row written may go on to its order (see
+// hive_order_delivery.claimWithoutOrder). Off until hive_order_claim_recovery is set, once every
+// server runs this version.
+function gadgetClaimWithoutOrder(db, tx_id, purpose) {
+	return hiveOrderDelivery.claimWithoutOrder(db, tx_id, purpose, { enabled: hiveOrderDelivery.claimRecoveryEnabled(config), maxAgeMs: signedTx.SIGNED_TX_MAX_AGE_MS });
+}
+
 async function verifyGadgetPayTransaction(userA, gadget_id, item_price, item_price_alt, tx_type, tx_id, bchain, db){
 	let trx, th_id;
 	console.log('verifyGadgetPayTransaction');
@@ -2186,7 +2194,8 @@ async function verifyGadgetPayTransaction(userA, gadget_id, item_price, item_pri
 			if (trx_details.from == userA && trx_details.to == config.gadget_buy_account && trx_details.memo == tx_type + ':' + gadget_id
 				&& (amnt >= parseFloat(item_price) || amnt >= parseFloat(item_price_alt))){
 				console.log('match found');
-				if (!(await signedTx.claimVerifiedTx(db, tx_id, tx_type + '-hive'))) return false;
+				const purpose = tx_type + '-hive';
+				if (!(await signedTx.claimVerifiedTx(db, tx_id, purpose)) && !(await gadgetClaimWithoutOrder(db, tx_id, purpose))) return false;
 				return {'success': true, 'amount_hive': amnt};
 			}
 			console.log('count not find trx A');

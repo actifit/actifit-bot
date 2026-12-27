@@ -336,7 +336,24 @@ order whose payment is verified is recorded in `gadget_transactions_hive` with
 failure (`requirements_unavailable`) answers before the payment is verified, so the client can retry
 (logged with the trx; an Arena requirement with no challenge id is a set-up error, refused as `requirements`).
 Stock for a HIVE buy is taken by an atomic decrement AFTER delivery (the HIVE is already paid):
-a race past the last copy is logged as OVERSOLD, not undone. Activation ids must be 24 lower-case
+a race past the last copy is logged as OVERSOLD, not undone. Delivery of a HIVE order (`hive_order_delivery.js`) is resumable: the
+order row is written first, `_id: 'hive_order:<trx>'` (one per trx), `status: 'pending'`, leased
+(`lease_until` + `lease_token`), with the ticket/gadget row _ids and ticket prices picked up front;
+each step is marked (`tickets_done`, `stock_idx` before stock is taken, `delivered_idx`) and the row
+ends `status: 'delivered'`. A retry of the same trx while it is pending delivers only what is missing
+(the row's own user and gadgets); one during another request's lease answers `retryable`. The
+Keychain routes let "trx already exists" go on to the buy (a retry, or someone else's call first),
+and a trx claimed in `consumed_tx` (same purpose, within 6 h of the claim) with no order row may
+continue (`claimWithoutOrder`), only with `hive_order_claim_recovery: true` in config.json. It is
+OFF by default: older code does not record one order per trx, so set it on api AND api2 (then
+`pm2 restart app`) only once both run 0.3.42 or later, and set it off on both before deploying or
+rolling back to anything older. On SECOND_API a sweep every 5 min completes pending orders older than 10 min with a free
+lease (`hive_order_sweep_enabled: false` stops it). Rows with no status (older orders) or `refused`
+are never resumed; a pending order of an age-flagged account is set `status: 'refused',
+refund_pending: true` with what was delivered in `delivered_idx`. `/gadgetPurchaseTrx` hides the
+internal fields. Before a rollback below 0.3.42, list `status: 'pending'` orders: older code leaves
+them undelivered. Sweep retries of an order that keeps failing back off (`sweep_attempts`,
+`sweep_next_at`: 5 min doubling up to 6 h). Activation ids must be 24 lower-case
 hex (`isGadgetId`), and the friend's copy is decided under the friend's own `gadget-activate`
 lock (busy = it waits as bought).
 
