@@ -15,6 +15,11 @@ const gadgetRules = require('./gadget_rules');
 const gadgetExtras = require('./gadget_extras');
 const hiveOrderDelivery = require('./hive_order_delivery');
 const userSettings = require('./user_settings');
+// Active bans, read once a minute (ban_check.js): every ban stops gadget buying and activation,
+// a security hold also stops login and the session routes.
+const banCheck = require('./ban_check').createBanCheck({ getDb: () => db, log: (m) => console.log(m) });
+const ACCOUNT_SUSPENDED = { success: false, error: 'account_suspended', message: 'This account is suspended. Please contact Actifit support.' };
+const GADGET_BAN_REFUSAL = { 'error': 'This account cannot buy or use gadgets', 'reason': 'banned' };
 const cosmetics = require('./cosmetics');
 const inviteRewards = require('./invite_rewards');
 const spotlightStar = require('./spotlight_star');
@@ -541,6 +546,10 @@ let checkHdrs = (req, res, next) => {
 				console.error('age gate: lookup failed - ' + (e && e.message ? e.message : e));
 				return res.status(503).send({error: 'Please try again shortly'});
 			}
+			// a security hold ends every session route (ban_check.js)
+			const ban = await banCheck.status(user);
+			if (ban === null) return res.status(503).send({error: 'Please try again shortly'});
+			if (ban.hold) return res.status(403).send(ACCOUNT_SUSPENDED);
 			//check if user is validated with stored encrypted posting key
 			let db_col = db.collection('user_login_token');
 			//find existing login entry in DB
@@ -2944,6 +2953,8 @@ app.get('/notificationTypes/', async function (req, res) {
 });
 
 const loginRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
+// the specPass admin routes, so the password cannot be guessed at speed
+const adminPassRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
 const modActionRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
 // moderator actions: one action uses two requests (challenge + signed approval)
 const modSignedRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 40, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
@@ -2952,6 +2963,10 @@ const modSignedRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 40, standa
    checked against the chain, or a signed login challenge). Applies the key-rotation notice
    and flag clearing, and answers the request. */
 async function completeLogin(req, res, username, account, loginsrc) {
+	// a security hold gets no session (the key has already proved control of the account)
+	const ban = await banCheck.status(username);
+	if (ban === null) return res.status(503).json({ success: false, message: 'Please try again shortly' });
+	if (ban.hold) return res.status(403).json(ACCOUNT_SUSPENDED);
 	let db_col = db.collection('user_login_token');
 	//find existing login entry in DB to override
 	let user_tkn = await db_col.findOne({user: username});
@@ -4125,7 +4140,7 @@ async function buyAfitHive(req, res) {
 }
 
 
-app.get('/cancelAFITBuy', async function(req, res){
+app.get('/cancelAFITBuy', adminPassRateLimit, async function(req, res){
 	if (!adminSecretOk(req.query.specPass, config.specPass)){
 		res.send({error:'error'});
 		return;
@@ -4173,7 +4188,7 @@ app.get('/cancelAFITBuy', async function(req, res){
 	
 });
 
-app.get('/refundPurchase', async function(req, res){
+app.get('/refundPurchase', adminPassRateLimit, async function(req, res){
 	if (!adminSecretOk(req.query.specPass, config.specPass)){
 		res.send({error:'error'});
 		return;
@@ -4223,7 +4238,7 @@ app.get('/refundPurchase', async function(req, res){
 });
 
 
-app.get('/updateProdStatus', async function(req, res){
+app.get('/updateProdStatus', adminPassRateLimit, async function(req, res){
 	if (!adminSecretOk(req.query.specPass, config.specPass) || !req.query.user || !req.query.status || !req.query.trx_id){
 		res.send({error:'error'});
 		return;
@@ -4410,6 +4425,10 @@ const HIVE_AGE_REFUSAL = {'error': gadgetRules.ERRORS.inactive, 'reason': 'inact
 // The purchase rules for a HIVE-paid order, the same as an AFIT buy (copies of one product
 // counted together). An error answer, or null when the order may be delivered.
 async function hiveOrderRefusal(user, products) {
+	// a banned account buys nothing: refused like any rule, so a verified payment is recorded for a refund
+	const ban = await banCheck.status(user);
+	if (ban === null) return ({ 'error': gadgetRules.ERRORS.requirements_unavailable, 'reason': 'requirements_unavailable' });
+	if (ban.banned) return GADGET_BAN_REFUSAL;
 	const groups = new Map();
 	for (const p of products) {
 		const g = groups.get(String(p._id)) || { product: p, qty: 0 };
@@ -5359,6 +5378,9 @@ async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
 		const verdict = await gadgetRules.purchaseCheck(db, user, g.product, g.qty, gadgetRuleDeps, Date.now());
 		if (!verdict.ok) return ({'error': verdict.error, 'reason': verdict.reason, 'product_id': g.product_id});
 	}
+	const ban = await banCheck.status(user);
+	if (ban === null) return ({'error': gadgetRules.ERRORS.requirements_unavailable, 'reason': 'requirements_unavailable'});
+	if (ban.banned) return GADGET_BAN_REFUSAL;
 
 	// non-binding: the debit below is the real check
 	if ((await afitBalance.readBalance(db, user)) < total) return ({'error': 'Account does not have enough AFIT funds'});
@@ -8062,7 +8084,16 @@ async function gadgetAgeRefusal(user) {
 	return own ? ({'error': 'Product not found'}) : null;
 }
 
+// A banned account switches nothing on; answered before its transaction is used.
+async function gadgetBanRefusal(user) {
+	const ban = await banCheck.status(user);
+	if (ban === null) return ({'error': 'Error activating gadget'});
+	return ban.banned ? GADGET_BAN_REFUSAL : null;
+}
+
 async function performActivateMultiTrx(req){
+	const refused = await gadgetBanRefusal(req.params.user);
+	if (refused) return refused;
 	return withGadgetActivateLock(req.params.user, () => performActivateMultiTrxLocked(req));
 }
 
@@ -8241,6 +8272,8 @@ async function boughtRowFor(user, gadget, isGiftPair, withFriend) {
 
 /* activates one bought gadget, once its activate-gadget transaction is in verified_tx */
 async function performActivateTrx(req){
+	const refused = await gadgetBanRefusal(req.params.user);
+	if (refused) return refused;
 	return withGadgetActivateLock(req.params.user, () => performActivateTrxLocked(req));
 }
 
