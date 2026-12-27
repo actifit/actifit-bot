@@ -233,6 +233,7 @@ function onDbConnected (client) {
 	  // Challenge Engine (Trello #171): ensure the arena collection indexes.
 	  aiProxy.ensureIndexes(db).catch((e) => console.log('ai_proxy indexes: ' + e.message));
 	  userPrefs.ensureIndexes(db).catch((e) => console.log('user_prefs indexes: ' + e.message));
+	  hiveDelivery.ensureIndexes().catch((e) => console.log('gadget HIVE order indexes: ' + e.message));
 
 	  try {
 	    arena.ensureArenaIndexes(db);
@@ -970,7 +971,7 @@ app.get('/gadgetPurchaseTrx', async function (req, res){
 					// refused orders (to be refunded) are not purchases
 					status: { $ne: 'refused' }
 				}
-	let results = await db.collection('gadget_transactions_hive').find(query).sort({date: -1}).toArray();
+	let results = await db.collection('gadget_transactions_hive').find(query, { projection: hiveOrderDelivery.PUBLIC_PROJECTION }).sort({date: -1}).toArray();
 	res.send(results);
 })
 
@@ -4433,6 +4434,7 @@ async function refuseHiveOrder(req, refusal, ver_trx, productIds, internal) {
 	console.log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed) for ' + req.params.user + ': ' + why + ', trx ' + req.params.trxID + ', ' + ver_trx.amount_hive + ' ' + req.params.bchain);
 	try {
 		await db.collection('gadget_transactions_hive').insertOne(Object.assign({
+			_id: hiveOrderDelivery.orderId(req.params.trxID),
 			user: req.params.user, buyer: req.params.user, product_ids: productIds, trxID: req.params.trxID, bchain: req.params.bchain,
 			hive_paid: ver_trx.amount_hive, status: 'refused', reason: refusal.reason, refund_pending: true, date: new Date(),
 			note: 'Refused after payment (' + why + '): refund the HIVE',
@@ -4475,6 +4477,23 @@ async function resumeHiveOrder(req, order) {
 	if (out && out.refusal === 'age_lookup_failed') return retryableHiveRefusal(req, AGE_LOOKUP_FAILED);
 	if (out && out.refusal === 'age_flagged') return ({ ...HIVE_AGE_REFUSAL, 'error': HIVE_AGE_REFUSAL.error + '. Your HIVE payment will be refunded: contact support if it has not arrived.', 'refund_pending': true });
 	return out;
+}
+
+// The Keychain routes' check of the trx on chain. A trx that is already stored ("trx already
+// exists") goes on to the buy too: that is a retry of an order whose delivery stopped, or a call
+// someone else made first with this trx. The buy itself checks payer, memo and amount, and claims
+// the trx once.
+function hiveTrxReady(conf_trx) {
+	return !!conf_trx && (!conf_trx.error || conf_trx.error === 'trx already exists');
+}
+
+// Completes paid HIVE orders left pending that no client retried. One server; a lease keeps it
+// apart from a retry. Set hive_order_sweep_enabled: false to stop it.
+if (process.env.BOT_THREAD == 'SECOND_API' && !(config.hive_order_sweep_enabled === false || config.hive_order_sweep_enabled === 'false')){
+	setInterval(() => {
+		if (!dbConnection.isReady()) return;
+		hiveDelivery.sweep().catch((e) => console.log('gadget HIVE buy sweep failed: ' + (e && e.message)));
+	}, 5 * 60 * 1000);
 }
 
 async function performBuyHiveTrx(req){
@@ -4562,21 +4581,12 @@ async function performBuyHiveTrx(req){
 		bchain: req.params.bchain,
 		note: 'Bought Product '+product.name+ ' Level '+product.level,
 		date: new Date(),
-		...hiveDelivery.newOrderFields([product_id]),
+		...hiveDelivery.newOrderFields(req.params.trxID, [product_id], [{ afit: item_price_afit, hive: item_price }]),
 	}
-	try{
-		console.log(productBuyTrans);
-		let transaction = await db.collection('gadget_transactions_hive').insertOne(productBuyTrans);
-		productBuyTrans._id = transaction.insertedId;
-		console.log('success inserting post data');
-	}catch(err){
-		console.log(err);
-		return ({'error': 'Error performing buy action. DB storing issue'});
-		
-	}
-	
-	// tickets, the gadget, its badge and stock; a retry of this trx resumes a delivery that stopped
-	return await hiveDelivery.deliver(productBuyTrans);
+	console.log(productBuyTrans);
+	// recorded once per trx, then tickets, the gadget, its badge and stock; a retry of this trx
+	// resumes a delivery that stopped
+	return await hiveDelivery.recordAndDeliver(productBuyTrans);
 }
 
 /* end point for tracking gadget buy orders with HIVE via keychain*/
@@ -4584,7 +4594,7 @@ async function performBuyHiveTrx(req){
 app.get('/buyGadgetHiveKeychain/:user/:gadget/:trxID/:bchain', async function (req, res) {
 	
 	let conf_trx = await utils.findVerifyTrx(req, db);
-	if (!conf_trx || conf_trx.error){
+	if (!hiveTrxReady(conf_trx)){
 		res.send({status: 'error'});
 		return;
 	}
@@ -4929,6 +4939,7 @@ async function performMultiBuyHiveTrx(req){
 	let products_tot_hive_price = 0;
 	let products_tot_hive_price_alt = 0;
 	const orderProducts = [];
+	const ticketPrices = [];
 	for (let i=0;i<product_ids.length;i++){
 		//fetch product info
 		let product = await grabProductInfo (product_ids[i]);
@@ -4956,7 +4967,7 @@ async function performMultiBuyHiveTrx(req){
 			products_tot_hive_price_alt += item_price_alt;
 			
 		}
-		
+		ticketPrices.push({ afit: item_price_afit, hive: item_price });
 		
 	}
 	
@@ -5016,27 +5027,18 @@ async function performMultiBuyHiveTrx(req){
 		bchain: req.params.bchain,
 		note: 'Bought Products '+req.params.gadgets,
 		date: new Date(),
-		...hiveDelivery.newOrderFields(product_ids),
+		...hiveDelivery.newOrderFields(req.params.trxID, product_ids, ticketPrices),
 	}
-	try{
-		console.log(productBuyTrans);
-		let transaction = await db.collection('gadget_transactions_hive').insertOne(productBuyTrans);
-		productBuyTrans._id = transaction.insertedId;
-		console.log('success inserting post data');
-	}catch(err){
-		console.log(err);
-		return ({'error': 'Error performing buy action. DB storing issue'});
-		;
-	}
-	
-	// tickets, gadgets, badges and stock; a retry of this trx resumes a delivery that stopped
-	return await hiveDelivery.deliver(productBuyTrans);
+	console.log(productBuyTrans);
+	// recorded once per trx, then tickets, gadgets, badges and stock; a retry of this trx resumes
+	// a delivery that stopped
+	return await hiveDelivery.recordAndDeliver(productBuyTrans);
 }
 
 /* end point for tracking multi-gadget buy orders via keychain*/
 app.get('/buyMultiGadgetHiveKeychain/:user/:gadgets/:trxID/:bchain', async function (req, res) {
 	let conf_trx = await utils.findVerifyTrx(req, db);
-	if (!conf_trx || conf_trx.error){
+	if (!hiveTrxReady(conf_trx)){
 		res.send({status: 'error'});
 		return;
 	}	

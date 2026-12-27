@@ -2159,6 +2159,16 @@ async function verifyAFITBuyTransaction(userA, amount, afit_amount, matching_afi
 	return false;
 }
 
+// A gadget payment this trx already claimed (consumed_tx) whose order row was never written: the
+// order insert failed, or the claim's reply was lost. The payer may then continue to the order, which
+// is recorded once per trx (hive_order_delivery.orderId), so parallel requests cannot deliver twice.
+async function gadgetClaimWithoutOrder(db, tx_id, purpose) {
+	const id = String(tx_id);
+	const claim = await db.collection('consumed_tx').findOne({ _id: id });
+	if (!claim || claim.purpose !== purpose) return false;
+	return !(await db.collection('gadget_transactions_hive').findOne({ trxID: id }));
+}
+
 async function verifyGadgetPayTransaction(userA, gadget_id, item_price, item_price_alt, tx_type, tx_id, bchain, db){
 	let trx, th_id;
 	console.log('verifyGadgetPayTransaction');
@@ -2186,7 +2196,8 @@ async function verifyGadgetPayTransaction(userA, gadget_id, item_price, item_pri
 			if (trx_details.from == userA && trx_details.to == config.gadget_buy_account && trx_details.memo == tx_type + ':' + gadget_id
 				&& (amnt >= parseFloat(item_price) || amnt >= parseFloat(item_price_alt))){
 				console.log('match found');
-				if (!(await signedTx.claimVerifiedTx(db, tx_id, tx_type + '-hive'))) return false;
+				const purpose = tx_type + '-hive';
+				if (!(await signedTx.claimVerifiedTx(db, tx_id, purpose)) && !(await gadgetClaimWithoutOrder(db, tx_id, purpose))) return false;
 				return {'success': true, 'amount_hive': amnt};
 			}
 			console.log('count not find trx A');

@@ -1,21 +1,27 @@
 'use strict';
 // Delivery of a gadget order paid in HIVE (/buyGadgetHive*, /buyMultiGadgetHive*).
 //
-// The HIVE is already sent when those routes are called, and the order record in
-// gadget_transactions_hive is what stops a trx being used twice. Delivery (draw tickets, the
-// user_gadgets rows, purchase badges, stock) takes several writes after that record, so the record
-// is written first as status 'pending' and each step leaves its own mark:
+// The HIVE is already sent when those routes are called. Delivery (draw tickets, the user_gadgets
+// rows, purchase badges, stock) takes several writes, so the order row in gadget_transactions_hive
+// is written first, as status 'pending', and each step leaves its own mark:
+// - the order's _id comes from its trx (`orderId`), so a trx is recorded once however many
+//   requests race to record it;
 // - the ticket and gadget rows get _ids picked when the order is recorded (`ticket_row_ids`,
 //   `gadget_row_ids`), so writing one again is a duplicate key, never a second copy;
-// - `tickets_done` and `delivered_idx` (badge and stock taken for that item) are set on the order.
-// A retry of the same trx while the order is pending resumes delivery where it stopped, instead of
-// answering "already verified" with nothing delivered. A lease (`lease_until`) keeps two requests
-// from delivering the same order at once. The order's own user and gadgets are used, never the
-// request's. Orders recorded before this (no status) and refused ones are never resumed.
+// - `tickets_done`, `stock_idx` (stock taken for that item) and `delivered_idx` are set on the order.
+// A retry of the same trx while the order is pending, or the sweep, resumes delivery where it
+// stopped, instead of answering "already verified" with nothing delivered. A lease (`lease_until`
+// with its `lease_token`) keeps two requests from delivering the same order at once. The order's
+// own user and gadgets are used, never the request's. Orders recorded before this (no status) and
+// refused ones are never resumed.
 //
 // Load-time-safe: everything is injected.
 
+const crypto = require('crypto');
+
 const LEASE_MS = 2 * 60 * 1000;
+const SWEEP_AFTER_MS = 10 * 60 * 1000;
+const SWEEP_BATCH = 20;
 
 const DELIVERY_FAILED = {
 	'error': 'Error performing buy action. DB storing issue. Your payment is recorded: please try again shortly to complete the order.',
@@ -25,6 +31,18 @@ const IN_PROGRESS = {
 	'error': 'Your order is being completed. Please check again shortly.',
 	'retryable': true,
 };
+const ALREADY_VERIFIED = { 'error': 'Transaction already verified' };
+const NOT_RECORDED = { 'error': 'Error performing buy action. DB storing issue' };
+
+// Internal fields left out of the public purchase list (/gadgetPurchaseTrx).
+const PUBLIC_PROJECTION = {
+	lease_until: 0, lease_token: 0, ticket_row_ids: 0, gadget_row_ids: 0, ticket_prices: 0,
+	tickets_done: 0, stock_idx: 0, delivered_idx: 0, refuse_reason_internal: 0,
+};
+
+function orderId(trxID) {
+	return 'hive_order:' + String(trxID);
+}
 
 // The gadgets an order buys: a multi order keeps product_ids, a single one product_id.
 function orderProductIds(order) {
@@ -40,18 +58,27 @@ function createHiveOrderDelivery(deps) {
 	const {
 		getDb, ObjectId, grabProductInfo, grabUserTokens, minTicketTokens, afitHivePrice,
 		grantBadge, takeStock, notifyTicket, isAgeFlagged, log = console.log,
-		now = () => Date.now(), leaseMs = LEASE_MS,
+		now = () => Date.now(), leaseMs = LEASE_MS, token = () => crypto.randomBytes(12).toString('hex'),
 	} = deps;
 	const orders = () => getDb().collection('gadget_transactions_hive');
 
+	async function ensureIndexes() {
+		await orders().createIndex({ trxID: 1 }, { name: 'trxID' });
+		await orders().createIndex({ status: 1, date: 1 }, { name: 'pending_orders', partialFilterExpression: { status: 'pending' } });
+	}
+
 	// The fields that make a new order record resumable; it is written already leased to the
-	// request that records it.
-	function newOrderFields(productIds) {
+	// request that records it. `ticketPrices` [{afit, hive}] per item, as the route priced them.
+	function newOrderFields(trxID, productIds, ticketPrices) {
 		return {
+			_id: orderId(trxID),
 			status: 'pending',
 			lease_until: new Date(now() + leaseMs),
+			lease_token: token(),
 			ticket_row_ids: productIds.map(() => new ObjectId()),
 			gadget_row_ids: productIds.map(() => new ObjectId()),
+			ticket_prices: ticketPrices,
+			stock_idx: [],
 			delivered_idx: [],
 		};
 	}
@@ -73,6 +100,31 @@ function createHiveOrderDelivery(deps) {
 		return p;
 	}
 
+	function ticketPrice(order, i, p) {
+		const known = Array.isArray(order.ticket_prices) && order.ticket_prices[i];
+		if (known) return known;
+		const prices = Array.isArray(p.price) ? p.price : [];
+		const entry = prices[prices.length - 1] || {};
+		return { afit: entry.price, hive: entry.price * afitHivePrice() };
+	}
+
+	// Record a new order (built with newOrderFields) and deliver it. A trx already recorded by a
+	// parallel request is resumed if still pending, otherwise answered as already verified.
+	async function recordAndDeliver(order) {
+		try {
+			await orders().insertOne(order);
+		} catch (err) {
+			if (!(err && err.code === 11000)) {
+				log(err);
+				return NOT_RECORDED;
+			}
+			let existing = null;
+			try { existing = await orders().findOne({ _id: order._id }); } catch (_) { return DELIVERY_FAILED; }
+			return existing && existing.status === 'pending' ? resume(existing) : ALREADY_VERIFIED;
+		}
+		return deliver(order);
+	}
+
 	// Deliver what is still missing of an order the caller holds the lease on.
 	async function deliver(order) {
 		const user = order.user;
@@ -85,16 +137,15 @@ function createHiveOrderDelivery(deps) {
 				if (tokens >= minTicketTokens()) {
 					for (let i = 0; i < ids.length; i++) {
 						const p = await product(ids[i]);
-						const prices = Array.isArray(p.price) ? p.price : [];
-						const entry = prices[prices.length - 1] || {};
+						const price = ticketPrice(order, i, p);
 						const added = await insertOnce('gadget_buy_tickets', Object.assign({
 							_id: order.ticket_row_ids[i],
 							user,
 							product_id: ids[i],
 							product_name: p.name,
 							product_level: p.level,
-							product_price_afit: entry.price,
-							product_price_hive: entry.price * afitHivePrice(),
+							product_price_afit: price.afit,
+							product_price_hive: price.hive,
 							hive_paid: order.hive_paid,
 						}, multi ? { multi_transaction: true } : {}, {
 							currency: order.bchain,
@@ -128,13 +179,15 @@ function createHiveOrderDelivery(deps) {
 					note: 'Bought Product ' + p.name + ' Level ' + p.level,
 					purchase_trx: order.trxID,
 				});
-				// a limited badge that comes with the gadget (never throws), then stock (atomic)
+				// a limited badge that comes with the gadget (never throws; an upsert, so once)
 				await grantBadge(user, p);
-				await takeStock(p, order);
+				// stock once per item: only the request whose mark lands takes it
+				const mark = await orders().updateOne({ _id: order._id, stock_idx: { $ne: i } }, { $addToSet: { stock_idx: i } });
+				if (mark.modifiedCount === 1) await takeStock(p, order);
 				await orders().updateOne({ _id: order._id }, { $addToSet: { delivered_idx: i } });
 			}
 			await orders().updateOne({ _id: order._id },
-				{ $set: { status: 'delivered', delivered_at: new Date(now()) }, $unset: { lease_until: '' } });
+				{ $set: { status: 'delivered', delivered_at: new Date(now()) }, $unset: { lease_until: '', lease_token: '' } });
 			return ({ 'status': 'Success' });
 		} catch (err) {
 			log('!!! gadget HIVE buy: delivery stopped for ' + user + ' trx ' + order.trxID + ' (a retry of the same trx resumes it) - ' + (err && err.message));
@@ -145,31 +198,80 @@ function createHiveOrderDelivery(deps) {
 
 	async function release(order) {
 		try {
-			await orders().updateOne({ _id: order._id, status: 'pending' }, { $unset: { lease_until: '' } });
+			await orders().updateOne({ _id: order._id, status: 'pending', lease_token: order.lease_token },
+				{ $unset: { lease_until: '', lease_token: '' } });
 		} catch (_) { /* the lease runs out by itself */ }
+	}
+
+	// A pending order of an account flagged under 18 since it was paid: not delivered further,
+	// recorded as refused for a refund by hand (what was already delivered is on the row).
+	async function refuseFlagged(order) {
+		const ids = orderProductIds(order);
+		const delivered = (order.delivered_idx || []).length;
+		log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed) for ' + order.user + ': ineligible, trx ' + order.trxID + ', ' + delivered + ' of ' + ids.length + ' items delivered');
+		await orders().updateOne({ _id: order._id, lease_token: order.lease_token }, {
+			$set: {
+				status: 'refused', reason: 'inactive', refuse_reason_internal: 'ineligible', refund_pending: true,
+				note: 'Refused after payment (ineligible) with ' + delivered + ' of ' + ids.length + ' items delivered: refund the rest by hand',
+			},
+			$unset: { lease_until: '', lease_token: '' },
+		});
 	}
 
 	// A retry of a trx whose order is still pending: take the lease, check the age flag again (a
 	// reward path reads it fresh), then deliver the rest.
 	async function resume(order) {
 		const t = new Date(now());
-		const claimed = await orders().findOneAndUpdate(
-			{ _id: order._id, status: 'pending', $or: [{ lease_until: { $exists: false } }, { lease_until: { $lt: t } }] },
-			{ $set: { lease_until: new Date(t.getTime() + leaseMs) } },
-			{ returnDocument: 'after', includeResultMetadata: false });
+		const lease = token();
+		let claimed;
+		try {
+			claimed = await orders().findOneAndUpdate(
+				{ _id: order._id, status: 'pending', $or: [{ lease_until: { $exists: false } }, { lease_until: { $lt: t } }] },
+				{ $set: { lease_until: new Date(t.getTime() + leaseMs), lease_token: lease } },
+				{ returnDocument: 'after', includeResultMetadata: false });
+		} catch (err) {
+			log('gadget HIVE buy: could not resume trx ' + order.trxID + ' - ' + (err && err.message));
+			return DELIVERY_FAILED;
+		}
 		if (!claimed) return IN_PROGRESS;
 		const flagged = await isAgeFlagged(claimed.user);
-		if (flagged !== false) {
+		if (flagged === null) {
 			await release(claimed);
-			if (flagged === null) return { refusal: 'age_lookup_failed' };
-			log('!!! gadget HIVE buy: pending order of an age-flagged account NOT delivered (support: refund) - ' + claimed.user + ' trx ' + claimed.trxID);
+			return { refusal: 'age_lookup_failed' };
+		}
+		if (flagged) {
+			try { await refuseFlagged(claimed); } catch (err) {
+				log('!!! gadget HIVE buy: refusal NOT recorded for trx ' + claimed.trxID + ' - ' + (err && err.message));
+				await release(claimed);
+			}
 			return { refusal: 'age_flagged' };
 		}
 		log('gadget HIVE buy: resuming the delivery of ' + claimed.user + ' trx ' + claimed.trxID);
 		return deliver(claimed);
 	}
 
-	return { newOrderFields, deliver, resume };
+	// Completes orders left pending that nobody retried (the website retries once). Takes orders
+	// older than SWEEP_AFTER_MS whose lease is free; returns how many it delivered.
+	async function sweep() {
+		const t = new Date(now());
+		const due = await orders().find({
+			status: 'pending',
+			date: { $lt: new Date(t.getTime() - SWEEP_AFTER_MS) },
+			$or: [{ lease_until: { $exists: false } }, { lease_until: { $lt: t } }],
+		}).limit(SWEEP_BATCH).toArray();
+		let delivered = 0;
+		for (const o of due) {
+			const out = await resume(o);
+			if (out && out.status === 'Success') delivered++;
+		}
+		if (due.length) log('gadget HIVE buy sweep: ' + delivered + ' of ' + due.length + ' pending orders completed');
+		return delivered;
+	}
+
+	return { ensureIndexes, newOrderFields, recordAndDeliver, deliver, resume, sweep };
 }
 
-module.exports = { createHiveOrderDelivery, orderProductIds, pendingOrder, DELIVERY_FAILED, IN_PROGRESS, LEASE_MS };
+module.exports = {
+	createHiveOrderDelivery, orderId, orderProductIds, pendingOrder, PUBLIC_PROJECTION,
+	DELIVERY_FAILED, IN_PROGRESS, ALREADY_VERIFIED, NOT_RECORDED, LEASE_MS, SWEEP_AFTER_MS,
+};
