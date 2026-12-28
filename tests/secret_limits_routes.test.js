@@ -42,12 +42,11 @@ describe.each(ROUTES.map((r, i) => [...r, i]))('%s', (_name, build, right, i) =>
   });
 });
 
-// /confirmAFITSEBulk and /sendAirdropResultsNotif are only called with wrong tokens here: with the
-// right one the first fetches from Hive-Engine and the second never answers (it only schedules notices)
+// only wrong tokens here: with the right one these routes do their real work
 test('the admin_ops_token routes share one count per IP', async () => {
   const from = { 'X-Forwarded-For': '10.5.0.1' };
   for (let n = 0; n < 7; n++) expect((await request(ctx.app).get('/userSettings/').set({ ...from, 'x-admin-token': 'w' + n })).status).not.toBe(429);
   for (let n = 0; n < 7; n++) expect((await request(ctx.app).get('/confirmAFITSEBulk?token=w' + n).set(from)).status).not.toBe(429);
-  for (let n = 0; n < 6; n++) expect((await request(ctx.app).get('/sendAirdropResultsNotif?token=w' + n).set(from)).status).not.toBe(429);
+  for (let n = 0; n < 6; n++) expect((await request(ctx.app).get('/cancelOutdatedAfitSteemExchange?token=w' + n).set(from)).status).not.toBe(429);
   expect((await request(ctx.app).get('/admin/promoReport').set({ ...from, 'x-admin-token': 'w-last' })).status).toBe(429);
 });

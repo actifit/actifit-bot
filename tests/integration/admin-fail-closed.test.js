@@ -64,7 +64,6 @@ test.each([
 	'/confirmAFITSEBulk?token=',
 	'/confirmAFITSEBulk?token=undefined',
 	'/cancelOutdatedAfitSteemExchange',
-	'/sendAirdropResultsNotif',
 ])('%s answers {} and does nothing when admin_ops_token is not configured', async (route) => {
 	const r = await request(app).get(route);
 	expect(r.body).toEqual({});

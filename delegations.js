@@ -880,7 +880,8 @@ async function processAfitMoves(testMode, deps = {}){
 		// new-account delay: an account younger than new_account_delay_days moves nothing yet. The
 		// ages are read through the multi-node client, each read given up after 15 s; after 3
 		// unreadable in a row the rest of today's orders are skipped without asking (kept as they are).
-		// An account the node says does not exist is skipped too, but is an answer, not a failed read.
+		// An account the node says does not exist is skipped too: neither a failed read nor a good one,
+		// so the count stays as it is.
 		const newAccountCheck = deps.newAccountCheck || newAccountDelay.createChecker({
 			getDb: () => db,
 			getConfig: () => cfg,
@@ -888,10 +889,13 @@ async function processAfitMoves(testMode, deps = {}){
 			isBanned: async (user) => banned.has(user),
 		}).check;
 		let ageUnreadableInARow = 0;
+		let agesAsked = 0, agesNotFound = 0;
 		const accountAge = async (user) => {
 			if (ageUnreadableInARow >= 3) return { ok: false, unknown: true };
 			const r = await newAccountCheck(user);
-			ageUnreadableInARow = r.unknown && !r.notFound ? ageUnreadableInARow + 1 : 0;
+			agesAsked++;
+			if (r.notFound) agesNotFound++;
+			else ageUnreadableInARow = r.unknown ? ageUnreadableInARow + 1 : 0;
 			return r;
 		};
 		const today = moment().utc().format('YYYY-MM-DD');
@@ -1095,6 +1099,8 @@ async function processAfitMoves(testMode, deps = {}){
 				}));
 		}
 		await Promise.all(pending);
+		// real accounts have orders, so this points at the node, not at the accounts
+		if (agesAsked && agesNotFound === agesAsked) console.log('error - AFIT move: the Hive node found none of the ' + agesAsked + ' accounts asked for, no order moved');
 		console.log('*** AFIT move done: ' + JSON.stringify(summary) + ' ***');
 		return summary;
 	}catch(err){

@@ -3767,22 +3767,6 @@ app.get('/getUserWalletAddress', async function (req, res){
 
 
 
-app.get('/sendAirdropResultsNotif', adminOpsLimit, async function (req, res){
-	if (!adminOpsTokenOk(req)) { return res.send({}); }
-	let entries = await db.collection('afit_bsc_hive_airdrop').find().toArray();
-	let delay = 0;
-	for (let entry of entries){
-		setTimeout(async function(){
-		//send notification to user
-			console.log(entry);
-		//res.write(entry);
-			utils.sendNotification(db, entry.user, 'actifit', 'airdrop_results', 'airdrop', 'Congrats! Your snapshot total AFIT amount was '+entry.tokens_count+'. This makes you eligible for '+entry.afit_bsc_reward+' reward! Tokens will be distributed to your BSC wallet address upon actifit DeFi launch. You can check your balance by visiting your wallet on actifit.io', 'https://actifit.io/wallet');
-		}, delay+=3000);
-		//break;
-	}
-	
-});
-
 /* end point for user total token count display */
 app.get('/topAFITHolders', async function (req, res) {
 	let tokenHolders = [];

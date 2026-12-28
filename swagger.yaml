@@ -2859,15 +2859,6 @@ paths:
         '400': { description: 'Missing user query parameter.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '500': { description: 'Internal server error.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
 
-  /sendAirdropResultsNotif:
-    get:
-      summary: Send airdrop results notifications
-      description: (ADMIN ONLY) Triggers sending notifications to users about their airdrop results.
-      responses:
-        '200': # The code doesn't send a specific response, so assume success status
-          description: Acknowledged notification sending (actual notifications sent in background).
-        '500': { description: 'Internal server error.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
-
   /topAFITHolders:
     get:
       summary: Get top AFIT token holders
