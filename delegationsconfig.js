@@ -41,7 +41,7 @@
 //
 // If it is absent the process neither goes quiet nor pays anyone. The `else` at the end
 // of the bootstrap calls `runRewards(false, false)` immediately at boot - the same entry
-// point the weekly local run uses (see below). It:
+// point a manual weekly run uses (see below). It:
 //
 //   - recomputes today's off-chain AFIT delegator rows via upsertRewardTransaction,
 //     a keyed replaceOne(upsert) on {user, chain, date, reward_activity, orig_account}
@@ -102,16 +102,16 @@
 // Tracked as issue #109, with the on-chain verification and the fix. Do not
 // rediagnose it from this comment.
 //
-// THE MANUAL RUN IS DELIBERATE AND IN USE, BUT IT DOES NOT HAPPEN ON THIS BOX.
-// Delegator rewards autorun daily here under MAIN. The HIVE/HBD rewards file is
-// generated MANUALLY once per week, on a Monday, from a LOCAL dev machine - not from
-// api2 - through this same else branch (`npm run delegate`, no BOT_THREAD set).
+// THE WEEKLY FILE IS WRITTEN HERE, UNDER MAIN. Delegator rewards autorun daily here, and
+// on Mondays the 08:00 pass also writes the HIVE/HBD rewards file, which is the one paid
+// (the owner no longer runs `npm run delegate` locally, 2026-12-28).
 //
 // So on THIS box the else branch has no legitimate use: every way of reaching it here
-// is an accident. Do not "fix" it into a no-op anyway - that would break the local
-// weekly run, which is what it exists for.
+// is an accident. Do not "fix" it into a no-op anyway - it is the manual run (`npm run
+// delegate`, no BOT_THREAD set), used only when the owner decides so, e.g. when the 08:00 pass
+// did not run (it then writes stale values that need a repair: runbook section 8).
 //
-// That weekly run is NOT read-only: startProcess writes token_transactions and rebuilds
+// Such a manual run is NOT read-only: startProcess writes token_transactions and rebuilds
 // user_tokens BEFORE it reaches the Monday gate, against production Mongo, and the
 // process does not exit on its own. See section 8 of docs/arena-launch-runbook.md for
 // the actual procedure - do not reconstruct it from this comment.

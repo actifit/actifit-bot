@@ -1896,15 +1896,15 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
     if (payable.length < weeklyAge.kept.length) console.log('weekly file: left out ' + (weeklyAge.kept.length - payable.length) + ' delegator(s) with a held item')
     // held: the flagged ones, and a delegator left out with only one currency held (the other is held too)
     const toHold = weeklyAge.left.concat(weeklyAge.kept.filter((o) => heldHive(o) !== heldHbd(o)))
-    // listed in a weekly file an earlier run wrote this week is not a payment (api2 and the local
-    // checkout both write one; only the local run's file is paid by hand): the held item says so
+    // listed in a weekly file an earlier run wrote this week is not a payment (api2 and a local
+    // checkout can both write one; only api2's file is paid, by hand): the held item says so
     const listedRows = toHold.length ? await db.collection(ageGate.WEEKLY_PAYEES).find({ _id: { $in: toHold.map((o) => ageGate.weeklyPayeeId(chain, fileDay, o.user)) } }).toArray() : []
     const listedBy = new Map(listedRows.map((r) => [r.orig_account, r]))
     for (const o of toHold) {
       const payee = altOf(o.user) || o.user
       const listedRow = listedBy.get(o.user)
       const note = listedRow ? 'listed by an earlier run in ' + listedRow.file + ' on ' + String(listedRow.listed_at).slice(0, 10)
-        + ' (host ' + (listedRow.host || 'unknown') + '); pay unless the file that was actually PAID (the local run\'s) contains them' : null
+        + ' (host ' + (listedRow.host || 'unknown') + '); pay unless the file that was actually PAID (api2\'s) contains them' : null
       const items = [['HIVE', rewardPerSteem], ['HBD', rewardPerSBD]].map(([currency, perHp]) => Object.assign({
         id: weeklyHeldId(o.user, currency), user: payee, kind: 'weekly_delegation_reward',
         amount: +(o.totalSteem * perHp).toFixed(3), currency, ref: { chain, date: fileDay, orig_account: o.user } }, note ? { note } : {}))

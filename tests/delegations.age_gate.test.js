@@ -226,7 +226,7 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		expect(written[0].name).not.toBe(first);
 		expect(onDisk.has(first)).toBe(true);
 		const note = 'listed by an earlier run in ' + first + ' on ' + listedRow.listed_at.slice(0, 10) + ' (host ' + os.hostname()
-			+ '); pay unless the file that was actually PAID (the local run\'s) contains them';
+			+ '); pay unless the file that was actually PAID (api2\'s) contains them';
 		expect((await heldRows()).map((h) => [h._id, h.note])).toEqual([
 			['weekly_reward:HIVE:2026-10-19:kid:HBD', note], ['weekly_reward:HIVE:2026-10-19:kid:HIVE', note]]);
 		// a new week's record is not this one: held without a note, then the clear does not put kid back in
