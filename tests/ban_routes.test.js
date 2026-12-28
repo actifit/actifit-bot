@@ -10,7 +10,7 @@ const { bootHiveBuyApp, seedPayment } = require('./helpers/app_on_fake_db');
 const { hashToken } = require('../session_token');
 
 const GADGET_ACCOUNT = 'gadget.payee';
-const ctx = bootHiveBuyApp({ gadget_buy_account: GADGET_ACCOUNT });
+const ctx = bootHiveBuyApp({ gadget_buy_account: GADGET_ACCOUNT, actifitWebVoteToken: 'vote-secret' });
 const mockFake = ctx.fake;
 const request = require('supertest');
 const TEST_CONFIG = JSON.parse(jest.requireActual('fs').readFileSync(require('path').join(__dirname, 'test-config.json'), 'utf8'));
@@ -134,10 +134,10 @@ describe('sessions', () => {
     const votes = jest.spyOn(ctx.utils, 'countActifitVotesToday').mockResolvedValue(0);
     jest.spyOn(ctx.utils, 'hiveAccountExists').mockResolvedValue(true);
     ban('held', { ban_type: 'security_hold' });
-    const held = await get('/rewardActifitWebVote/held?url=x', sessionFor('held'));
+    const held = await get('/rewardActifitWebVote/held?url=x&web_vote_token=vote-secret', sessionFor('held'));
     expect(held.body).toMatchObject({ rewarded: false });
     expect(votes).not.toHaveBeenCalled();
-    await get('/rewardActifitWebVote/frank?url=x', sessionFor('frank'));
+    await get('/rewardActifitWebVote/frank?url=x&web_vote_token=vote-secret', sessionFor('frank'));
     expect(votes).toHaveBeenCalledWith('frank');
     expect(mockFake.rows('token_transactions')).toHaveLength(0);
     votes.mockRestore();

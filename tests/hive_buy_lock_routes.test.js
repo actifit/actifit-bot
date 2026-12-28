@@ -116,6 +116,52 @@ test('one trx holds one place: a repeat of a trx already waiting answers busy at
   expect(await get(`/buyGadgetHive/alice/${P1}/1/q1/HIVE`)).toEqual({ status: 'Success' });
 });
 
+test('a purchase that runs long renews its lock every 30 s, and stops renewing after 5 minutes', async () => {
+  const afit = require('../afit_balance');
+  seedPayment(mockFake, 'w1', 'alice', P1, GADGET_ACCOUNT);
+  let finish;
+  const gate = new Promise((r) => { finish = r; });
+  require('../gadget_rules').purchaseCheck.mockImplementation(async () => { await gate; return { ok: true }; });
+  // the harness stubs setInterval: keep the renewal callback (the only 30 s interval) to run it by hand
+  let tick = null;
+  const handle = { unref: jest.fn() };
+  setInterval.mockImplementation((fn, ms) => (ms === 30 * 1000 ? ((tick = fn), handle) : null));
+  const clear = jest.spyOn(global, 'clearInterval');
+  const clearedHandle = () => clear.mock.calls.filter((c) => c[0] === handle).length;
+  const row = () => mockFake.rows('request_locks').find((r) => r._id === 'gadget-buy:alice');
+  try {
+    const pending = get(`/buyGadgetHive/alice/${P1}/1/w1/HIVE`);
+    while (!tick) await sleep(5);
+    expect(handle.unref).toHaveBeenCalled();
+    // a lock old enough to be taken over is brought back by a renewal
+    const stale = new Date(Date.now() - afit.LOCK_STALE_MS - 1000);
+    row().at = stale;
+    tick();
+    await sleep(5);
+    expect(row().at.getTime()).toBeGreaterThan(stale.getTime());
+    expect(await afit.acquireLock(mockFake.db, 'gadget-buy:alice')).toBeNull();
+    expect(clearedHandle()).toBe(0);
+    // past 5 minutes the timer stops itself and the lock is left to go stale
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 5 * 60 * 1000 + 1);
+    try {
+      row().at = stale;
+      tick();
+      await sleep(5);
+      expect(row().at).toBe(stale);
+      expect(clearedHandle()).toBe(1);
+    } finally { clock.mockRestore(); }
+    // the purchase ends: the timer is cleared (again) and the lock released
+    finish();
+    expect(await pending).toEqual({ status: 'Success' });
+    expect(clearedHandle()).toBe(2);
+    expect(mockFake.rows('request_locks')).toHaveLength(0);
+  } finally {
+    setInterval.mockImplementation(() => null);
+    clear.mockRestore();
+  }
+});
+
 test('no stored payment: refused at once, no lock taken', async () => {
   expect(await get(`/buyGadgetHive/alice/${P1}/1/nope/HIVE`)).toEqual({ status: 'error' });
   expect(mockFake.rows('request_locks')).toHaveLength(0);

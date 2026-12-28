@@ -153,14 +153,17 @@ const clientIpKey = function (req) {
 	return ipKeyGenerator(req.ip);
 };
 
-// For a route guarded by a shared secret: wrong secrets are limited per IP (20 per 15 minutes),
-// so the secret cannot be guessed at speed. A request with the right secret is never counted or
-// blocked. `provided(req)` reads what was sent, `expected()` the configured secret.
+// For a route guarded by a shared secret: wrong secrets are limited per IP (20 per 15 minutes,
+// then 429 with a JSON body). A request with the right secret is never counted or blocked, so this
+// only slows guessing down; the secrets themselves must be long and random.
+// `provided(req)` reads what was sent, `expected()` the configured secret.
 function wrongSecretLimit(provided, expected) {
 	return rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey,
+		message: { error: 'Too many attempts, please try again later' },
 		skip: (req) => adminSecretOk(provided(req), expected()) });
 }
-const adminTokenHeader = (req) => req.headers['x-admin-token'];
+// every route that takes config.admin_ops_token shares one count per IP
+const adminOpsLimit = wrongSecretLimit((req) => adminOpsTokenProvided(req), () => config.admin_ops_token);
 
 let ObjectId = require('mongodb').ObjectId;
 
@@ -210,6 +213,10 @@ const afitContract = new web3.eth.Contract(minABI, config.afitTokenBSC);
 const afitxContract = new web3.eth.Contract(minABI, config.afitxTokenBSC);
 const afitBNBLPContract = new web3.eth.Contract(minABI, config.afitBNBLPTokenBSC);
 const afitxBNBLPContract = new web3.eth.Contract(minABI, config.afitxBNBLPTokenBSC);
+
+// A BSC node that accepts a call and never answers must not hold a request (or a purchase lock)
+// open: such reads give up after this long.
+const BSC_READ_TIMEOUT_MS = 15 * 1000;
 
 
 
@@ -2668,10 +2675,12 @@ function adminSecretOk(provided, expected) {
 
 // config.admin_ops_token, from the `x-admin-token` header or (for the existing cron
 // callers) the `token` query parameter.
-function adminOpsTokenOk(req) {
+function adminOpsTokenProvided(req) {
 	const header = req.headers && req.headers['x-admin-token'];
-	const provided = (typeof header === 'string' && header) ? header : (req.query && req.query.token);
-	return adminSecretOk(provided, config.admin_ops_token);
+	return (typeof header === 'string' && header) ? header : (req.query && req.query.token);
+}
+function adminOpsTokenOk(req) {
+	return adminSecretOk(adminOpsTokenProvided(req), config.admin_ops_token);
 }
 
 // Funds passwords are retired: account actions are authorised by the login session
@@ -2942,8 +2951,8 @@ app.get('/userSettings/:user', async function (req, res) {
 // Every user's settings: only for Actifit's own services (the voter's notifier reads it), with
 // the x-admin-token header. Anyone else gets an empty list (an array, as before, so an older
 // caller does not break).
-app.get('/userSettings/', wrongSecretLimit(adminTokenHeader, () => config.admin_ops_token), async function (req, res) {
-	if (!adminSecretOk(adminTokenHeader(req), config.admin_ops_token)) return res.send([]);
+app.get('/userSettings/', adminOpsLimit, async function (req, res) {
+	if (!adminSecretOk(req.headers['x-admin-token'], config.admin_ops_token)) return res.send([]);
 	let setgs = await db.collection('user_settings').find({}, {projection : { _id:0, user: 1, settings: 1} }).toArray();
 	res.send(setgs.map((r) => userSettings.publicRow(r, settingsRuleOpts())));
 });
@@ -3769,7 +3778,7 @@ app.get('/airdropResults', async function (req, res){
 	res.send(entry);
 })
 
-app.get('/sendAirdropResultsNotif', async function (req, res){
+app.get('/sendAirdropResultsNotif', adminOpsLimit, async function (req, res){
 	if (!adminOpsTokenOk(req)) { return res.send({}); }
 	let entries = await db.collection('afit_bsc_hive_airdrop').find().toArray();
 	let delay = 0;
@@ -4563,8 +4572,11 @@ if (process.env.BOT_THREAD == 'SECOND_API' && !(config.hive_order_sweep_enabled 
 // Returns {busy: true} or {value: <what fn returned>}.
 const GADGET_BUY_LOCK = 'gadget-buy';
 const MAX_GADGET_BUY_WAITERS = 3;
-// a purchase that runs long renews its lock, so it is never taken over as stale mid-delivery
+// a purchase that runs long renews its lock, so it is never taken over as stale mid-delivery;
+// renewal stops after GADGET_BUY_LOCK_MAX_RENEW_MS, so a purchase that hangs cannot keep the
+// buyer locked out (the lock then goes stale LOCK_STALE_MS later, as without renewal)
 const GADGET_BUY_LOCK_RENEW_MS = 30 * 1000;
+const GADGET_BUY_LOCK_MAX_RENEW_MS = 5 * 60 * 1000;
 const gadgetBuyWaiters = new Map();
 const HIVE_BUY_BUSY = { 'error': 'Another purchase of yours is still being processed. Please try again in a moment.', 'reason': 'busy', 'retryable': true };
 async function withGadgetBuyLock(user, fn) {
@@ -4583,7 +4595,11 @@ async function withGadgetBuyLock(user, fn) {
 		else gadgetBuyWaiters.delete(key);
 	}
 	if (!lock) return { busy: true };
-	const renewing = setInterval(() => lock.renew(), GADGET_BUY_LOCK_RENEW_MS);
+	const takenAt = Date.now();
+	const renewing = setInterval(() => {
+		if (Date.now() - takenAt >= GADGET_BUY_LOCK_MAX_RENEW_MS) return clearInterval(renewing);
+		lock.renew();
+	}, GADGET_BUY_LOCK_RENEW_MS);
 	if (renewing && renewing.unref) renewing.unref();
 	try {
 		return { value: await fn() };
@@ -5573,7 +5589,8 @@ function gadgetOrderGroups(items) {
 
 // How the purchase rules read a user's rank and AFIT balance (for product requirements)
 const gadgetRuleDeps = {
-	getRank: async (user) => gadgetRules.rankFrom(await calcRank({ params: { user: user }, query: {} }, '')),
+	// strictBsc: a failed or timed-out BSC balance read throws (requirements_unavailable)
+	getRank: async (user) => gadgetRules.rankFrom(await calcRank({ params: { user: user }, query: {}, strictBsc: true }, '')),
 	getBalance: async (user) => parseFloat(await afitBalance.readBalance(db, user)),
 	// finished that Arena round, by the finisher-badge rule; false until it is resolved
 	arenaFinished: async (user, id) => {
@@ -6730,7 +6747,7 @@ const calcRank = async function (req, res){
 	//check if user has a BSC wallet
 	let wallet_entry = await db.collection('user_wallet_address').findOne({user: req.params.user});
 	try{
-	if (wallet_entry && wallet_entry.wallet){
+	if (wallet_entry && wallet_entry.wallet) await afitTransfers.withTimeout((async () => {
 		console.log(wallet_entry.wallet);
 		//fetch wallet balance		
 		let result = await afitContract.methods.balanceOf(wallet_entry.wallet).call();
@@ -6744,9 +6761,11 @@ const calcRank = async function (req, res){
 
 		result = await afitxBNBLPContract.methods.balanceOf(wallet_entry.wallet).call();
 		if (result != null) { let format = web3.utils.fromWei(result.toString(), 'ether'); afitxBNBLPBSC = parseFloat(format); console.log(format); }
-	}
+	})(), BSC_READ_TIMEOUT_MS, 'BSC balance read');
 	}catch(err){
 		console.log(err);
+		// a purchase rule must not read a lower rank from a failed BSC read: it refuses (retryable)
+		if (req.strictBsc) throw err;
 	}
 	
 	//check if the user has an alt account as beneficiary
@@ -7581,7 +7600,7 @@ async function creditAfitDeposit(user, trx, exchangeType, waitMs = 30000) {
 	return locked.value;
 }
 
-app.get('/confirmAFITSEBulk', async function(req,res){
+app.get('/confirmAFITSEBulk', adminOpsLimit, async function(req,res){
 	if (!adminOpsTokenOk(req)) { return res.send({}); }
 	//let's call the service by S-E
 
@@ -9066,7 +9085,7 @@ if (process.env.BOT_THREAD == 'SECOND_API') {
 
 // Per code / campaign / UTC day report of promo signups (admin token only). IPs never leave
 // the server: clusters name them ip-1, net-1. Same data as scripts/promo_report.js.
-app.get('/admin/promoReport', wrongSecretLimit(adminTokenHeader, () => config.admin_ops_token), async function (req, res) {
+app.get('/admin/promoReport', adminOpsLimit, async function (req, res) {
 	// header only: a token in the URL ends up in access logs
 	if (!adminSecretOk(req.headers['x-admin-token'], config.admin_ops_token)) { return res.status(403).send({ error: 'forbidden' }); }
 	const days = Math.min(Math.max(parseInt(req.query.days, 10) || 7, 1), 90);
@@ -9535,7 +9554,7 @@ async function performAfitUpvoteExchange(req, res, user, paid_tokens) {
 }
 
 /* end point handling cancelling outdated exchange transactions for AFIT/STEEM upvote exchange */
-app.get('/cancelOutdatedAfitSteemExchange', async function(req, res){
+app.get('/cancelOutdatedAfitSteemExchange', adminOpsLimit, async function(req, res){
 	if (!adminOpsTokenOk(req)) { return res.send({}); }
 	//grab list of pending & outdated exchange requests
 	let startDate = moment(moment().utc().startOf('date').toDate()).format('YYYY-MM-DD');
@@ -9667,8 +9686,8 @@ app.get('/fetchTokenHoldersByCategory', async function(req, res){
 
 
 /* end point handling additional reward to user votes via web */
-app.get('/rewardActifitWebVote/:user', async function(req,res){
-	if (req.query.web_vote_token != config.actifitWebVoteToken){
+app.get('/rewardActifitWebVote/:user', wrongSecretLimit((req) => req.query.web_vote_token, () => config.actifitWebVoteToken), async function(req,res){
+	if (!adminSecretOk(req.query.web_vote_token, config.actifitWebVoteToken)){
 		res.send('{}');
 	}else{
 		let reward_activity = 'Web Vote';
@@ -9678,8 +9697,8 @@ app.get('/rewardActifitWebVote/:user', async function(req,res){
 });
 
 /* end point handling rewarding web edits */
-app.get('/rewardActifitWebEdit/:user', async function(req,res){
-	if (req.query.web_edit_token != config.actifitWebEditToken){
+app.get('/rewardActifitWebEdit/:user', wrongSecretLimit((req) => req.query.web_edit_token, () => config.actifitWebEditToken), async function(req,res){
+	if (!adminSecretOk(req.query.web_edit_token, config.actifitWebEditToken)){
 		res.send('{}');
 	}else{
 		let reward_activity = 'Web Edit';
@@ -9689,8 +9708,8 @@ app.get('/rewardActifitWebEdit/:user', async function(req,res){
 });
 
 /* end point handling additional reward to user comments via web */
-app.get('/rewardActifitWebComment/:user', async function(req,res){
-	if (req.query.web_comment_token != config.actifitWebCommentToken){
+app.get('/rewardActifitWebComment/:user', wrongSecretLimit((req) => req.query.web_comment_token, () => config.actifitWebCommentToken), async function(req,res){
+	if (!adminSecretOk(req.query.web_comment_token, config.actifitWebCommentToken)){
 		res.send('{}');
 	}else{
 		let reward_activity = 'Web Comment';
