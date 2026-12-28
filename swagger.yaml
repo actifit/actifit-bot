@@ -446,24 +446,6 @@ components:
         chain: { type: 'string', example: 'BSC' }
         # Add other fields if present in user_wallet_address collection, like 'tokens' from sort({tokens: -1})
       required: [user, wallet, chain]
-    AirdropDataDisplayResponse:
-      type: string
-      example: '["0xwallet1","0xwallet2",]["1000","500",]' # Raw string output
-    AirdropEntry:
-      type: object
-      properties:
-        wallet: { type: 'string', example: '0x123abc456def789ghi012jkl345mno678pqr901st' }
-        reward: { type: 'number', format: 'float', example: 123.45 }
-      required: [wallet, reward]
-    AirdropResultsEntry:
-      type: object
-      properties:
-        _id: { type: 'string', example: '651a9e8f1d2e3f4a5b6c7d8e' }
-        user: { type: 'string', example: 'actifit-user' }
-        tokens_count: { type: 'number', format: 'float', example: 1500.25 }
-        afit_bsc_reward: { type: 'number', format: 'float', example: 123.45 }
-        # Add other fields from afit_bsc_hive_airdrop
-      required: [user, tokens_count, afit_bsc_reward]
     UserTokensItem: # From topAFITHolders
       type: object
       properties:
@@ -2874,54 +2856,6 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/UserWalletAddressItem'
-        '400': { description: 'Missing user query parameter.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
-        '500': { description: 'Internal server error.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
-
-  /airdropDataDisplay:
-    get:
-      summary: Display airdrop data (raw format)
-      description: Returns raw string data for airdrop wallets and their corresponding rewards.
-      responses:
-        '200':
-          description: Raw airdrop data string.
-          content:
-            text/plain:
-              schema:
-                $ref: '#/components/schemas/AirdropDataDisplayResponse'
-        '500': { description: 'Internal server error.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
-
-  /airdropData:
-    get:
-      summary: Get Airdrop Data
-      description: Retrieves processed airdrop data including wallet addresses and rewards.
-      responses:
-        '200':
-          description: Successfully fetched processed airdrop data.
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/AirdropEntry'
-        '500': { description: 'Internal server error.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
-
-  /airdropResults:
-    get:
-      summary: Get individual airdrop results for a user
-      description: Retrieves the airdrop reward details for a specific user.
-      parameters:
-        - in: query
-          name: user
-          schema: { type: 'string', example: 'actifit-user' }
-          required: true
-          description: The username to check airdrop results for.
-      responses:
-        '200':
-          description: Successfully fetched airdrop results for the user.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AirdropResultsEntry'
         '400': { description: 'Missing user query parameter.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '500': { description: 'Internal server error.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
 
