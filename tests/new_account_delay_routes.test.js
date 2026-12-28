@@ -26,7 +26,7 @@ beforeEach(() => {
   jest.spyOn(ctx.utils, 'hiveDatabaseCall').mockImplementation(async (method, params) => {
     if (method === 'get_accounts') {
       const days = chainAge[params[0][0]];
-      return days === undefined ? [] : [{ created: new Date(Date.now() - days * DAY).toISOString().slice(0, 19) }];
+      return days === undefined ? [] : [{ name: params[0][0], created: new Date(Date.now() - days * DAY).toISOString().slice(0, 19) }];
     }
     if (method === 'get_account_history') {
       const creator = params[0] === 'fresh2' ? 'banned.maker' : 'maker';

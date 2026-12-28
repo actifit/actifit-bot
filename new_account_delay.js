@@ -44,7 +44,8 @@ function chainLookups(call, { timeoutMs = CHAIN_TIMEOUT_MS } = {}) {
 			const rows = await withTimeout(Promise.resolve().then(() => call('get_accounts', [[user]])), timeoutMs, 'get_accounts');
 			if (!Array.isArray(rows)) throw new Error('get_accounts gave no list');
 			if (!rows.length) throw Object.assign(new Error('account not found'), { notFound: true }); // the node answered
-			const created = rows[0] && rows[0].created;
+			if (!rows[0] || rows[0].name !== user) throw new Error('get_accounts gave another account');
+			const created = rows[0].created;
 			if (typeof created !== 'string' || !created) throw new Error('creation time missing');
 			return /Z$/.test(created) ? created : created + 'Z';
 		},
@@ -122,8 +123,9 @@ function createChecker({ getDb, getConfig, getAccountCreated, getFirstHistory, i
 		try {
 			created = await createdMs(user);
 		} catch (err) {
+			if (err && err.notFound) return { ok: false, unknown: true, notFound: true };
 			log('new account delay: creation time of ' + user + ' unreadable - ' + (err && err.message ? err.message : err));
-			return err && err.notFound ? { ok: false, unknown: true, notFound: true } : { ok: false, unknown: true };
+			return { ok: false, unknown: true };
 		}
 		const until = created + days * DAY_MS;
 		if (now() >= until) return { ok: true };
