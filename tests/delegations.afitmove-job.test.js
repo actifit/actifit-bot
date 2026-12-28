@@ -92,7 +92,7 @@ describe('delegations.processAfitMoves', () => {
     db.collection('user_tokens').__seed([{ _id: 'bob', user: 'bob', tokens: 1000 }]);
     db.collection('powering_down_he').__seed([{ _id: new ObjectId(), user: 'bob', daily_afit_transfer: 100, date: new Date() }]);
     const call = jest.spyOn(utils, 'hiveDatabaseCall').mockImplementation(async (method, params) => {
-      if (method === 'get_accounts') return [{ created: new Date(Date.now() - age[params[0][0]] * DAY).toISOString().slice(0, 19) }];
+      if (method === 'get_accounts') return [{ name: params[0][0], created: new Date(Date.now() - age[params[0][0]] * DAY).toISOString().slice(0, 19) }];
       return [];
     });
     const c = chain({ txInfo: async () => LANDED('alice') });
@@ -123,14 +123,39 @@ describe('delegations.processAfitMoves', () => {
       db.collection('powering_down_he').__seed([{ _id: new ObjectId(), user: u, daily_afit_transfer: 100, date: new Date() }]);
     }
     const call = jest.spyOn(utils, 'hiveDatabaseCall').mockImplementation(async (method, params) =>
-      (method === 'get_accounts' && params[0][0] === 'alice' ? [{ created: '2020-01-01T00:00:00' }] : []));
+      (method === 'get_accounts' && params[0][0] === 'alice' ? [{ name: 'alice', created: '2020-01-01T00:00:00' }] : []));
     const logs = [];
     jest.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
     const out = await run(chain({ txInfo: async () => LANDED('alice') }), { newAccountCheck: undefined });
     expect(call.mock.calls.filter(([m]) => m === 'get_accounts')).toHaveLength(5);
     expect(out).toMatchObject({ sent: 1, skipped: 4 });
     expect(logs.filter((l) => /^AFIT move for b\d: no such Hive account\. Skip$/.test(l))).toHaveLength(4);
-    expect(logs.some((l) => /account age unreadable/.test(l))).toBe(false);
+    expect(logs.some((l) => /unreadable|found none/.test(l))).toBe(false);
+  });
+
+  test('default wiring: a node that finds no account at all logs one error line, nothing moves', async () => {
+    db.collection('powering_down_he').__seed([{ _id: new ObjectId(), user: 'b1', daily_afit_transfer: 100, date: new Date() }]);
+    jest.spyOn(utils, 'hiveDatabaseCall').mockResolvedValue([]);
+    const logs = [];
+    jest.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+    const c = chain();
+    const out = await run(c, { newAccountCheck: undefined });
+    expect(out).toMatchObject({ sent: 0, skipped: 2 });
+    expect(c.hiveClient.broadcast.send).not.toHaveBeenCalled();
+    expect(db.collection('powering_down_he').__data()).toHaveLength(2);
+    expect(logs.filter((l) => /^error - /.test(l))).toEqual(['error - AFIT move: the Hive node found none of the 2 accounts asked for, no order moved']);
+  });
+
+  test('a "no such account" answer between failed reads does not restart the count of 3', async () => {
+    for (const u of ['b1', 'b2', 'b3', 'b4', 'b5']) {
+      db.collection('powering_down_he').__seed([{ _id: new ObjectId(), user: u, daily_afit_transfer: 100, date: new Date() }]);
+    }
+    const bad = { ok: false, unknown: true };
+    const newAccountCheck = jest.fn(async () => bad)
+      .mockResolvedValueOnce(bad).mockResolvedValueOnce({ ...bad, notFound: true }).mockResolvedValueOnce(bad);
+    const out = await run(chain(), { newAccountCheck });
+    expect(newAccountCheck).toHaveBeenCalledTimes(4); // bad, not found, bad, bad: the last 2 orders are not asked
+    expect(out).toMatchObject({ sent: 0, skipped: 6 });
   });
 
   test('the same order is not sent twice on one day', async () => {

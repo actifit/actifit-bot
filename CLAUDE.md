@@ -544,8 +544,9 @@ A creation time that cannot be read refuses (retryable) and is read again next t
 one is cached in-process (it never changes). Chain reads give up after 15 s; the daily job
 reads through the multi-node client and, after 3 unreadable ages in a row, skips the rest of
 that day's orders without asking (logged `error - AFIT move for ...`). An account the node answers
-does not exist (an empty `get_accounts` list) is refused and skipped too, but counts as an answer,
-not as an unreadable age. `new_account_delay_days`
+does not exist (an empty `get_accounts` list) is refused and skipped too, but leaves the count of
+unreadable ages as it is; when that is the answer for every account asked, the run logs one
+`error - AFIT move: the Hive node found none ...` line. `new_account_delay_days`
 takes a number from 0 to 365 (0 turns it off; anything else means 7). The test config sets 0,
 so route tests never reach the chain.
 While an account is that young and reaches one of those paths, its creator is read from its
