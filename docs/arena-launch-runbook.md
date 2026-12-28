@@ -633,7 +633,7 @@ minutes**.
 
 **A missing `BOT_THREAD` here neither silences the process nor pays anyone.** The
 `else` branch in `delegations.js` calls `runRewards(false, false)` immediately at boot —
-the same entry point the weekly local run uses (§8). It:
+the same entry point a manual weekly run uses (§8). It:
 
 - recomputes today's off-chain AFIT delegator rows via `upsertRewardTransaction`, a
   keyed `replaceOne(upsert)` on `{user, chain, date, reward_activity, orig_account}`, so
@@ -818,11 +818,18 @@ the same env, so `BOT_THREAD` would reach each one and run two tailers and two
 settlement sweeps. (`pm2 scale` is cluster-only and is refused on a fork app, so the
 risk is a config shipping as cluster mode, not someone typing `scale`.)
 
-## 8. The weekly HIVE/HBD rewards run (local, Mondays)
+## 8. The weekly HIVE/HBD rewards file (api2, Mondays)
 
-A recurring manual procedure, not part of launch. Delegator **AFIT** rewards autorun
-daily on api2 under `MAIN`; the **HIVE/HBD** reward figures are produced by hand, once a
-week, from a local machine.
+Delegator **AFIT** rewards autorun daily on api2 under `MAIN`. On Mondays the same 08:00 UTC
+pass also writes the **HIVE/HBD** file, `HIVErewards<YYYY-MM-DD>.json`, in api2's
+`/home/actifit-bot`. **That file is the one paid** (by hand); the owner no longer runs the
+weekly job locally (2026-12-28). On Mondays, do not deploy, roll back or restart api2 from
+shortly before 08:00 UTC until that file has been checked and the owner has taken it: a
+restart around 08:00 can skip the job. To check it: the `delegations` log on api2 shows
+`fileName:HIVErewards<date>.json` and `The file was saved!`, and the file is a JSON list.
+
+A manual run is only a fallback, when api2's 08:00 pass did not run (decided with the owner).
+It goes through the `else` branch, as below; everything after this point is about such a run.
 
 ```
 cd <repo root>                # getConfig() reads ./config.json relative to cwd
