@@ -227,8 +227,8 @@ async function paidInLedger(db, item) {
 		case 'gadget_copy': col = 'user_gadgets'; q = { reward_key: id }; break;
 		case 'delegation_reward':
 			q = { chain: ref.chain, orig_account: ref.orig_account, reward_activity: /^Delegation/, date: dayRange(ref.date) }; break;
-		// the weekly file is paid by hand from the file of a local run: being listed in the file
-		// the bot wrote is not a payment record (the held item carries a note instead, see
+		// the weekly file is paid by hand from api2's file, later: being listed in a file the bot
+		// wrote is not a payment record (the held item carries a note instead, see
 		// delegations.js), so nothing here reads as paid
 		case 'weekly_delegation_reward': return false;
 		// the row of this user, tier and day, in either id format (older rows have ObjectIds)

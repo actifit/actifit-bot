@@ -478,11 +478,11 @@ held if it would really have been paid.
 A reward is never both paid and held (`age_gate.paidInLedger` reads each payout's own record):
 - nothing is held that its payout record shows paid already (`user_gadgets.reward_key`, the
   day's `Delegation` / `Delegation On Behalf` row of that delegator, the day's ad reward row, the
-  day's web reward row). api2 and the local checkout both write `HIVErewards<day>.json`, with
-  different contents, and only the local run's file is paid by hand, so being listed in a file an
-  earlier run wrote is not a payment: such an item is still held, with `note: 'listed by an
-  earlier run in <file> on <day> (host <host>); pay unless the file that was actually PAID (the
-  local run's) contains them'`;
+  day's web reward row). api2 and a local checkout can both write `HIVErewards<day>.json`, with
+  different contents, and only api2's file is paid (by hand; the owner no longer runs the weekly
+  job locally, 2026-12-28), so being listed in a file an earlier run wrote is not a payment: such
+  an item is still held, with `note: 'listed by an earlier run in <file> on <day> (host <host>);
+  pay unless the file that was actually PAID (api2's) contains them'`;
 - a held item owns its payout: while it exists (any status) the automatic run never pays that
   reward (the Sleigh Bell / Spotlight Star copy is not granted, the daily row and the weekly
   file line are left out, the ad reward answers "already rewarded", the web reward is not
@@ -521,10 +521,10 @@ flag. It pays and grants to accounts that are still flagged, and pays the reward
 (daily AFIT, the weekly file, ad and web rewards, and within its lookback the gadget copies,
 Spotlight Star 14 days), leaving the held items marked held. After such a rollback, check
 `age_held_rewards` against each payout's records (`user_gadgets.reward_key`, `token_transactions`,
-the weekly files) by hand before marking anything paid. Do not deploy (or roll back) between the
-two Monday runs (api2 writes the weekly file at 08:00 UTC, then the local `npm run delegate`
-writes the file that is paid), and update the local checkout at the same time as the servers.
-Every push to master deploys, so this also means: do not merge to master between those two runs.
+the weekly files) by hand before marking anything paid. On Mondays, do not deploy (or roll back,
+or restart api2) from shortly before 08:00 UTC, when api2 writes the weekly file that is paid,
+until that file has been checked and the owner has taken it: a restart around 08:00 can skip the
+job. Every push to master deploys, so this also means: do not merge to master in that window.
 
 Lookups: checkHdrs and the routes above use that cache; login always reads the DB fresh. A
 failed lookup refuses (retryable where the route has a retry path).
