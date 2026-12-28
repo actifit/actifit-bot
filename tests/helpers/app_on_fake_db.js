@@ -42,7 +42,8 @@ function bootHiveBuyApp(configExtra = {}) {
 	jest.doMock('web3', () => {
 		const Web3 = jest.fn(() => ({
 			eth: { Contract: jest.fn(() => ({ methods: {} })), accounts: { wallet: { add: jest.fn(), create: jest.fn() } } },
-			utils: { fromWei: jest.fn((v) => v), toWei: jest.fn((v) => v) },
+			// the real address check: app.js validates BSC wallets with it
+			utils: { fromWei: jest.fn((v) => v), toWei: jest.fn((v) => v), isAddress: jest.requireActual('web3').Web3.utils.isAddress },
 		}));
 		Web3.Web3 = Web3;
 		return Web3;

@@ -218,7 +218,14 @@ const afitxBNBLPContract = new web3.eth.Contract(minABI, config.afitxBNBLPTokenB
 // A BSC node that accepts a call and never answers must not hold a request (or a purchase lock)
 // open: such reads give up after this long.
 const BSC_READ_TIMEOUT_MS = 15 * 1000;
-const isBscAddress = (a) => typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a);
+// A BSC address as web3 reads it (a mixed-case one must carry a valid checksum, or web3 throws), with
+// 0x added when it was stored without; null for anything else.
+const bscAddress = (a) => {
+	if (typeof a !== 'string') return null;
+	const s = /^[0-9a-fA-F]{40}$/.test(a.trim()) ? '0x' + a.trim() : a.trim();
+	return /^0x[0-9a-fA-F]{40}$/.test(s) && web3.utils.isAddress(s) ? s : null;
+};
+const isBscChain = (c) => c == null || String(c).toUpperCase() === 'BSC';
 
 
 
@@ -3679,9 +3686,12 @@ app.get('/storeUserWalletAddress', checkHdrs, keyRotationGate, async function (r
 	let username = req.query.user;
 	let wallet = req.query.wallet;
 	let	walletChain = req.query.chain?req.query.chain:"BSC";
-	if (walletChain === 'BSC' && !isBscAddress(wallet)) {
-		res.send({error: 'incorrect address'});
-		return;
+	if (isBscChain(walletChain)) {
+		wallet = bscAddress(wallet);
+		if (!wallet) {
+			res.send({error: 'incorrect address'});
+			return;
+		}
 	}
 	let success = await storeWalletAdd(username, wallet, walletChain);
 	if (success){
@@ -6813,10 +6823,10 @@ const calcRank = async function (req, res){
 	let afitBNBLPBSC = 0;
 	let afitxBNBLPBSC = 0;
 	
-	//check if user has a BSC wallet: only the BSC row (older rows have no chain); an address that is
-	//not a BSC address, or a token whose address is not configured, counts 0 (these never clear)
-	let wallet_entry = await db.collection('user_wallet_address').findOne({user: req.params.user, $or: [{chain: 'BSC'}, {chain: {$exists: false}}]});
-	const bscWallet = wallet_entry && isBscAddress(wallet_entry.wallet) ? wallet_entry.wallet : null;
+	//check if user has a BSC wallet: only a BSC row (older rows have no chain, or null, or 'bsc'); an
+	//address web3 would not accept, or a token whose address is not configured, counts 0 (these never clear)
+	let wallet_entry = await db.collection('user_wallet_address').findOne({user: req.params.user, $or: [{chain: {$in: ['BSC', 'bsc']}}, {chain: null}, {chain: {$exists: false}}]});
+	const bscWallet = wallet_entry ? bscAddress(wallet_entry.wallet) : null;
 	try{
 	if (bscWallet) await afitTransfers.withTimeout((async () => {
 		const reads = [
@@ -6826,7 +6836,7 @@ const calcRank = async function (req, res){
 			[afitxBNBLPContract, config.afitxBNBLPTokenBSC, (v) => { afitxBNBLPBSC = v; }],
 		];
 		for (const [contract, tokenAddress, set] of reads) {
-			if (!isBscAddress(tokenAddress)) continue;
+			if (!bscAddress(tokenAddress)) continue;
 			const result = await contract.methods.balanceOf(bscWallet).call();
 			if (result != null) set(parseFloat(web3.utils.fromWei(result.toString(), 'ether')));
 		}

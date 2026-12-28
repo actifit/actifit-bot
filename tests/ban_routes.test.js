@@ -149,9 +149,13 @@ describe('sessions', () => {
     expect((await store('my wallet')).body).toEqual({ error: 'incorrect address' });
     expect((await store('0x' + 'a'.repeat(39))).body).toEqual({ error: 'incorrect address' });
     expect(mockFake.rows('user_wallet_address')).toHaveLength(0);
-    // a real address goes on to be stored (the fake DB does not report `acknowledged`, so the answer is not checked)
-    expect((await store('0x' + 'aB3'.repeat(13) + 'c')).body).not.toEqual({ error: 'incorrect address' });
-    expect(mockFake.rows('user_wallet_address')).toEqual([expect.objectContaining({ user: 'hank', chain: 'BSC' })]);
+    // a mixed-case address with a wrong checksum (web3 would throw on it)
+    expect((await store('0x' + 'aB3'.repeat(13) + 'c')).body).toEqual({ error: 'incorrect address' });
+    expect(mockFake.rows('user_wallet_address')).toHaveLength(0);
+    // a real address goes on to be stored, with 0x added when it is missing (the fake DB does not
+    // report `acknowledged`, so the answer is not checked)
+    expect((await store('ab3'.repeat(13) + 'c')).body).not.toEqual({ error: 'incorrect address' });
+    expect(mockFake.rows('user_wallet_address')).toEqual([expect.objectContaining({ user: 'hank', chain: 'BSC', wallet: '0x' + 'ab3'.repeat(13) + 'c' })]);
   });
 
   test('settings saved through Keychain keep known keys only', async () => {
