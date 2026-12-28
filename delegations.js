@@ -928,6 +928,12 @@ async function processAfitMoves(testMode, deps = {}){
 				summary.skipped++;
 				continue;
 			}
+			if (movedToday.has(entry.user) || seenUsers.has(entry.user)){
+				console.log('AFIT move for ' + entry.user + ' already processed today. Skip');
+				summary.skipped++;
+				continue;
+			}
+			seenUsers.add(entry.user);
 			// too new, or its creation time unreadable: skipped (the order stays as it is)
 			const age = await accountAge(entry.user);
 			if (!age.ok){
@@ -937,13 +943,6 @@ async function processAfitMoves(testMode, deps = {}){
 				summary.skipped++;
 				continue;
 			}
-			if (movedToday.has(entry.user) || seenUsers.has(entry.user)){
-				console.log('AFIT move for ' + entry.user + ' already processed today. Skip');
-				summary.skipped++;
-				continue;
-			}
-			seenUsers.add(entry.user);
-
 			const amount = afitTransfers.afitAmount(entry.daily_afit_transfer);
 			if (amount === null || amount > limits.maxPerDay){
 				await cancelDailyAFITPowerDown(entry, testMode, 'Your daily move of AFIT to Hive-Engine was cancelled: the amount is not valid (the maximum is ' + limits.maxPerDay + ' AFIT/day). Please set up the move again.');

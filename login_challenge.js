@@ -144,7 +144,7 @@ function createHandlers({ getDb, getAccount, isDeleted, completeLogin, ageGate =
 				return fail(403, 'deleted account', 'Login failed');
 			}
 			const account = await getAccount(username);
-			if (!account || !account.posting) {
+			if (!account || account.name !== username || !account.posting) {
 				return fail(503, 'account lookup failed', 'Please try again shortly.');
 			}
 			if (!verifyPostingSignature(account, loginMessage(username, body.nonce), body.signature)) {

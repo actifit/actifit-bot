@@ -25,6 +25,7 @@ beforeEach(() => {
   mockFake.rows('banned_accounts').push({ user: 'banned.maker', ban_status: 'active', ban_type: 'security_hold' });
   jest.spyOn(ctx.utils, 'hiveDatabaseCall').mockImplementation(async (method, params) => {
     if (method === 'get_accounts') {
+      if (params[0][0] === 'mixed1') return [{ name: 'other', created: '2020-01-01T00:00:00' }];
       const days = chainAge[params[0][0]];
       return days === undefined ? [] : [{ name: params[0][0], created: new Date(Date.now() - days * DAY).toISOString().slice(0, 19) }];
     }
@@ -74,6 +75,13 @@ describe('AFIT move to Hive-Engine', () => {
     mockFake.rows('user_tokens').push({ _id: 'fresh3', user: 'fresh3', tokens: 100 });
     const res = await order('fresh3');
     expect(res.body.error).toMatch(/^New accounts can move AFIT to Hive-Engine from \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$/);
+    expect(mockFake.rows('powering_down_he')).toHaveLength(0);
+  });
+
+  test("another account's row is not taken for the user's: no order", async () => {
+    mockFake.rows('user_tokens').push({ _id: 'mixed1', user: 'mixed1', tokens: 100 });
+    const res = await order('mixed1');
+    expect(res.body.error).toMatch(/try again later/);
     expect(mockFake.rows('powering_down_he')).toHaveLength(0);
   });
 

@@ -17,6 +17,7 @@ const MAX_DAYS = 365;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
 const CHAIN_TIMEOUT_MS = 15 * 1000;
+const CHAIN_START = Date.parse('2016-03-24T00:00:00Z'); // no account is older than the chain
 const REVIEWS = 'new_account_reviews';
 const CREATE_OPS = new Set(['account_create', 'account_create_with_delegation', 'create_claimed_account']);
 
@@ -46,8 +47,10 @@ function chainLookups(call, { timeoutMs = CHAIN_TIMEOUT_MS } = {}) {
 			if (!rows.length) throw Object.assign(new Error('account not found'), { notFound: true }); // the node answered
 			if (!rows[0] || rows[0].name !== user) throw new Error('get_accounts gave another account');
 			const created = rows[0].created;
-			if (typeof created !== 'string' || !created) throw new Error('creation time missing');
-			return /Z$/.test(created) ? created : created + 'Z';
+			if (typeof created !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ?$/.test(created)) throw new Error('creation time missing or malformed');
+			const utc = created.endsWith('Z') ? created : created + 'Z';
+			if (!(Date.parse(utc) >= CHAIN_START)) throw new Error('creation time out of range');
+			return utc;
 		},
 		// the account's first history entries; entry 0 is the op that created it
 		getFirstHistory: (user) => withTimeout(Promise.resolve().then(() => call('get_account_history', [user, 0, 1])), timeoutMs, 'get_account_history'),

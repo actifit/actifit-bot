@@ -3445,18 +3445,12 @@ app.get('/lastSignupClaimed/:user', checkHdrs, keyRotationGate, sameUserParam, a
 /* Earned free-signup links (earned_signups.js): OFF unless config.earned_signups_enabled.
    The session must be the account in the URL; eligibility, cooldown and the atomic claim
    are all decided server-side. */
-/** The Hive account's creation time (chain `created` is UTC without a zone), or throws. */
-async function hiveAccountCreated(user) {
-	const rows = await utils.hiveDatabaseCall('get_accounts', [[user]]);
-	const created = Array.isArray(rows) && rows[0] && rows[0].created;
-	if (typeof created !== 'string' || !created) throw new Error('account not found');
-	return /Z$/.test(created) ? created : created + 'Z';
-}
+const accountLookups = newAccountDelay.chainLookups((method, params) => utils.hiveDatabaseCall(method, params));
 const earnedSignupHandlers = earnedSignups.createHandlers({
 	getDb: () => db,
 	getConfig: () => config,
 	isBlocked: (u) => phishingAccounts.isPhishingAccount(u),
-	getAccountCreated: hiveAccountCreated,
+	getAccountCreated: accountLookups.getAccountCreated,
 	log: (m) => console.log(m),
 });
 // New-account delay (new_account_delay.js): no web rewards and no AFIT move to Hive-Engine
@@ -3464,7 +3458,7 @@ const earnedSignupHandlers = earnedSignups.createHandlers({
 const newAccountCheck = newAccountDelay.createChecker({
 	getDb: () => db,
 	getConfig: () => config,
-	...newAccountDelay.chainLookups((method, params) => utils.hiveDatabaseCall(method, params)),
+	...accountLookups,
 	// the cached ban list (security holds included); unreadable throws, so the account is looked at again
 	isBanned: async (user) => {
 		const ban = await banCheck.status(user);
