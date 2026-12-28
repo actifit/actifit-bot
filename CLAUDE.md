@@ -532,6 +532,23 @@ failed lookup refuses (retryable where the route has a retry path).
 `age_gate_enabled` (default true): only `false` / `"false"` turn every check off;
 `/app/ageSignal` then still answers 200 ok and stores nothing.
 
+## New-account delay (`new_account_delay.js`)
+
+Owner, 2026-12-28. A Hive account younger than `new_account_delay_days` (default 7, from its
+on-chain `created` time, read as UTC) gets no web vote/edit/comment AFIT rewards
+(`rewardActifitTokenWeb`, after the session and ban checks, nothing held), cannot place an AFIT
+move order (`/initiateAFITMoveSE` answers "New accounts can move AFIT to Hive-Engine from
+<date> UTC."), and the daily AFIT move job skips its order (left as it is, like a flagged
+account's). A creation time that cannot be read refuses (retryable) and is read again next
+time; a read one is cached in-process (it never changes). `new_account_delay_days: 0` turns it
+off (the test config does, so route tests never reach the chain).
+While an account is that young and reaches one of those paths, its first history entry is
+read: if it was created by an account with an active ban (security holds included), it is
+listed in `new_account_reviews` `{_id: <account>, user, creator, created_at, listed_at,
+reason: 'created_by_banned', status: 'open'}` (once, first listing kept). It is only listed:
+nothing is held or refused because of it; support reviews the open rows with the owner.
+Tips, the AFIT-for-upvote exchange and the BSC bridge are not delayed (owner's scope).
+
 ## Gemini (AI) — the key lives only here
 
 `ai_proxy.js` serves the apps' AI features (`/ai/chat`, `/ai/workoutPlan`,

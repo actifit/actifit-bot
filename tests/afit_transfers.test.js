@@ -153,6 +153,18 @@ describe('initiateAfitMove', () => {
     expect(rows[0]).toMatchObject({ user: 'alice', daily_afit_transfer: 1000, min_afitx: 7 });
   });
 
+  test('a new account cannot place an order (nothing stored); an unreadable age asks to retry', async () => {
+    const until = new Date('2027-01-04T01:09:21Z');
+    let out = await afitTransfers.initiateAfitMove(deps({ newAccountCheck: async () => ({ ok: false, until }) }), 'alice', { amount: 10 });
+    expect(out).toEqual({ error: 'New accounts can move AFIT to Hive-Engine from 2027-01-04 01:09 UTC.' });
+    out = await afitTransfers.initiateAfitMove(deps({ newAccountCheck: async () => ({ ok: false, unknown: true }) }), 'alice', { amount: 10 });
+    expect(out.error).toMatch(/try again later/);
+    expect(db.collection('powering_down_he').__data()).toHaveLength(0);
+    const check = jest.fn(async () => ({ ok: true }));
+    await expect(afitTransfers.initiateAfitMove(deps({ newAccountCheck: check }), 'alice', { amount: 10 })).resolves.toMatchObject({ status: 'Success' });
+    expect(check).toHaveBeenCalledWith('alice');
+  });
+
   test('a small amount needs no AFITX lookup', async () => {
     const d = deps({ hsc: { findOne: jest.fn(async () => { throw new Error('H-E down'); }) } });
     await expect(afitTransfers.initiateAfitMove(d, 'alice', { amount: 300 })).resolves.toMatchObject({ status: 'Success' });

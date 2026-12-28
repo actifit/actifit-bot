@@ -39,6 +39,7 @@ var arenaJobs = require('./arena_jobs');
 var arenaRoutes = require('./arena_routes');
 var arenaSpotlight = require('./arena_spotlight');
 const earnedSignups = require('./earned_signups');
+const newAccountDelay = require('./new_account_delay');
 var signupWithKeys = require('./signup_with_keys');
 const recaptcha = require('./recaptcha');
 const promoCampaigns = require('./promo_campaigns');
@@ -3432,6 +3433,20 @@ const earnedSignupHandlers = earnedSignups.createHandlers({
 	getAccountCreated: hiveAccountCreated,
 	log: (m) => console.log(m),
 });
+// New-account delay (new_account_delay.js): no web rewards and no AFIT move to Hive-Engine
+// for an account younger than new_account_delay_days (7)
+const newAccountCheck = newAccountDelay.createChecker({
+	getDb: () => db,
+	getConfig: () => config,
+	...newAccountDelay.chainLookups((method, params) => utils.hiveDatabaseCall(method, params)),
+	// the cached ban list (security holds included); unreadable throws, so the account is looked at again
+	isBanned: async (user) => {
+		const ban = await banCheck.status(user);
+		if (!ban) throw new Error('ban list unavailable');
+		return ban.banned;
+	},
+	log: (m) => console.log(m),
+}).check;
 // the session user's own redeemable earned links (checkHdrs ties ?user= to the session)
 app.get('/myFreeSignupLinks/', checkHdrs, keyRotationGate, earnedSignupHandlers.myLinks);
 app.post('/claimFreeSignupAccounts/:user', checkHdrs, keyRotationGate, sameUserParam, earnedSignupHandlers.claimCodes);
@@ -6383,6 +6398,7 @@ app.post('/initiateAFITMoveSE', checkHdrs, modActionRateLimit, keyRotationGate, 
 		const out = await afitTransfers.initiateAfitMove({
 			db, config, hsc, ssc,
 			grabUserTokens: (user) => grabUserTokensFunc(user),
+			newAccountCheck,
 		}, req.user._id, req.body);
 		res.send(out);
 	}catch(err){
@@ -9722,6 +9738,12 @@ const rewardActifitTokenWeb = async function (req, reward_activity) {
 		const ban = await banCheck.status(req.params.user);
 		if (!ban || ban.hold) {
 			console.log('rewardActifitTokenWeb: ' + (ban ? 'security hold' : 'ban list unavailable') + ' for ' + req.params.user);
+			return rewarded;
+		}
+		// no web rewards in an account's first days (an unreadable creation time refuses too)
+		const age = await newAccountCheck(req.params.user);
+		if (!age.ok) {
+			console.log('rewardActifitTokenWeb: ' + (age.unknown ? 'account age unreadable' : 'new account') + ' ' + req.params.user);
 			return rewarded;
 		}
 		// Blockchain verification: confirm the action was performed via the Actifit interface

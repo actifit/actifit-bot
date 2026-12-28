@@ -47,6 +47,7 @@ describe('delegations.processAfitMoves', () => {
   const run = (c, over = {}) => delegations.processAfitMoves(false, Object.assign({
     config: CONFIG, hsc: c.hsc, ssc: null, hiveClient: c.hiveClient,
     sleep: jest.fn(async () => {}), gapMs: 0, resolveOpts: { now: () => 0, attempts: 3 },
+    newAccountCheck: async () => ({ ok: true }),
   }, over));
 
   beforeEach(() => {
@@ -69,6 +70,20 @@ describe('delegations.processAfitMoves', () => {
     const json = JSON.parse(c.hiveClient.broadcast.send.mock.calls[0][0].operations[0][1].json);
     expect(json.contractPayload).toMatchObject({ symbol: 'AFIT', to: 'alice', quantity: '100' });
     expect(db.collection('powering_down_he').__data()[0].last_move_day).toBeDefined();
+  });
+
+  test('a new account (or one whose age cannot be read) is skipped: nothing debited or sent, order kept', async () => {
+    for (const answer of [{ ok: false, until: new Date(Date.now() + 86400000) }, { ok: false, unknown: true }]) {
+      const c = chain({ txInfo: async () => LANDED('alice') });
+      const newAccountCheck = jest.fn(async () => answer);
+      const out = await run(c, { newAccountCheck });
+      expect(newAccountCheck).toHaveBeenCalledWith('alice');
+      expect(out).toMatchObject({ sent: 0, skipped: 1 });
+      expect(c.hiveClient.broadcast.send).not.toHaveBeenCalled();
+      expect(balanceOf('alice')).toBe(1000);
+      expect(db.collection('powering_down_he').__data()).toHaveLength(1);
+      expect(db.collection('powering_down_he').__data()[0].last_move_day).toBeUndefined();
+    }
   });
 
   test('the same order is not sent twice on one day', async () => {

@@ -1,0 +1,155 @@
+/**
+ * new_account_delay.js: the age check, the creator review list, and the message.
+ */
+const nad = require('../new_account_delay');
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.parse('2026-12-28T12:00:00Z');
+const iso = (ms) => new Date(ms).toISOString().slice(0, 19); // chain format, no zone
+
+function fakeDb() {
+	const rows = new Map();
+	return {
+		rows,
+		collection: (name) => ({
+			updateOne: jest.fn(async (q, u) => {
+				expect(name).toBe(nad.REVIEWS);
+				if (rows.has(q._id)) return { upsertedCount: 0 };
+				rows.set(q._id, { _id: q._id, ...u.$setOnInsert });
+				return { upsertedCount: 1 };
+			}),
+		}),
+	};
+}
+
+const created = (user, creator, op = 'account_create') => [[0, { op: [op, { creator, new_account_name: user }] }]];
+
+function checker(over = {}) {
+	const db = fakeDb();
+	const deps = {
+		getDb: () => db,
+		getConfig: () => ({}),
+		getAccountCreated: jest.fn(async () => iso(NOW - 2 * DAY)),
+		getFirstHistory: jest.fn(async (u) => created(u, 'maker')),
+		isBanned: jest.fn(async (u) => u === 'banned.one'),
+		log: jest.fn(),
+		now: () => NOW,
+		...over,
+	};
+	return { db, deps, c: nad.createChecker(deps) };
+}
+const settle = () => new Promise((r) => setImmediate(r));
+
+describe('delayDays', () => {
+	test('7 by default; 0 turns it off; a bad value keeps 7', () => {
+		expect(nad.delayDays({})).toBe(7);
+		expect(nad.delayDays(undefined)).toBe(7);
+		expect(nad.delayDays({ new_account_delay_days: 0 })).toBe(0);
+		expect(nad.delayDays({ new_account_delay_days: '3' })).toBe(3);
+		expect(nad.delayDays({ new_account_delay_days: -1 })).toBe(7);
+		expect(nad.delayDays({ new_account_delay_days: 'x' })).toBe(7);
+		expect(nad.delayDays({ new_account_delay_days: '' })).toBe(7);
+	});
+});
+
+describe('check', () => {
+	test('an account 7 days old or more passes; a younger one is refused until 7 days after creation', async () => {
+		const { c, deps } = checker();
+		deps.getAccountCreated.mockResolvedValueOnce(iso(NOW - 7 * DAY));
+		expect(await c.check('old')).toEqual({ ok: true });
+		const r = await c.check('young');
+		expect(r.ok).toBe(false);
+		expect(r.until.toISOString()).toBe(new Date(NOW + 5 * DAY).toISOString());
+	});
+
+	test('the chain format without a zone is read as UTC', async () => {
+		const { c } = checker({ getAccountCreated: async () => iso(NOW - 7 * DAY + 1000) });
+		expect((await c.check('u')).ok).toBe(false);
+	});
+
+	test('an unreadable creation time refuses (retryable), and is read again next time', async () => {
+		const getAccountCreated = jest.fn().mockRejectedValueOnce(new Error('node down')).mockResolvedValueOnce('not a date').mockResolvedValue(iso(NOW - 30 * DAY));
+		const { c } = checker({ getAccountCreated });
+		expect(await c.check('u')).toEqual({ ok: false, unknown: true });
+		expect(await c.check('u')).toEqual({ ok: false, unknown: true });
+		expect(await c.check('u')).toEqual({ ok: true });
+	});
+
+	test('a creation time is read once per account', async () => {
+		const { c, deps } = checker();
+		await c.check('u');
+		await c.check('u');
+		expect(deps.getAccountCreated).toHaveBeenCalledTimes(1);
+	});
+
+	test('off (0 days): no lookup at all', async () => {
+		const { c, deps } = checker({ getConfig: () => ({ new_account_delay_days: 0 }) });
+		expect(await c.check('u')).toEqual({ ok: true });
+		expect(deps.getAccountCreated).not.toHaveBeenCalled();
+		expect(deps.getFirstHistory).not.toHaveBeenCalled();
+	});
+});
+
+describe('accounts created by a banned account are listed for review', () => {
+	test('a young account made by a banned account is listed once, with its creator', async () => {
+		const { c, db, deps } = checker({ getFirstHistory: jest.fn(async (u) => created(u, 'banned.one', 'create_claimed_account')) });
+		expect((await c.check('kid1')).ok).toBe(false);
+		await settle();
+		expect(db.rows.get('kid1')).toMatchObject({ user: 'kid1', creator: 'banned.one', reason: 'created_by_banned', status: 'open',
+			created_at: new Date(Date.parse(iso(NOW - 2 * DAY) + 'Z')) });
+		await c.check('kid1');
+		await settle();
+		expect(deps.getFirstHistory).toHaveBeenCalledTimes(1);
+	});
+
+	test('an account made by anyone else is not listed', async () => {
+		const { c, db } = checker();
+		await c.check('kid2');
+		await settle();
+		expect(db.rows.size).toBe(0);
+	});
+
+	test('an old account is never looked at', async () => {
+		const { c, deps } = checker({ getAccountCreated: async () => iso(NOW - 90 * DAY) });
+		await c.check('old');
+		await settle();
+		expect(deps.getFirstHistory).not.toHaveBeenCalled();
+	});
+
+	test('a failed history read does not change the answer and is tried again next time', async () => {
+		const getFirstHistory = jest.fn().mockRejectedValueOnce(new Error('node down')).mockImplementation(async (u) => created(u, 'banned.one'));
+		const { c, db } = checker({ getFirstHistory });
+		expect((await c.check('kid3')).ok).toBe(false);
+		await settle();
+		expect(db.rows.size).toBe(0);
+		await c.check('kid3');
+		await settle();
+		expect(db.rows.get('kid3')).toMatchObject({ creator: 'banned.one' });
+	});
+
+	test('creatorFrom reads only a creation op for that account', () => {
+		expect(nad.creatorFrom(created('a', 'm'), 'a')).toBe('m');
+		expect(nad.creatorFrom(created('a', 'm', 'account_create_with_delegation'), 'a')).toBe('m');
+		expect(nad.creatorFrom(created('other', 'm'), 'a')).toBeNull();
+		expect(nad.creatorFrom([[0, { op: ['transfer', { from: 'm', to: 'a' }] }]], 'a')).toBeNull();
+		expect(nad.creatorFrom(null, 'a')).toBeNull();
+	});
+});
+
+describe('chainLookups', () => {
+	test('reads get_accounts and the first history entries', async () => {
+		const call = jest.fn(async (m) => (m === 'get_accounts' ? [{ created: '2026-12-28T01:09:21' }] : created('a', 'm')));
+		const l = nad.chainLookups(call);
+		expect(await l.getAccountCreated('a')).toBe('2026-12-28T01:09:21Z');
+		expect(call).toHaveBeenCalledWith('get_accounts', [['a']]);
+		await l.getFirstHistory('a');
+		expect(call).toHaveBeenCalledWith('get_account_history', ['a', 0, 1]);
+		await expect(nad.chainLookups(async () => []).getAccountCreated('x')).rejects.toThrow(/not found/);
+	});
+});
+
+test('refusalMessage names the UTC time, or asks to retry', () => {
+	expect(nad.refusalMessage({ ok: false, until: new Date('2027-01-04T01:09:21Z') }, 'move AFIT to Hive-Engine'))
+		.toBe('New accounts can move AFIT to Hive-Engine from 2027-01-04 01:09 UTC.');
+	expect(nad.refusalMessage({ ok: false, unknown: true }, 'x')).toMatch(/try again later/);
+});

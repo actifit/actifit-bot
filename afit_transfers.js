@@ -13,6 +13,7 @@
 
 const dhive = require('@hiveio/dhive');
 const afitBalance = require('./afit_balance');
+const newAccountDelay = require('./new_account_delay');
 
 // Off-chain AFIT balances are kept to 3 decimals.
 const AFIT_DECIMALS = 3;
@@ -203,7 +204,8 @@ async function tipAccount(deps, user, body) {
  * POST /initiateAFITMoveSE: record (or replace) the logged-in user's standing daily order
  * to move AFIT to Hive-Engine. Nothing is moved here; the daily job does that.
  *
- * deps: { db, config, hsc, ssc, grabUserTokens(user) -> {tokens} }
+ * deps: { db, config, hsc, ssc, grabUserTokens(user) -> {tokens}, newAccountCheck(user) (optional,
+ *         new_account_delay's check) }
  */
 async function initiateAfitMove(deps, user, body) {
 	const { db, config } = deps;
@@ -218,6 +220,10 @@ async function initiateAfitMove(deps, user, body) {
 
 	if (await db.collection('banned_accounts').findOne({ user, ban_status: 'active' })) {
 		return { error: 'You cannot move AFIT as your account is banned' };
+	}
+	if (deps.newAccountCheck) {
+		const age = await deps.newAccountCheck(user);
+		if (!age.ok) return { error: newAccountDelay.refusalMessage(age, 'move AFIT to Hive-Engine') };
 	}
 	if (amount > limits.maxPerDay) {
 		return { error: 'You cannot transfer more than ' + limits.maxPerDay + ' AFIT / day' };
