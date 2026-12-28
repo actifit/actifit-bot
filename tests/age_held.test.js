@@ -542,7 +542,7 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			const [[it, pay]] = ledgerCasesForScripts();
 			await ag.holdReward(db, it);
 			await ag.holdReward(db, { id: 'weekly_reward:HIVE:2026-12-21:kid:HIVE', user: 'kid', kind: 'weekly_delegation_reward', amount: 2, currency: 'HIVE',
-				ref: { chain: 'HIVE', date: '2026-12-21', orig_account: 'kid' }, note: 'listed by an earlier run in HIVErewards2026-12-21.json on 2026-12-21 (host h1); pay unless the file that was actually PAID (the local run\'s) contains them' });
+				ref: { chain: 'HIVE', date: '2026-12-21', orig_account: 'kid' }, note: 'listed by an earlier run in HIVErewards2026-12-21.json on 2026-12-21 (host h1); pay unless the file that was actually PAID (api2\'s) contains them' });
 			let p = out();
 			await ageHeld.run(db, ['kid'], p);
 			expect(p.lines.join('\n')).not.toMatch(/ALREADY PAID/);

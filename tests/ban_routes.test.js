@@ -6,11 +6,11 @@
 
 const { ObjectId } = require('mongodb');
 const jwt = require('jsonwebtoken');
-const { bootHiveBuyApp, seedPayment } = require('./helpers/app_on_fake_db');
+const { bootHiveBuyApp, seedPayment, seedAfitBuy } = require('./helpers/app_on_fake_db');
 const { hashToken } = require('../session_token');
 
 const GADGET_ACCOUNT = 'gadget.payee';
-const ctx = bootHiveBuyApp({ gadget_buy_account: GADGET_ACCOUNT });
+const ctx = bootHiveBuyApp({ gadget_buy_account: GADGET_ACCOUNT, actifitWebVoteToken: 'vote-secret' });
 const mockFake = ctx.fake;
 const request = require('supertest');
 const TEST_CONFIG = JSON.parse(jest.requireActual('fs').readFileSync(require('path').join(__dirname, 'test-config.json'), 'utf8'));
@@ -76,6 +76,7 @@ test('a banned account cannot switch a gadget on (before its transaction is used
 
 test('a banned account\'s AFIT gadget buy is refused before the trx is used', async () => {
   ban('alice');
+  seedAfitBuy(mockFake, 'af1', 'alice', P1);
   expect((await get(`/buyGadget/alice/${P1}/1/af1/HIVE`)).body).toEqual({ error: 'This account cannot buy or use gadgets', reason: 'banned' });
   expect(mockFake.rows('consumed_tx')).toHaveLength(0);
   expect(gadgetsOf('alice')).toHaveLength(0);
@@ -134,13 +135,27 @@ describe('sessions', () => {
     const votes = jest.spyOn(ctx.utils, 'countActifitVotesToday').mockResolvedValue(0);
     jest.spyOn(ctx.utils, 'hiveAccountExists').mockResolvedValue(true);
     ban('held', { ban_type: 'security_hold' });
-    const held = await get('/rewardActifitWebVote/held?url=x', sessionFor('held'));
+    const held = await get('/rewardActifitWebVote/held?url=x&web_vote_token=vote-secret', sessionFor('held'));
     expect(held.body).toMatchObject({ rewarded: false });
     expect(votes).not.toHaveBeenCalled();
-    await get('/rewardActifitWebVote/frank?url=x', sessionFor('frank'));
+    await get('/rewardActifitWebVote/frank?url=x&web_vote_token=vote-secret', sessionFor('frank'));
     expect(votes).toHaveBeenCalledWith('frank');
     expect(mockFake.rows('token_transactions')).toHaveLength(0);
     votes.mockRestore();
+  });
+
+  test('a BSC wallet must be a BSC address to be stored', async () => {
+    const store = (wallet) => get('/storeUserWalletAddress?user=hank&wallet=' + encodeURIComponent(wallet), sessionFor('hank'));
+    expect((await store('my wallet')).body).toEqual({ error: 'incorrect address' });
+    expect((await store('0x' + 'a'.repeat(39))).body).toEqual({ error: 'incorrect address' });
+    expect(mockFake.rows('user_wallet_address')).toHaveLength(0);
+    // a mixed-case address with a wrong checksum (web3 would throw on it)
+    expect((await store('0x' + 'aB3'.repeat(13) + 'c')).body).toEqual({ error: 'incorrect address' });
+    expect(mockFake.rows('user_wallet_address')).toHaveLength(0);
+    // a real address goes on to be stored, with 0x added when it is missing (the fake DB does not
+    // report `acknowledged`, so the answer is not checked)
+    expect((await store('ab3'.repeat(13) + 'c')).body).not.toEqual({ error: 'incorrect address' });
+    expect(mockFake.rows('user_wallet_address')).toEqual([expect.objectContaining({ user: 'hank', chain: 'BSC', wallet: '0x' + 'ab3'.repeat(13) + 'c' })]);
   });
 
   test('settings saved through Keychain keep known keys only', async () => {

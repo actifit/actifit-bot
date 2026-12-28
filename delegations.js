@@ -6,6 +6,7 @@ const afitBalance = require('./afit_balance')
 const afitTransfers = require('./afit_transfers')
 const mail = require('./mail')
 const ageGate = require('./age_gate')
+const newAccountDelay = require('./new_account_delay')
 
 const config = utils.getConfig()
 
@@ -876,6 +877,22 @@ async function processAfitMoves(testMode, deps = {}){
 		const poweringDown = await db.collection('powering_down_he').find().toArray();
 		const banned = new Set((await db.collection('banned_accounts').find({ban_status:"active"}).toArray()).map((b) => b.user));
 		const ageRestricted = await ageRestrictedSet();
+		// new-account delay: an account younger than new_account_delay_days moves nothing yet. The
+		// ages are read through the multi-node client, each read given up after 15 s; after 3
+		// unreadable in a row the rest of today's orders are skipped without asking (kept as they are).
+		const newAccountCheck = deps.newAccountCheck || newAccountDelay.createChecker({
+			getDb: () => db,
+			getConfig: () => cfg,
+			...newAccountDelay.chainLookups((method, params) => utils.hiveDatabaseCall(method, params)),
+			isBanned: async (user) => banned.has(user),
+		}).check;
+		let ageUnreadableInARow = 0;
+		const accountAge = async (user) => {
+			if (ageUnreadableInARow >= 3) return { ok: false, unknown: true };
+			const r = await newAccountCheck(user);
+			ageUnreadableInARow = r.unknown ? ageUnreadableInARow + 1 : 0;
+			return r;
+		};
 		const today = moment().utc().format('YYYY-MM-DD');
 		const winStart = moment().utc().startOf('date').toDate();
 		const expiryCutoff = moment(winStart).subtract(cfg.afit_powerdown_days || 7, 'days').toDate();
@@ -903,6 +920,14 @@ async function processAfitMoves(testMode, deps = {}){
 			// age assurance (18+): skipped (the order stays as it is), no name logged
 			if (ageRestricted.has(ageGate.accountKey(entry.user))){
 				console.log('AFIT move: age-restricted account. Skip');
+				summary.skipped++;
+				continue;
+			}
+			// too new, or its creation time unreadable: skipped (the order stays as it is)
+			const age = await accountAge(entry.user);
+			if (!age.ok){
+				console.log(age.unknown ? 'error - AFIT move for ' + entry.user + ': account age unreadable. Skip'
+					: 'AFIT move for ' + entry.user + ': new account, moves from ' + age.until.toISOString() + '. Skip');
 				summary.skipped++;
 				continue;
 			}
@@ -1896,15 +1921,15 @@ async function processSteemRewards (chain, history_limit, nodeLink, dbDelegLink,
     if (payable.length < weeklyAge.kept.length) console.log('weekly file: left out ' + (weeklyAge.kept.length - payable.length) + ' delegator(s) with a held item')
     // held: the flagged ones, and a delegator left out with only one currency held (the other is held too)
     const toHold = weeklyAge.left.concat(weeklyAge.kept.filter((o) => heldHive(o) !== heldHbd(o)))
-    // listed in a weekly file an earlier run wrote this week is not a payment (api2 and the local
-    // checkout both write one; only the local run's file is paid by hand): the held item says so
+    // listed in a weekly file an earlier run wrote this week is not a payment (api2 and a local
+    // checkout can both write one; only api2's file is paid, by hand): the held item says so
     const listedRows = toHold.length ? await db.collection(ageGate.WEEKLY_PAYEES).find({ _id: { $in: toHold.map((o) => ageGate.weeklyPayeeId(chain, fileDay, o.user)) } }).toArray() : []
     const listedBy = new Map(listedRows.map((r) => [r.orig_account, r]))
     for (const o of toHold) {
       const payee = altOf(o.user) || o.user
       const listedRow = listedBy.get(o.user)
       const note = listedRow ? 'listed by an earlier run in ' + listedRow.file + ' on ' + String(listedRow.listed_at).slice(0, 10)
-        + ' (host ' + (listedRow.host || 'unknown') + '); pay unless the file that was actually PAID (the local run\'s) contains them' : null
+        + ' (host ' + (listedRow.host || 'unknown') + '); pay unless the file that was actually PAID (api2\'s) contains them' : null
       const items = [['HIVE', rewardPerSteem], ['HBD', rewardPerSBD]].map(([currency, perHp]) => Object.assign({
         id: weeklyHeldId(o.user, currency), user: payee, kind: 'weekly_delegation_reward',
         amount: +(o.totalSteem * perHp).toFixed(3), currency, ref: { chain, date: fileDay, orig_account: o.user } }, note ? { note } : {}))

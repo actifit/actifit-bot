@@ -4,6 +4,7 @@
  * rewards and the admin-secret gates. Chain checks are stubbed on utils.
  */
 
+const { seedSignedBuy } = require('../helpers/signed_buy');
 const path = require('path');
 
 const MONGO_URI = process.env.MONGO_TEST_URI;
@@ -24,7 +25,7 @@ for (const m of ['node:fs', 'fs']) {
 					hive_engine_trans_acct_his: 'https://history.example.invalid/accountHistory',
 					hive_engine_actifit_he: WALLET, steem_engine_actifit_se: WALLET,
 					workoutGenerationFeesAFIT: 5,
-					actifitWebVoteToken: 'vote-token', actifitWebEditRewardAmount: 2,
+					actifitWebVoteToken: 'vote-token', actifitWebEditRewardAmount: 2, gadget_buy_account: 'gadget.payee',
 					max_afit_steem_upvotes_per_session: 2,
 				});
 				return JSON.stringify(cfg);
@@ -98,13 +99,22 @@ const pub = (k) => k.createPublic().toString();
 	});
 	beforeEach(async () => {
 		logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-		for (const c of ['user_tokens', 'token_transactions', 'user_gadgets', 'products', 'request_locks', 'exchange_afit_steem', 'banned_accounts']) {
+		for (const c of ['user_tokens', 'token_transactions', 'user_gadgets', 'products', 'request_locks', 'exchange_afit_steem', 'banned_accounts', 'verified_tx']) {
 			await db.collection(c).deleteMany({});
 		}
 		utils.verifyGadgetTransaction = jest.fn(async () => true);
 		utils.verifyWorkoutTransaction = jest.fn(async () => true);
 	});
 	afterEach(() => logSpy.mockRestore());
+	// a gadget buy, with its signed transaction stored first (the routes look it up before any lock)
+	const getBuy = (url) => {
+		const headers = {};
+		const t = {
+			set(k, v) { Object.assign(headers, typeof k === 'object' ? k : { [k]: v }); return t; },
+			then(ok, bad) { return seedSignedBuy(db, url, 'gadget.payee').then(() => request(app).get(url).set(headers)).then(ok, bad); },
+		};
+		return t;
+	};
 
 	test('startup does NOT build the ledger indexes; without them a deposit still credits once', async () => {
 		expect(token).toBeTruthy();
@@ -129,7 +139,7 @@ const pub = (k) => k.createPublic().toString();
 			price: [{ price: 100, currency: 'AFIT', actifit_percent_cut: 10 }],
 			benefits: { time_span: 7, time_unit: 'days' },
 		}, over);
-		const buy = (user, id, trx) => request(app).get('/buyGadget/' + user + '/' + id + '/1/' + trx + '/HIVE').set('X-Forwarded-For', ip());
+		const buy = (user, id, trx) => getBuy('/buyGadget/' + user + '/' + id + '/1/' + trx + '/HIVE').set('X-Forwarded-For', ip());
 
 		test('two concurrent buys with balance for one: exactly one succeeds, the other is refused', async () => {
 			const p = gadget();
@@ -175,7 +185,7 @@ const pub = (k) => k.createPublic().toString();
 			const p2 = gadget({ price: [{ price: 60, currency: 'AFIT' }] });
 			await db.collection('products').insertMany([p1, p2]);
 			await setBal('alice', 90);
-			const multi = (trx) => request(app).get('/buyMultiGadget/alice/' + p1._id + '-' + p2._id + '/1/' + trx + '/HIVE').set('X-Forwarded-For', ip());
+			const multi = (trx) => getBuy('/buyMultiGadget/alice/' + p1._id + '-' + p2._id + '/1/' + trx + '/HIVE').set('X-Forwarded-For', ip());
 			expect((await multi('trxM1')).body).toEqual({ error: 'Account does not have enough AFIT funds' });
 			expect(await bal('alice')).toBe(90);
 			expect(await ledger({ user: 'alice' })).toHaveLength(0);
@@ -195,7 +205,7 @@ const pub = (k) => k.createPublic().toString();
 			await db.collection('user_gadgets').createIndex({ gadget: 1 }, { unique: true, name: 'test_fail_item2' });
 			await db.collection('user_gadgets').insertOne({ user: 'someone-else', gadget: p2._id });
 			try {
-				const r = await request(app).get('/buyMultiGadget/alice/' + p1._id + '-' + p2._id + '-' + p3._id + '/1/trxP/HIVE').set('X-Forwarded-For', ip());
+				const r = await getBuy('/buyMultiGadget/alice/' + p1._id + '-' + p2._id + '-' + p3._id + '/1/trxP/HIVE').set('X-Forwarded-For', ip());
 				expect(r.body).toEqual({ error: 'Error performing buy action. DB storing issue', delivered: [String(p1._id)] });
 				expect(await bal('alice')).toBe(90); // only item 1 charged
 				const rows = await ledger({ user: 'alice' });
@@ -225,7 +235,7 @@ const pub = (k) => k.createPublic().toString();
 				return realUpdateOne.call(this, filter, update, ...rest);
 			});
 			try {
-				const r = await request(app).get('/buyMultiGadget/alice/' + p1._id + '-' + p2._id + '-' + p3._id + '/1/trxStock/HIVE').set('X-Forwarded-For', ip());
+				const r = await getBuy('/buyMultiGadget/alice/' + p1._id + '-' + p2._id + '-' + p3._id + '/1/trxStock/HIVE').set('X-Forwarded-For', ip());
 				expect(r.body).toEqual({ error: 'Error performing buy action' });
 			} finally {
 				spy.mockRestore();
@@ -285,7 +295,7 @@ const pub = (k) => k.createPublic().toString();
 				const one = gadget({ count: 1, price: [{ price: 10, currency: 'AFIT' }] });
 				await db.collection('products').insertMany([none, one]);
 				await refused(none, 'trxR6', /sold out/, 'sold_out');
-				const r = await request(app).get('/buyMultiGadget/alice/' + one._id + '-' + one._id + '/1/trxR7/HIVE').set('X-Forwarded-For', ip());
+				const r = await getBuy('/buyMultiGadget/alice/' + one._id + '-' + one._id + '/1/trxR7/HIVE').set('X-Forwarded-For', ip());
 				expect(r.body.reason).toBe('sold_out');
 				expect(await bal('alice')).toBe(500);
 				expect((await db.collection('products').findOne({ _id: one._id })).count).toBe(1);
@@ -296,7 +306,7 @@ const pub = (k) => k.createPublic().toString();
 				await db.collection('products').insertOne(p);
 				await db.collection('user_gadgets').insertOne({ user: 'alice', gadget: p._id, status: 'consumed' });
 				await setBal('alice', 500);
-				const r = await request(app).get('/buyMultiGadget/alice/' + p._id + '-' + p._id + '/1/trxR8/HIVE').set('X-Forwarded-For', ip());
+				const r = await getBuy('/buyMultiGadget/alice/' + p._id + '-' + p._id + '/1/trxR8/HIVE').set('X-Forwarded-For', ip());
 				expect(r.body.reason).toBe('max_per_user');
 				expect((await buy('alice', p._id, 'trxR9')).body.status).toBe('Success');
 				await refused(p, 'trxR10', /maximum/, 'max_per_user', 490);
@@ -384,7 +394,7 @@ const pub = (k) => k.createPublic().toString();
 				await db.collection('user_gadgets').createIndex({ gadget: 1 }, { unique: true, name: 'test_fail_p2' });
 				await db.collection('user_gadgets').insertOne({ user: 'someone-else', gadget: p2._id });
 				try {
-					const r = await request(app).get('/buyMultiGadget/alice/' + p1._id + '-' + p2._id + '/1/trxR14/HIVE').set('X-Forwarded-For', ip());
+					const r = await getBuy('/buyMultiGadget/alice/' + p1._id + '-' + p2._id + '/1/trxR14/HIVE').set('X-Forwarded-For', ip());
 					expect(r.body.delivered).toEqual([String(p1._id)]);
 				} finally {
 					await db.collection('user_gadgets').dropIndex('test_fail_p2');
@@ -593,7 +603,7 @@ const pub = (k) => k.createPublic().toString();
 				['multi', (ids, trx) => '/buyMultiGadgetHive/alice/' + ids.join('-') + '/1/' + trx + '/HIVE'],
 			])('%s HIVE buy: the same purchase rules; a refused order that was paid is recorded for a refund; a product without a count stays unlimited; the purchase badge is given', async (kind, url) => {
 				const DAY = 24 * 3600 * 1000;
-				const buyHive = (ids, trx) => request(app).get(url(ids, trx)).set('X-Forwarded-For', ip());
+				const buyHive = (ids, trx) => getBuy(url(ids, trx)).set('X-Forwarded-For', ip());
 				const soon = gadget({ name: 'Soon', sale_start: new Date(Date.now() + DAY).toISOString() });
 				const free = gadget({ name: 'Free', count: null, grants_badge: 'yule_log_2026' });
 				await db.collection('products').insertMany([soon, free]);
@@ -620,7 +630,7 @@ const pub = (k) => k.createPublic().toString();
 				['single', (ids, trx) => '/buyGadgetHive/alice/' + ids[0] + '/1/' + trx + '/HIVE'],
 				['multi', (ids, trx) => '/buyMultiGadgetHive/alice/' + ids.join('-') + '/1/' + trx + '/HIVE'],
 			])('%s HIVE buy: a temporary lookup failure answers before the payment is used, so it can be retried; refused orders stay out of /gadgetPurchaseTrx', async (kind, url) => {
-				const buyHive = (ids, trx) => request(app).get(url(ids, trx)).set('X-Forwarded-For', ip());
+				const buyHive = (ids, trx) => getBuy(url(ids, trx)).set('X-Forwarded-For', ip());
 				const arenaSpotlight = require('../../arena_spotlight');
 				const loose = gadget({ name: 'Gated', requirements: [{ item: 'Arena Challenge', level: 1, count: 1 }], arena_requirement: { challenge_id: 'def_x' } });
 				await db.collection('challenges').insertOne({ id: 'def_x', scoring: { metric: 'steps' } });
@@ -744,7 +754,7 @@ const pub = (k) => k.createPublic().toString();
 			await db.collection('user_gadgets').insertOne({ user: 'someone-else', gadget: p2._id });
 			const restore = jest.spyOn(afitBalance, 'restoreAfit').mockImplementation(impl);
 			try {
-				const r = await request(app).get('/buyMultiGadget/alice/' + p1._id + '-' + p2._id + '-' + p3._id + '/1/trxBoom/HIVE').set('X-Forwarded-For', ip());
+				const r = await getBuy('/buyMultiGadget/alice/' + p1._id + '-' + p2._id + '-' + p3._id + '/1/trxBoom/HIVE').set('X-Forwarded-For', ip());
 				expect(r.body).toEqual({
 					error: expect.stringMatching(/^Error performing buy action\. DB storing issue\. .*could not be returned yet; please contact support\.$/),
 					delivered: [String(p1._id)],

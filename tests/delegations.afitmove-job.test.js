@@ -47,6 +47,7 @@ describe('delegations.processAfitMoves', () => {
   const run = (c, over = {}) => delegations.processAfitMoves(false, Object.assign({
     config: CONFIG, hsc: c.hsc, ssc: null, hiveClient: c.hiveClient,
     sleep: jest.fn(async () => {}), gapMs: 0, resolveOpts: { now: () => 0, attempts: 3 },
+    newAccountCheck: async () => ({ ok: true }),
   }, over));
 
   beforeEach(() => {
@@ -69,6 +70,51 @@ describe('delegations.processAfitMoves', () => {
     const json = JSON.parse(c.hiveClient.broadcast.send.mock.calls[0][0].operations[0][1].json);
     expect(json.contractPayload).toMatchObject({ symbol: 'AFIT', to: 'alice', quantity: '100' });
     expect(db.collection('powering_down_he').__data()[0].last_move_day).toBeDefined();
+  });
+
+  test('a new account (or one whose age cannot be read) is skipped: nothing debited or sent, order kept', async () => {
+    for (const answer of [{ ok: false, until: new Date(Date.now() + 86400000) }, { ok: false, unknown: true }]) {
+      const c = chain({ txInfo: async () => LANDED('alice') });
+      const newAccountCheck = jest.fn(async () => answer);
+      const out = await run(c, { newAccountCheck });
+      expect(newAccountCheck).toHaveBeenCalledWith('alice');
+      expect(out).toMatchObject({ sent: 0, skipped: 1 });
+      expect(c.hiveClient.broadcast.send).not.toHaveBeenCalled();
+      expect(balanceOf('alice')).toBe(1000);
+      expect(db.collection('powering_down_he').__data()).toHaveLength(1);
+      expect(db.collection('powering_down_he').__data()[0].last_move_day).toBeUndefined();
+    }
+  });
+
+  test('default wiring (no injected check): a young account is skipped, an old one moves; ages via the multi-node call', async () => {
+    const DAY = 86400000;
+    const age = { alice: 30, bob: 2 };
+    db.collection('user_tokens').__seed([{ _id: 'bob', user: 'bob', tokens: 1000 }]);
+    db.collection('powering_down_he').__seed([{ _id: new ObjectId(), user: 'bob', daily_afit_transfer: 100, date: new Date() }]);
+    const call = jest.spyOn(utils, 'hiveDatabaseCall').mockImplementation(async (method, params) => {
+      if (method === 'get_accounts') return [{ created: new Date(Date.now() - age[params[0][0]] * DAY).toISOString().slice(0, 19) }];
+      return [];
+    });
+    const c = chain({ txInfo: async () => LANDED('alice') });
+    const out = await run(c, { newAccountCheck: undefined });
+    expect(call).toHaveBeenCalledWith('get_accounts', [['bob']]);
+    expect(out).toMatchObject({ sent: 1, skipped: 1 });
+    expect(balanceOf('alice')).toBe(900);
+    expect(balanceOf('bob')).toBe(1000);
+  });
+
+  test('default wiring: after 3 unreadable ages in a row the rest are skipped without asking', async () => {
+    for (const u of ['b1', 'b2', 'b3', 'b4']) {
+      db.collection('user_tokens').__seed([{ _id: u, user: u, tokens: 1000 }]);
+      db.collection('powering_down_he').__seed([{ _id: new ObjectId(), user: u, daily_afit_transfer: 100, date: new Date() }]);
+    }
+    const call = jest.spyOn(utils, 'hiveDatabaseCall').mockRejectedValue(new Error('node down'));
+    const logs = [];
+    jest.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+    const out = await run(chain(), { newAccountCheck: undefined });
+    expect(call.mock.calls.filter(([m]) => m === 'get_accounts')).toHaveLength(3);
+    expect(out).toMatchObject({ sent: 0, skipped: 5 });
+    expect(logs.filter((l) => /^error - AFIT move for .*: account age unreadable/.test(l))).toHaveLength(5);
   });
 
   test('the same order is not sent twice on one day', async () => {

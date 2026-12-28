@@ -17,7 +17,7 @@ for (const m of ['node:fs', 'fs']) {
 			readFileSync: jest.fn((p, o) => {
 				if (path.basename(p) !== 'config.json') return actual.readFileSync(p, o);
 				const cfg = JSON.parse(actual.readFileSync(path.join(__dirname, '../test-config.json'), 'utf8'));
-				Object.assign(cfg, { mongo_uri: MONGO_URI, mongo_local: MONGO_URI, db_name: DB_NAME });
+				Object.assign(cfg, { mongo_uri: MONGO_URI, mongo_local: MONGO_URI, db_name: DB_NAME, actifitWebVoteToken: 'vote-token' });
 				return JSON.stringify(cfg);
 			}),
 		};
@@ -157,13 +157,13 @@ const upd = (ts, keys, block) => [0, Object.assign({ timestamp: ts, op: ['accoun
 		const logs = [];
 		const spy = jest.spyOn(console, 'log').mockImplementation((...a) => { logs.push(a.join(' ')); });
 		try {
-			await request(app).get('/rewardActifitWebVote/rewarduser?url=x').set('x-acti-token', expired);
+			await request(app).get('/rewardActifitWebVote/rewarduser?url=x&web_vote_token=vote-token').set('x-acti-token', expired);
 			expect(logs).toContain('rewardActifitTokenWeb: invalid or expired session for user rewarduser');
 			// a valid session gets past the token check
 			chain.alice = acct([OLD]);
 			const login = await request(app).post('/loginAuth').send({ username: 'alice', ppkey: OLD.toString() });
 			logs.length = 0;
-			await request(app).get('/rewardActifitWebVote/alice?url=x').set('x-acti-token', login.body.token);
+			await request(app).get('/rewardActifitWebVote/alice?url=x&web_vote_token=vote-token').set('x-acti-token', login.body.token);
 			expect(logs.some((l) => l.startsWith('rewardActifitTokenWeb: invalid'))).toBe(false);
 			// it went on to the next check (vote count), proving the token was accepted
 			expect(logs.some((l) => l.startsWith('rewardActifitTokenWeb: insufficient actifit_vote ops for alice'))).toBe(true);

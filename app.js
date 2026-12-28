@@ -27,6 +27,7 @@ const badgeClaims = require('./badge_claims');
 const threespeakUpload = require('./threespeak_upload');
 const aiProxy = require('./ai_proxy');
 const afitTransfers = require('./afit_transfers');
+const signedTx = require('./signed_tx');
 const { pricingAfitHivePrice } = require('./afit_price_floor');
 // Challenge Engine (Arena) — load-safe modules (no config/Firebase at require).
 var arena = require('./arena');
@@ -39,6 +40,7 @@ var arenaJobs = require('./arena_jobs');
 var arenaRoutes = require('./arena_routes');
 var arenaSpotlight = require('./arena_spotlight');
 const earnedSignups = require('./earned_signups');
+const newAccountDelay = require('./new_account_delay');
 var signupWithKeys = require('./signup_with_keys');
 const recaptcha = require('./recaptcha');
 const promoCampaigns = require('./promo_campaigns');
@@ -153,6 +155,18 @@ const clientIpKey = function (req) {
 	return ipKeyGenerator(req.ip);
 };
 
+// For a route guarded by a shared secret: wrong secrets are limited per IP (20 per 15 minutes,
+// then 429 with a JSON body). A request with the right secret is never counted or blocked, so this
+// only slows guessing down; the secrets themselves must be long and random.
+// `provided(req)` reads what was sent, `expected()` the configured secret.
+function wrongSecretLimit(provided, expected) {
+	return rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey,
+		message: { error: 'Too many attempts, please try again later' },
+		skip: (req) => adminSecretOk(provided(req), expected()) });
+}
+// every route that takes config.admin_ops_token shares one count per IP
+const adminOpsLimit = wrongSecretLimit((req) => adminOpsTokenProvided(req), () => config.admin_ops_token);
+
 let ObjectId = require('mongodb').ObjectId;
 
 const axios = require("axios");
@@ -201,6 +215,18 @@ const afitContract = new web3.eth.Contract(minABI, config.afitTokenBSC);
 const afitxContract = new web3.eth.Contract(minABI, config.afitxTokenBSC);
 const afitBNBLPContract = new web3.eth.Contract(minABI, config.afitBNBLPTokenBSC);
 const afitxBNBLPContract = new web3.eth.Contract(minABI, config.afitxBNBLPTokenBSC);
+
+// A BSC node that accepts a call and never answers must not hold a request (or a purchase lock)
+// open: such reads give up after this long.
+const BSC_READ_TIMEOUT_MS = 15 * 1000;
+// A BSC address as web3 reads it (a mixed-case one must carry a valid checksum, or web3 throws), with
+// 0x added when it was stored without; null for anything else.
+const bscAddress = (a) => {
+	if (typeof a !== 'string') return null;
+	const s = /^[0-9a-fA-F]{40}$/.test(a.trim()) ? '0x' + a.trim() : a.trim();
+	return /^0x[0-9a-fA-F]{40}$/.test(s) && web3.utils.isAddress(s) ? s : null;
+};
+const isBscChain = (c) => c == null || String(c).toUpperCase() === 'BSC';
 
 
 
@@ -1287,7 +1313,7 @@ app.get('/proposalNotified', async function (req, res){
 	res.send(propNotif);
 })
 
-app.get('/updateProposalNotified', async function (req, res){
+app.get('/updateProposalNotified', wrongSecretLimit((req) => req.query.secr, () => config.prop_key), async function (req, res){
 	if (!req.query || !req.query.author || !req.query.permlink || !req.query.secr){
 		res.send({})
 		return;
@@ -2659,10 +2685,12 @@ function adminSecretOk(provided, expected) {
 
 // config.admin_ops_token, from the `x-admin-token` header or (for the existing cron
 // callers) the `token` query parameter.
-function adminOpsTokenOk(req) {
+function adminOpsTokenProvided(req) {
 	const header = req.headers && req.headers['x-admin-token'];
-	const provided = (typeof header === 'string' && header) ? header : (req.query && req.query.token);
-	return adminSecretOk(provided, config.admin_ops_token);
+	return (typeof header === 'string' && header) ? header : (req.query && req.query.token);
+}
+function adminOpsTokenOk(req) {
+	return adminSecretOk(adminOpsTokenProvided(req), config.admin_ops_token);
 }
 
 // Funds passwords are retired: account actions are authorised by the login session
@@ -2933,7 +2961,7 @@ app.get('/userSettings/:user', async function (req, res) {
 // Every user's settings: only for Actifit's own services (the voter's notifier reads it), with
 // the x-admin-token header. Anyone else gets an empty list (an array, as before, so an older
 // caller does not break).
-app.get('/userSettings/', async function (req, res) {
+app.get('/userSettings/', adminOpsLimit, async function (req, res) {
 	if (!adminSecretOk(req.headers['x-admin-token'], config.admin_ops_token)) return res.send([]);
 	let setgs = await db.collection('user_settings').find({}, {projection : { _id:0, user: 1, settings: 1} }).toArray();
 	res.send(setgs.map((r) => userSettings.publicRow(r, settingsRuleOpts())));
@@ -2953,9 +2981,8 @@ app.get('/notificationTypes/', async function (req, res) {
 });
 
 const loginRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
-// the specPass admin routes, so the password cannot be guessed at speed (wrong passwords only count)
-const adminPassRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey,
-	skip: (req) => adminSecretOk(req.query.specPass, config.specPass) });
+// the specPass admin routes share one count
+const adminPassRateLimit = wrongSecretLimit((req) => req.query.specPass, () => config.specPass);
 const modActionRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
 // moderator actions: one action uses two requests (challenge + signed approval)
 const modSignedRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 40, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
@@ -3432,6 +3459,20 @@ const earnedSignupHandlers = earnedSignups.createHandlers({
 	getAccountCreated: hiveAccountCreated,
 	log: (m) => console.log(m),
 });
+// New-account delay (new_account_delay.js): no web rewards and no AFIT move to Hive-Engine
+// for an account younger than new_account_delay_days (7)
+const newAccountCheck = newAccountDelay.createChecker({
+	getDb: () => db,
+	getConfig: () => config,
+	...newAccountDelay.chainLookups((method, params) => utils.hiveDatabaseCall(method, params)),
+	// the cached ban list (security holds included); unreadable throws, so the account is looked at again
+	isBanned: async (user) => {
+		const ban = await banCheck.status(user);
+		if (!ban) throw new Error('ban list unavailable');
+		return ban.banned;
+	},
+	log: (m) => console.log(m),
+}).check;
 // the session user's own redeemable earned links (checkHdrs ties ?user= to the session)
 app.get('/myFreeSignupLinks/', checkHdrs, keyRotationGate, earnedSignupHandlers.myLinks);
 app.post('/claimFreeSignupAccounts/:user', checkHdrs, keyRotationGate, sameUserParam, earnedSignupHandlers.claimCodes);
@@ -3660,6 +3701,13 @@ app.get('/storeUserWalletAddress', checkHdrs, keyRotationGate, async function (r
 	let username = req.query.user;
 	let wallet = req.query.wallet;
 	let	walletChain = req.query.chain?req.query.chain:"BSC";
+	if (isBscChain(walletChain)) {
+		wallet = bscAddress(wallet);
+		if (!wallet) {
+			res.send({error: 'incorrect address'});
+			return;
+		}
+	}
 	let success = await storeWalletAdd(username, wallet, walletChain);
 	if (success){
 		res.send({status: 'success'});
@@ -3761,7 +3809,7 @@ app.get('/airdropResults', async function (req, res){
 	res.send(entry);
 })
 
-app.get('/sendAirdropResultsNotif', async function (req, res){
+app.get('/sendAirdropResultsNotif', adminOpsLimit, async function (req, res){
 	if (!adminOpsTokenOk(req)) { return res.send({}); }
 	let entries = await db.collection('afit_bsc_hive_airdrop').find().toArray();
 	let delay = 0;
@@ -4438,8 +4486,9 @@ async function hiveOrderRefusal(user, products) {
 		g.qty++;
 		groups.set(String(p._id), g);
 	}
+	const deps = orderRuleDeps();
 	for (const g of groups.values()) {
-		const v = await gadgetRules.purchaseCheck(db, String(user), g.product, g.qty, gadgetRuleDeps, Date.now());
+		const v = await gadgetRules.purchaseCheck(db, String(user), g.product, g.qty, deps, Date.now());
 		if (!v.ok) return ({'error': v.error, 'reason': v.reason, 'product_id': String(g.product._id)});
 	}
 	return null;
@@ -4555,6 +4604,11 @@ if (process.env.BOT_THREAD == 'SECOND_API' && !(config.hive_order_sweep_enabled 
 // Returns {busy: true} or {value: <what fn returned>}.
 const GADGET_BUY_LOCK = 'gadget-buy';
 const MAX_GADGET_BUY_WAITERS = 3;
+// a purchase that runs long renews its lock, so it is never taken over as stale mid-delivery;
+// renewal stops after GADGET_BUY_LOCK_MAX_RENEW_MS, so a purchase that hangs cannot keep the
+// buyer locked out (the lock then goes stale LOCK_STALE_MS later, as without renewal)
+const GADGET_BUY_LOCK_RENEW_MS = 30 * 1000;
+const GADGET_BUY_LOCK_MAX_RENEW_MS = 5 * 60 * 1000;
 const gadgetBuyWaiters = new Map();
 const HIVE_BUY_BUSY = { 'error': 'Another purchase of yours is still being processed. Please try again in a moment.', 'reason': 'busy', 'retryable': true };
 async function withGadgetBuyLock(user, fn) {
@@ -4573,9 +4627,16 @@ async function withGadgetBuyLock(user, fn) {
 		else gadgetBuyWaiters.delete(key);
 	}
 	if (!lock) return { busy: true };
+	const takenAt = Date.now();
+	const renewing = setInterval(() => {
+		if (Date.now() - takenAt >= GADGET_BUY_LOCK_MAX_RENEW_MS) return clearInterval(renewing);
+		lock.renew();
+	}, GADGET_BUY_LOCK_RENEW_MS);
+	if (renewing && renewing.unref) renewing.unref();
 	try {
 		return { value: await fn() };
 	} finally {
+		clearInterval(renewing);
 		await lock.release();
 	}
 }
@@ -4586,7 +4647,7 @@ async function withGadgetBuyLock(user, fn) {
 // orders. A pending order still goes on, so a retry resumes it. Read only: the buy itself checks
 // the amount and claims the trx. Answers true, false, or 'used'.
 async function hivePaymentFromBuyer(req) {
-	const row = await db.collection('verified_tx').findOne({ tx_id: req.params.trxID });
+	const row = await db.collection('verified_tx').findOne({ tx_id: req.params.trxID, chain: 'HIVE' });
 	const op = row && row.tx && Array.isArray(row.tx.operations) ? row.tx.operations[0] : null;
 	if (!(Array.isArray(op) && op[0] === 'transfer' && !!op[1]
 		&& op[1].from === req.params.user && op[1].to === config.gadget_buy_account
@@ -4595,7 +4656,20 @@ async function hivePaymentFromBuyer(req) {
 	return orders.length === 0 || hiveOrderDelivery.pendingOrder(orders) ? true : 'used';
 }
 
+// HIVE trx ids being handled in this process: a trx holds at most one place (waiting or running),
+// so replaying one stored payment cannot fill the buyer's waiter slots.
+const hiveTrxInFlight = new Set();
+
+// More items than any real cart (the largest seen: 49), so a call cannot make one order cost
+// hundreds of product lookups while it holds the buyer's locks. A HIVE order is already paid:
+// its cap is above what a transfer memo can name (about 81 ids), so no paid order is refused.
+const MAX_AFIT_GADGETS_PER_ORDER = 60;
+const MAX_HIVE_GADGETS_PER_ORDER = 100;
+const tooManyGadgets = (list, max) => String(list).split('-').length > max;
+const tooManyGadgetsError = (max) => ({ 'error': 'Too many items in one order (at most ' + max + ')', 'reason': 'too_many_items' });
+
 async function withHiveBuyLock(req, fn) {
+	if (tooManyGadgets(req.params.gadget || req.params.gadgets, MAX_HIVE_GADGETS_PER_ORDER)) return tooManyGadgetsError(MAX_HIVE_GADGETS_PER_ORDER);
 	let fromBuyer;
 	try {
 		fromBuyer = await hivePaymentFromBuyer(req);
@@ -4605,12 +4679,19 @@ async function withHiveBuyLock(req, fn) {
 	}
 	if (!fromBuyer) return ({status: 'error'});
 	if (fromBuyer === 'used') return hiveOrderDelivery.ALREADY_VERIFIED;
-	const locked = await withGadgetBuyLock(req.params.user, fn);
-	if (locked.busy) {
-		console.log('gadget HIVE buy busy for ' + req.params.user + ', trx ' + req.params.trxID + ' (not used: retry)');
-		return HIVE_BUY_BUSY;
+	const trx = String(req.params.trxID);
+	if (hiveTrxInFlight.has(trx)) return HIVE_BUY_BUSY;
+	hiveTrxInFlight.add(trx);
+	try {
+		const locked = await withGadgetBuyLock(req.params.user, fn);
+		if (locked.busy) {
+			console.log('gadget HIVE buy busy for ' + req.params.user + ', trx ' + trx + ' (not used: retry)');
+			return HIVE_BUY_BUSY;
+		}
+		return locked.value;
+	} finally {
+		hiveTrxInFlight.delete(trx);
 	}
-	return locked.value;
 }
 
 function performBuyHiveTrx(req){
@@ -4770,7 +4851,7 @@ app.post('/registerUserNotification', async function(req,res){
 });
 
 
-app.get('/mintProducts', async function(req,res){
+app.get('/mintProducts', wrongSecretLimit((req) => req.query.secret, () => config.prodMintSecret), async function(req,res){
 	// constant-time, fail-closed (see adminSecretOk)
 	if (!adminSecretOk(req.query.secret, config.prodMintSecret)){
 		res.send({error: 'error'});
@@ -5421,8 +5502,11 @@ async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
 
 async function buyGadgetsLocked(user, product_id_list, verifyTx, verifyFailed) {
 	const items = [];
+	const products = new Map(); // one lookup per distinct product, however often (or in whatever case) it is listed
 	for (const product_id of product_id_list) {
-		const product = await grabProductInfo(product_id);
+		const key = String(product_id).toLowerCase();
+		if (!products.has(key)) products.set(key, await grabProductInfo(product_id));
+		const product = products.get(key);
 		const invalid = gadgetDeliveryError(product);
 		if (invalid) return ({'error': invalid});
 		const item_price = gadgetAfitPrice(product);
@@ -5435,8 +5519,9 @@ async function buyGadgetsLocked(user, product_id_list, verifyTx, verifyFailed) {
 	// on sale, in stock, under the per-user limit and requirements met - checked here, not
 	// only in the website/apps. One check per product, for the quantity in this order.
 	const groups = gadgetOrderGroups(items);
+	const deps = orderRuleDeps();
 	for (const g of groups) {
-		const verdict = await gadgetRules.purchaseCheck(db, user, g.product, g.qty, gadgetRuleDeps, Date.now());
+		const verdict = await gadgetRules.purchaseCheck(db, user, g.product, g.qty, deps, Date.now());
 		if (!verdict.ok) return ({'error': verdict.error, 'reason': verdict.reason, 'product_id': g.product_id});
 	}
 	const ban = await banCheck.status(user);
@@ -5540,16 +5625,34 @@ async function buyGadgetsLocked(user, product_id_list, verifyTx, verifyFailed) {
 function gadgetOrderGroups(items) {
 	const groups = new Map();
 	for (const it of items) {
-		const key = String(it.product_id);
+		// by the product's own id, so one product listed in different letter cases is one group
+		const key = String(it.product && it.product._id !== undefined ? it.product._id : it.product_id);
 		if (!groups.has(key)) groups.set(key, { product_id: key, product: it.product, qty: 0 });
 		groups.get(key).qty += 1;
 	}
 	return [...groups.values()];
 }
 
+// The purchase rules' lookups for one order: rank and balance read once, however many items need them.
+function orderRuleDeps() {
+	const memo = new Map();
+	const once = (kind, read) => (user) => {
+		const key = kind + ':' + user;
+		if (!memo.has(key)) memo.set(key, read(user));
+		return memo.get(key);
+	};
+	return { ...gadgetRuleDeps, getRank: once('rank', gadgetRuleDeps.getRank), getBalance: once('balance', gadgetRuleDeps.getBalance) };
+}
+
 // How the purchase rules read a user's rank and AFIT balance (for product requirements)
 const gadgetRuleDeps = {
-	getRank: async (user) => gadgetRules.rankFrom(await calcRank({ params: { user: user }, query: {} }, '')),
+	// strictBsc: when the BSC node fails (or times out) the rank is computed without BSC and
+	// marked partial, so a requirement it does not meet is retryable rather than refused
+	getRank: async (user) => {
+		const q = { params: { user: user }, query: {}, strictBsc: true };
+		const rank = gadgetRules.rankFrom(await calcRank(q, ''));
+		return q.bscFailed ? { rank, partial: true } : rank;
+	},
 	getBalance: async (user) => parseFloat(await afitBalance.readBalance(db, user)),
 	// finished that Arena round, by the finisher-badge rule; false until it is resolved
 	arenaFinished: async (user, id) => {
@@ -5580,14 +5683,46 @@ app.get('/productBuyCheck/:user/:product_id', productBuyCheckRateLimit, async fu
 	}
 });
 
+// Before an AFIT gadget order takes the buyer's locks: its trx must be a stored buy-gadget
+// transaction signed by this buyer for exactly these gadgets, not yet used, so calls naming
+// someone else's account with a made-up or used trx cannot hold up that account's purchases. Read
+// only: the buy verifies and claims the trx itself. A trx holds at most one place at a time.
+const afitGadgetTrxInFlight = new Set();
+async function withAfitGadgetPrecheck(user, gadgets, trxID, verifyFailed, fn) {
+	if (tooManyGadgets(gadgets, MAX_AFIT_GADGETS_PER_ORDER)) return tooManyGadgetsError(MAX_AFIT_GADGETS_PER_ORDER);
+	const trx = String(trxID);
+	let fromBuyer;
+	try {
+		// the same rows the claim accepts (Hive, recent): any other trx would never be used
+		const row = await db.collection('verified_tx').findOne(signedTx.claimableTxFilter(trx));
+		const op = row && row.tx && Array.isArray(row.tx.operations) ? row.tx.operations[0] : null;
+		let json = null;
+		try { json = op && op[1] && JSON.parse(op[1].json); } catch (_) { json = null; }
+		fromBuyer = !!(json && Array.isArray(op[1].required_posting_auths) && op[1].required_posting_auths[0] === user
+			&& json.transaction === 'buy-gadget' && json.gadget === gadgets)
+			&& !(await db.collection('consumed_tx').findOne({ _id: trx }));
+	} catch (err) {
+		console.log('gadget AFIT buy: trx lookup failed for ' + trx + ' - ' + (err && err.message ? err.message : err));
+		return ({'error': HIVE_BUY_BUSY.error});
+	}
+	if (!fromBuyer) return verifyFailed;
+	if (afitGadgetTrxInFlight.has(trx)) return ({'error': HIVE_BUY_BUSY.error});
+	afitGadgetTrxInFlight.add(trx);
+	try {
+		return await fn();
+	} finally {
+		afitGadgetTrxInFlight.delete(trx);
+	}
+}
+
 async function performMultiBuyTrx(req){
-	return runAfitPurchase(req.params.user, 'performMultiBuyTrx', async () => {
+	return withAfitGadgetPrecheck(req.params.user, String(req.params.gadgets), req.params.trxID, {status: 'error'}, () => runAfitPurchase(req.params.user, 'performMultiBuyTrx', async () => {
 		//ensure proper transaction (after the products and balance are checked), then deduct
 		//AFIT tokens and deliver the gadgets
 		return buyGadgets(req.params.user, String(req.params.gadgets).split('-'),
 			() => utils.verifyGadgetTransaction(req.params.user, req.params.gadgets, 'buy-gadget', req.params.trxID, req.params.bchain, db),
 			{status: 'error'});
-	});
+	}));
 }
 
 /* end point for tracking multi gadget buy orders */
@@ -5647,13 +5782,13 @@ async function performBuyWorkout(infoParam){
 
 
 async function performBuyTrx(infoParam){
-	return runAfitPurchase(infoParam.user, 'performBuyTrx', async () => {
+	return withAfitGadgetPrecheck(infoParam.user, String(infoParam.gadget), infoParam.trxID, {'error': 'error verifying trx'}, () => runAfitPurchase(infoParam.user, 'performBuyTrx', async () => {
 		//ensure proper transaction (after the product and balance are checked), then deduct
 		//AFIT tokens and deliver the gadget
 		return buyGadgets(infoParam.user, [infoParam.gadget],
 			() => utils.verifyGadgetTransaction(infoParam.user, infoParam.gadget, 'buy-gadget', infoParam.trxID, infoParam.bchain, db),
 			{'error': 'error verifying trx'});
-	});
+	}));
 }
 
 /* end point for buying gadgets via keychain */
@@ -6383,6 +6518,7 @@ app.post('/initiateAFITMoveSE', checkHdrs, modActionRateLimit, keyRotationGate, 
 		const out = await afitTransfers.initiateAfitMove({
 			db, config, hsc, ssc,
 			grabUserTokens: (user) => grabUserTokensFunc(user),
+			newAccountCheck,
 		}, req.user._id, req.body);
 		res.send(out);
 	}catch(err){
@@ -6703,26 +6839,28 @@ const calcRank = async function (req, res){
 	let afitBNBLPBSC = 0;
 	let afitxBNBLPBSC = 0;
 	
-	//check if user has a BSC wallet
-	let wallet_entry = await db.collection('user_wallet_address').findOne({user: req.params.user});
+	//check if user has a BSC wallet: only a BSC row (older rows have no chain, or null, or 'bsc'); an
+	//address web3 would not accept, or a token whose address is not configured, counts 0 (these never clear)
+	let wallet_entry = await db.collection('user_wallet_address').findOne({user: req.params.user, $or: [{chain: {$in: ['BSC', 'bsc']}}, {chain: null}, {chain: {$exists: false}}]});
+	const bscWallet = wallet_entry ? bscAddress(wallet_entry.wallet) : null;
 	try{
-	if (wallet_entry && wallet_entry.wallet){
-		console.log(wallet_entry.wallet);
-		//fetch wallet balance		
-		let result = await afitContract.methods.balanceOf(wallet_entry.wallet).call();
-		if (result != null) { let format = web3.utils.fromWei(result.toString(), 'ether'); afitBSC = parseFloat(format); console.log(format); }
-
-		result = await afitxContract.methods.balanceOf(wallet_entry.wallet).call();
-		if (result != null) { let format = web3.utils.fromWei(result.toString(), 'ether'); afitxBSC = parseFloat(format); console.log(format); }
-
-		result = await afitBNBLPContract.methods.balanceOf(wallet_entry.wallet).call();
-		if (result != null) { let format = web3.utils.fromWei(result.toString(), 'ether'); afitBNBLPBSC = parseFloat(format); console.log(format); }
-
-		result = await afitxBNBLPContract.methods.balanceOf(wallet_entry.wallet).call();
-		if (result != null) { let format = web3.utils.fromWei(result.toString(), 'ether'); afitxBNBLPBSC = parseFloat(format); console.log(format); }
-	}
+	if (bscWallet) await afitTransfers.withTimeout((async () => {
+		const reads = [
+			[afitContract, config.afitTokenBSC, (v) => { afitBSC = v; }],
+			[afitxContract, config.afitxTokenBSC, (v) => { afitxBSC = v; }],
+			[afitBNBLPContract, config.afitBNBLPTokenBSC, (v) => { afitBNBLPBSC = v; }],
+			[afitxBNBLPContract, config.afitxBNBLPTokenBSC, (v) => { afitxBNBLPBSC = v; }],
+		];
+		for (const [contract, tokenAddress, set] of reads) {
+			if (!bscAddress(tokenAddress)) continue;
+			const result = await contract.methods.balanceOf(bscWallet).call();
+			if (result != null) set(parseFloat(web3.utils.fromWei(result.toString(), 'ether')));
+		}
+	})(), BSC_READ_TIMEOUT_MS, 'BSC balance read');
 	}catch(err){
 		console.log(err);
+		// a node failure: the rank goes on without BSC, marked for the purchase rules (getRank)
+		if (req.strictBsc) req.bscFailed = true;
 	}
 	
 	//check if the user has an alt account as beneficiary
@@ -7557,7 +7695,7 @@ async function creditAfitDeposit(user, trx, exchangeType, waitMs = 30000) {
 	return locked.value;
 }
 
-app.get('/confirmAFITSEBulk', async function(req,res){
+app.get('/confirmAFITSEBulk', adminOpsLimit, async function(req,res){
 	if (!adminOpsTokenOk(req)) { return res.send({}); }
 	//let's call the service by S-E
 
@@ -9042,7 +9180,7 @@ if (process.env.BOT_THREAD == 'SECOND_API') {
 
 // Per code / campaign / UTC day report of promo signups (admin token only). IPs never leave
 // the server: clusters name them ip-1, net-1. Same data as scripts/promo_report.js.
-app.get('/admin/promoReport', async function (req, res) {
+app.get('/admin/promoReport', adminOpsLimit, async function (req, res) {
 	// header only: a token in the URL ends up in access logs
 	if (!adminSecretOk(req.headers['x-admin-token'], config.admin_ops_token)) { return res.status(403).send({ error: 'forbidden' }); }
 	const days = Math.min(Math.max(parseInt(req.query.days, 10) || 7, 1), 90);
@@ -9096,7 +9234,7 @@ app.get('/getRC', async function (req, res){
 })
 
 //send notification
-app.get('/sendNotification', async function(req,res){
+app.get('/sendNotification', wrongSecretLimit((req) => req.query[config.verifyNotifParam], () => config.verifyNotifToken), async function(req,res){
 	try {
 		let passed_var = req.query[config.verifyNotifParam];
 		console.log('sendnotification');
@@ -9241,7 +9379,7 @@ app.get('/findUniqueUsers', async function(req,res){
 });
 
 //function handles storing verified actifit posts to add additional security measures they came through our API and to avoid json metadata modifications
-app.get('/appendVerifiedPost', async function(req,res){
+app.get('/appendVerifiedPost', wrongSecretLimit((req) => req.query[config.verifyParam], () => config.verifyPostToken), async function(req,res){
 	var passed_var = req.query[config.verifyParam];
 	//console.log(passed_var);
 	//make sure needed security var is passed, and with proper value
@@ -9511,7 +9649,7 @@ async function performAfitUpvoteExchange(req, res, user, paid_tokens) {
 }
 
 /* end point handling cancelling outdated exchange transactions for AFIT/STEEM upvote exchange */
-app.get('/cancelOutdatedAfitSteemExchange', async function(req, res){
+app.get('/cancelOutdatedAfitSteemExchange', adminOpsLimit, async function(req, res){
 	if (!adminOpsTokenOk(req)) { return res.send({}); }
 	//grab list of pending & outdated exchange requests
 	let startDate = moment(moment().utc().startOf('date').toDate()).format('YYYY-MM-DD');
@@ -9643,8 +9781,8 @@ app.get('/fetchTokenHoldersByCategory', async function(req, res){
 
 
 /* end point handling additional reward to user votes via web */
-app.get('/rewardActifitWebVote/:user', async function(req,res){
-	if (req.query.web_vote_token != config.actifitWebVoteToken){
+app.get('/rewardActifitWebVote/:user', wrongSecretLimit((req) => req.query.web_vote_token, () => config.actifitWebVoteToken), async function(req,res){
+	if (!adminSecretOk(req.query.web_vote_token, config.actifitWebVoteToken)){
 		res.send('{}');
 	}else{
 		let reward_activity = 'Web Vote';
@@ -9654,8 +9792,8 @@ app.get('/rewardActifitWebVote/:user', async function(req,res){
 });
 
 /* end point handling rewarding web edits */
-app.get('/rewardActifitWebEdit/:user', async function(req,res){
-	if (req.query.web_edit_token != config.actifitWebEditToken){
+app.get('/rewardActifitWebEdit/:user', wrongSecretLimit((req) => req.query.web_edit_token, () => config.actifitWebEditToken), async function(req,res){
+	if (!adminSecretOk(req.query.web_edit_token, config.actifitWebEditToken)){
 		res.send('{}');
 	}else{
 		let reward_activity = 'Web Edit';
@@ -9665,8 +9803,8 @@ app.get('/rewardActifitWebEdit/:user', async function(req,res){
 });
 
 /* end point handling additional reward to user comments via web */
-app.get('/rewardActifitWebComment/:user', async function(req,res){
-	if (req.query.web_comment_token != config.actifitWebCommentToken){
+app.get('/rewardActifitWebComment/:user', wrongSecretLimit((req) => req.query.web_comment_token, () => config.actifitWebCommentToken), async function(req,res){
+	if (!adminSecretOk(req.query.web_comment_token, config.actifitWebCommentToken)){
 		res.send('{}');
 	}else{
 		let reward_activity = 'Web Comment';
@@ -9722,6 +9860,12 @@ const rewardActifitTokenWeb = async function (req, reward_activity) {
 		const ban = await banCheck.status(req.params.user);
 		if (!ban || ban.hold) {
 			console.log('rewardActifitTokenWeb: ' + (ban ? 'security hold' : 'ban list unavailable') + ' for ' + req.params.user);
+			return rewarded;
+		}
+		// no web rewards in an account's first days (an unreadable creation time refuses too)
+		const age = await newAccountCheck(req.params.user);
+		if (!age.ok) {
+			console.log('rewardActifitTokenWeb: ' + (age.unknown ? 'account age unreadable' : 'new account') + ' ' + req.params.user);
 			return rewarded;
 		}
 		// Blockchain verification: confirm the action was performed via the Actifit interface

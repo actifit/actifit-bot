@@ -633,7 +633,7 @@ minutes**.
 
 **A missing `BOT_THREAD` here neither silences the process nor pays anyone.** The
 `else` branch in `delegations.js` calls `runRewards(false, false)` immediately at boot —
-the same entry point the weekly local run uses (§8). It:
+the same entry point a manual weekly run uses (§8). It:
 
 - recomputes today's off-chain AFIT delegator rows via `upsertRewardTransaction`, a
   keyed `replaceOne(upsert)` on `{user, chain, date, reward_activity, orig_account}`, so
@@ -818,11 +818,21 @@ the same env, so `BOT_THREAD` would reach each one and run two tailers and two
 settlement sweeps. (`pm2 scale` is cluster-only and is refused on a fork app, so the
 risk is a config shipping as cluster mode, not someone typing `scale`.)
 
-## 8. The weekly HIVE/HBD rewards run (local, Mondays)
+## 8. The weekly HIVE/HBD rewards file (api2, Mondays)
 
-A recurring manual procedure, not part of launch. Delegator **AFIT** rewards autorun
-daily on api2 under `MAIN`; the **HIVE/HBD** reward figures are produced by hand, once a
-week, from a local machine.
+Delegator **AFIT** rewards autorun daily on api2 under `MAIN`. On Mondays the same 08:00 UTC
+pass also writes the **HIVE/HBD** file, `HIVErewards<YYYY-MM-DD>.json`, in api2's
+`/home/actifit-bot`. **That file is the one paid** (by hand); the owner no longer runs the
+weekly job locally (2026-12-28). On Mondays, do not deploy, roll back or restart api2 from
+shortly before 08:00 UTC until that file has been checked and the owner has taken it: a
+restart around 08:00 can skip the job. To check it: the `delegations` log on api2 shows
+`fileName:HIVErewards<date>.json` and `The file was saved!`, and the file is a JSON list.
+
+If api2's 08:00 pass did not run, a manual run (below) is the only way to get that day's file,
+but it is not a clean fallback: it does not refresh the delegation snapshot, so it writes stale
+values that nothing revisits (item 1, "The case that is not fine"). Decide with the owner before
+running it, and repair that day's rows afterwards as in §7, "Repairing a poisoned day". A manual
+run goes through the `else` branch; everything after this point is about such a run.
 
 ```
 cd <repo root>                # getConfig() reads ./config.json relative to cwd
@@ -844,7 +854,7 @@ signing-URL builder and a mail send, never a broadcast.
 
 **1. It is not read-only. It writes production.** `runRewards(false, false)` →
 `startProcess` runs `processTokenRewards` **and** `updateUserTokens()` *before* it ever
-reaches the Monday gate. So every weekly run rewrites that day's AFIT delegator rows in
+reaches the Monday gate. So every manual run rewrites that day's AFIT delegator rows in
 `token_transactions` and rebuilds the `user_tokens` balance collection — against
 **production Mongo**, because `config.testing` is false and `config.mongo_uri` points at
 the live host. This is normally harmless, and the reason is worth understanding rather
@@ -861,8 +871,10 @@ than trusting:
 **The case that is not fine:** running after 08:00 UTC on a day when api2's 08:00 pass
 **did not run** (process down, env missing, box rebooted). Then the snapshot age is
 unbounded, the values written are stale, and per §7 nothing ever revisits that date.
-**Before running, confirm the 08:00 pass happened** — `pm2 logs delegations --nostream`
-on api2, or check that `hive_active_delegations` was updated today.
+**Before running, check whether the 08:00 pass happened** — `pm2 logs delegations --nostream`
+on api2, or check that `hive_active_delegations` was updated today. If it did not, this is
+exactly that case: only with the owner's decision, and repair the day afterwards (start of
+this section).
 
 **2. The process never exits.** `runRewards` installs `setInterval(loadSteemPrices, 5min)`
 and `setInterval(claimRewards, 1h)` and never clears them, so the event loop stays alive

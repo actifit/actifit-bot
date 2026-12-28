@@ -42,7 +42,8 @@ function bootHiveBuyApp(configExtra = {}) {
 	jest.doMock('web3', () => {
 		const Web3 = jest.fn(() => ({
 			eth: { Contract: jest.fn(() => ({ methods: {} })), accounts: { wallet: { add: jest.fn(), create: jest.fn() } } },
-			utils: { fromWei: jest.fn((v) => v), toWei: jest.fn((v) => v) },
+			// the real address check: app.js validates BSC wallets with it
+			utils: { fromWei: jest.fn((v) => v), toWei: jest.fn((v) => v), isAddress: jest.requireActual('web3').Web3.utils.isAddress },
 		}));
 		Web3.Web3 = Web3;
 		return Web3;
@@ -101,4 +102,12 @@ function seedPayment(fake, trx, from, memoIds, to) {
 		tx: { expiration: exp, operations: [['transfer', { from, to, amount: '5.000 HIVE', memo: 'buy-gadget:' + memoIds }]] } });
 }
 
-module.exports = { bootHiveBuyApp, seedPayment };
+// A signed AFIT gadget buy (custom_json) as findVerifyTrx stores it once found on chain.
+function seedAfitBuy(fake, trx, signer, gadgets) {
+	const exp = new Date(Date.now() + 30 * 60 * 1000).toISOString().slice(0, 19);
+	fake.rows('verified_tx').push({ tx_id: trx, chain: 'HIVE', date: new Date(),
+		tx: { expiration: exp, operations: [['custom_json', { id: 'actifit', required_auths: [], required_posting_auths: [signer],
+			json: JSON.stringify({ transaction: 'buy-gadget', gadget: gadgets }) }]] } });
+}
+
+module.exports = { bootHiveBuyApp, seedPayment, seedAfitBuy };

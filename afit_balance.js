@@ -306,7 +306,9 @@ async function creditRewardOnce(db, user, amount, ledgerRow, dedupe, context, op
  * @param {object} [opts]
  * @param {number} [opts.waitMs=0]  keep retrying for up to this long before giving up
  * @param {number} [opts.pollMs=100]
- * @returns {Promise<{release: function(): Promise}|null>}  null when the lock is busy
+ * @returns {Promise<{release: function(): Promise, renew: function(): Promise}|null>}  null when
+ *   the lock is busy. renew() moves the lock's time forward, so a holder that runs longer than
+ *   the stale time keeps it.
  */
 async function acquireLock(db, key, opts = {}) {
 	const col = db.collection(LOCKS);
@@ -321,6 +323,8 @@ async function acquireLock(db, key, opts = {}) {
 			return {
 				release: () => col.deleteOne({ _id: key, owner })
 					.catch((err) => logLoud('lock release failed for ' + key + ' - ' + (err && err.message))),
+				renew: () => col.updateOne({ _id: key, owner }, { $set: { at: new Date() } })
+					.catch((err) => logLoud('lock renew failed for ' + key + ' - ' + (err && err.message))),
 			};
 		} catch (err) {
 			if (!isDuplicateKeyError(err)) throw err;
