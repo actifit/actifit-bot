@@ -42,8 +42,10 @@ function chainLookups(call, { timeoutMs = CHAIN_TIMEOUT_MS } = {}) {
 		// chain `created` is UTC without a zone
 		getAccountCreated: async (user) => {
 			const rows = await withTimeout(Promise.resolve().then(() => call('get_accounts', [[user]])), timeoutMs, 'get_accounts');
-			const created = Array.isArray(rows) && rows[0] && rows[0].created;
-			if (typeof created !== 'string' || !created) throw new Error('account not found');
+			if (!Array.isArray(rows)) throw new Error('get_accounts gave no list');
+			if (!rows.length) throw Object.assign(new Error('account not found'), { notFound: true }); // the node answered
+			const created = rows[0] && rows[0].created;
+			if (typeof created !== 'string' || !created) throw new Error('creation time missing');
 			return /Z$/.test(created) ? created : created + 'Z';
 		},
 		// the account's first history entries; entry 0 is the op that created it
@@ -65,7 +67,8 @@ function creatorFrom(history, user) {
  * deps: { getDb, getConfig, getAccountCreated(user), getFirstHistory(user), isBanned(user),
  *         log, now }
  * check(user) answers { ok: true } (old enough, or the delay is off), { ok: false, until: Date }
- * (too new) or { ok: false, unknown: true } (creation time unreadable).
+ * (too new) or { ok: false, unknown: true } (creation time unreadable; `notFound: true` added when the
+ * node answered that the account does not exist).
  */
 function createChecker({ getDb, getConfig, getAccountCreated, getFirstHistory, isBanned, log = console.log, now = Date.now, cacheMax = 5000 }) {
 	const createdAt = new Map(); // a creation time never changes: kept once read
@@ -120,7 +123,7 @@ function createChecker({ getDb, getConfig, getAccountCreated, getFirstHistory, i
 			created = await createdMs(user);
 		} catch (err) {
 			log('new account delay: creation time of ' + user + ' unreadable - ' + (err && err.message ? err.message : err));
-			return { ok: false, unknown: true };
+			return err && err.notFound ? { ok: false, unknown: true, notFound: true } : { ok: false, unknown: true };
 		}
 		const until = created + days * DAY_MS;
 		if (now() >= until) return { ok: true };

@@ -3767,48 +3767,6 @@ app.get('/getUserWalletAddress', async function (req, res){
 
 
 
-app.get('/airdropDataDisplay', async function (req, res){
-	console.log('airdrop data');
-	let entries = await db.collection('afit_bsc_hive_airdrop_wallets').find().toArray();
-	let display = '[';
-	for (let entry of entries){
-		display += '"'+entry.wallet+'",'
-	}
-	display += ']\n\n\n[';
-	for (let entry of entries){
-		display += Math.floor(entry.reward)+','
-	}
-	display += ']';
-	res.send(display);
-})
-
-
-
-app.get('/airdropData', async function (req, res){
-	console.log('airdrop data');
-	let entries = await db.collection('afit_bsc_hive_airdrop').find().toArray();
-	let totalAirdrop = 0;
-	let updated_entries = [];
-	for (let entry of entries){
-		totalAirdrop += entry.afit_bsc_reward;
-		//find matching wallet
-		let wallet_entry = await db.collection('user_wallet_address').findOne({user: entry.user});
-		entry.wallet_address = wallet_entry.wallet;
-		updated_entries.push({'wallet': entry.wallet_address, 'reward': entry.afit_bsc_reward});
-		//let transaction = await db.collection('afit_bsc_hive_airdrop_wallets').insertOne({'wallet': entry.wallet_address, 'user':entry.user,'reward': entry.afit_bsc_reward});
-	}
-	res.send(updated_entries);
-})
-
-app.get('/airdropResults', async function (req, res){
-	if (!req.query || !req.query.user){
-		res.send({error: 'error'});
-		return;
-	}
-	let entry = await db.collection('afit_bsc_hive_airdrop').findOne({user: req.query.user});
-	res.send(entry);
-})
-
 app.get('/sendAirdropResultsNotif', adminOpsLimit, async function (req, res){
 	if (!adminOpsTokenOk(req)) { return res.send({}); }
 	let entries = await db.collection('afit_bsc_hive_airdrop').find().toArray();

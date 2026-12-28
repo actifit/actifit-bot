@@ -117,6 +117,22 @@ describe('delegations.processAfitMoves', () => {
     expect(logs.filter((l) => /^error - AFIT move for .*: account age unreadable/.test(l))).toHaveLength(5);
   });
 
+  test('default wiring: accounts the node says do not exist are skipped, but never stop the reads', async () => {
+    for (const u of ['b1', 'b2', 'b3', 'b4']) {
+      db.collection('user_tokens').__seed([{ _id: u, user: u, tokens: 1000 }]);
+      db.collection('powering_down_he').__seed([{ _id: new ObjectId(), user: u, daily_afit_transfer: 100, date: new Date() }]);
+    }
+    const call = jest.spyOn(utils, 'hiveDatabaseCall').mockImplementation(async (method, params) =>
+      (method === 'get_accounts' && params[0][0] === 'alice' ? [{ created: '2020-01-01T00:00:00' }] : []));
+    const logs = [];
+    jest.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+    const out = await run(chain({ txInfo: async () => LANDED('alice') }), { newAccountCheck: undefined });
+    expect(call.mock.calls.filter(([m]) => m === 'get_accounts')).toHaveLength(5);
+    expect(out).toMatchObject({ sent: 1, skipped: 4 });
+    expect(logs.filter((l) => /^AFIT move for b\d: no such Hive account\. Skip$/.test(l))).toHaveLength(4);
+    expect(logs.some((l) => /account age unreadable/.test(l))).toBe(false);
+  });
+
   test('the same order is not sent twice on one day', async () => {
     const c = chain({ txInfo: async () => LANDED('alice') });
     await run(c);
