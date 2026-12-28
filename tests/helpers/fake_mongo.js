@@ -129,6 +129,13 @@ function createFakeDb() {
 				}
 				return { matchedCount: 0, modifiedCount: 0 };
 			},
+			replaceOne: async (filter, doc, opts = {}) => {
+				maybeFail(name, 'replaceOne');
+				const i = rows(name).findIndex((r) => matches(r, filter));
+				if (i >= 0) { rows(name)[i] = { ...doc, _id: rows(name)[i]._id }; return { matchedCount: 1, modifiedCount: 1 }; }
+				if (opts.upsert) return { matchedCount: 0, modifiedCount: 0, upsertedCount: 1, upsertedId: insert(name, { ...doc }) };
+				return { matchedCount: 0, modifiedCount: 0 };
+			},
 			updateMany: async (filter, update) => {
 				maybeFail(name, 'updateMany');
 				const hit = rows(name).filter((r) => matches(r, filter));

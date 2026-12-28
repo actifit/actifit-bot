@@ -12,7 +12,7 @@ const products = {
 	[P2]: { _id: P2, name: 'Band', level: 2, type: 'ticket', price: [{ price: 50, currency: 'AFIT' }], benefits: { time_span: 5, time_unit: 'posts' } },
 };
 
-function setup({ tokens = 1000, flagged = false, claimRecovery = false } = {}) {
+function setup({ tokens = 1000, flagged = false, banned = false, claimRecovery = false } = {}) {
 	const f = createFakeDb();
 	let clock = Date.parse('2026-12-27T12:00:00Z');
 	let n = 0;
@@ -28,6 +28,7 @@ function setup({ tokens = 1000, flagged = false, claimRecovery = false } = {}) {
 		takeStock: async (p, order) => { out.stock.push(p.name + ':' + order.trxID); },
 		notifyTicket: (user, p) => out.notices.push(user + ':' + p.name),
 		isAgeFlagged: async () => flagged,
+		isBanned: async () => banned,
 		claimRecoveryOn: () => claimRecovery,
 		log: (m) => out.logs.push(String(m)),
 		now: () => clock,
@@ -186,6 +187,26 @@ describe('hive_order_delivery', () => {
 		t.setFlag(false); // cleared later: a retry still delivers nothing more
 		expect(hod.pendingOrder([t.order()])).toBeNull();
 		expect(t.f.rows('user_gadgets')).toHaveLength(1);
+	});
+
+	test('an account banned since it paid: a resumed order is refused for a refund, nothing more delivered', async () => {
+		const t = setup({ banned: true });
+		await t.f.db.collection('gadget_transactions_hive').insertOne(t.build({ product_ids: [P1, P2] }));
+		t.tick(hod.LEASE_MS + 1);
+		expect(await t.delivery.resume(t.order())).toEqual({ refusal: 'banned' });
+		expect(t.order()).toMatchObject({ status: 'refused', refund_pending: true, reason: 'banned', refuse_reason_internal: 'banned' });
+		expect(t.order().note).toMatch(/0 of 2 items delivered/);
+		expect(t.f.rows('user_gadgets')).toHaveLength(0);
+	});
+
+	test('the ban list cannot be read on resume: retryable, the order stays pending', async () => {
+		const t = setup({ banned: null });
+		await t.f.db.collection('gadget_transactions_hive').insertOne(t.build({ product_ids: [P1] }));
+		t.tick(hod.LEASE_MS + 1);
+		expect(await t.delivery.resume(t.order())).toEqual({ refusal: 'ban_lookup_failed' });
+		expect(t.order().status).toBe('pending');
+		expect(t.order().lease_token).toBeUndefined();
+		expect(t.f.rows('user_gadgets')).toHaveLength(0);
 	});
 
 	test('a failed age lookup on resume is retryable and keeps the order pending', async () => {

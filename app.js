@@ -14,6 +14,12 @@ const badges = require('./badges');
 const gadgetRules = require('./gadget_rules');
 const gadgetExtras = require('./gadget_extras');
 const hiveOrderDelivery = require('./hive_order_delivery');
+const userSettings = require('./user_settings');
+// Active bans, read once a minute (ban_check.js): every ban stops gadget buying and activation,
+// a security hold also stops login and the session routes.
+const banCheck = require('./ban_check').createBanCheck({ getDb: () => db, log: (m) => console.log(m) });
+const ACCOUNT_SUSPENDED = { success: false, error: 'account_suspended', message: 'This account is suspended. Please contact Actifit support.' };
+const GADGET_BAN_REFUSAL = { 'error': 'This account cannot buy or use gadgets', 'reason': 'banned' };
 const cosmetics = require('./cosmetics');
 const inviteRewards = require('./invite_rewards');
 const spotlightStar = require('./spotlight_star');
@@ -540,6 +546,10 @@ let checkHdrs = (req, res, next) => {
 				console.error('age gate: lookup failed - ' + (e && e.message ? e.message : e));
 				return res.status(503).send({error: 'Please try again shortly'});
 			}
+			// a security hold ends every session route (ban_check.js)
+			const ban = await banCheck.status(user);
+			if (ban === null) return res.status(503).send({error: 'Please try again shortly'});
+			if (ban.hold) return res.status(403).send(ACCOUNT_SUSPENDED);
 			//check if user is validated with stored encrypted posting key
 			let db_col = db.collection('user_login_token');
 			//find existing login entry in DB
@@ -2813,7 +2823,12 @@ app.get('/updateSettingsKeychain/:trxID', async function (req, res){
 				res.send({status: 'error'});
 				return;
 			}
-			let setgs = await db.collection('user_settings').replaceOne({user: req.query.user}, {user: req.query.user, settings: json}, {upsert : true });
+			const clean = userSettings.sanitizeSettings(json, settingsRuleOpts()).settings;
+			if (!clean){
+				res.send({status: 'error'});
+				return;
+			}
+			let setgs = await db.collection('user_settings').replaceOne({user: req.query.user}, {user: req.query.user, settings: clean}, {upsert : true });
 			//console.log(setgs);
 			res.send({success: true});
 		}catch(err){
@@ -2886,7 +2901,12 @@ app.get('/updateSettings/', checkHdrs, async function (req, res) {
 		res.send({error:'invalid request'})
 		return;
 	}
-	console.log(newSettings);
+	// known keys with valid values only (user_settings.js); anything else is dropped
+	newSettings = userSettings.sanitizeSettings(newSettings, settingsRuleOpts()).settings;
+	if (!newSettings){
+		res.send({error:'Invalid settings format'});
+		return;
+	}
 	try{
 		let setgs = await db.collection('user_settings').replaceOne({user: req.query.user}, {user: req.query.user, settings: newSettings}, {upsert : true });
 		//console.log(setgs);
@@ -2897,24 +2917,26 @@ app.get('/updateSettings/', checkHdrs, async function (req, res) {
 });
 
 
+function settingsRuleOpts() {
+	return { notificationTypes: config.notificationTypes, mainNotificationsControl: config.mainNotificationsControl };
+}
+
 app.get('/userSettings/:user', async function (req, res) {
 	let setgs = await db.collection('user_settings').findOne({user: req.params.user}, {projection : { _id:0} });
-	console.log(setgs);
 	if (!setgs){
 		res.send({});
 	}else{
-		res.send(setgs);
+		res.send(userSettings.publicRow(setgs, settingsRuleOpts()));
 	}
 });
 
+// Every user's settings: only for Actifit's own services (the voter's notifier reads it), with
+// the x-admin-token header. Anyone else gets an empty list (an array, as before, so an older
+// caller does not break).
 app.get('/userSettings/', async function (req, res) {
-	let setgs = await db.collection('user_settings').find().toArray();
-	console.log(setgs);
-	if (!setgs){
-		res.send({});
-	}else{
-		res.send(setgs);
-	}
+	if (!adminSecretOk(req.headers['x-admin-token'], config.admin_ops_token)) return res.send([]);
+	let setgs = await db.collection('user_settings').find({}, {projection : { _id:0, user: 1, settings: 1} }).toArray();
+	res.send(setgs.map((r) => userSettings.publicRow(r, settingsRuleOpts())));
 });
 
 
@@ -2931,6 +2953,9 @@ app.get('/notificationTypes/', async function (req, res) {
 });
 
 const loginRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
+// the specPass admin routes, so the password cannot be guessed at speed (wrong passwords only count)
+const adminPassRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey,
+	skip: (req) => adminSecretOk(req.query.specPass, config.specPass) });
 const modActionRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
 // moderator actions: one action uses two requests (challenge + signed approval)
 const modSignedRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 40, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
@@ -2939,6 +2964,10 @@ const modSignedRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 40, standa
    checked against the chain, or a signed login challenge). Applies the key-rotation notice
    and flag clearing, and answers the request. */
 async function completeLogin(req, res, username, account, loginsrc) {
+	// a security hold gets no session (the key has already proved control of the account)
+	const ban = await banCheck.status(username);
+	if (ban === null) return res.status(503).json({ success: false, message: 'Please try again shortly' });
+	if (ban.hold) return res.status(403).json(ACCOUNT_SUSPENDED);
 	let db_col = db.collection('user_login_token');
 	//find existing login entry in DB to override
 	let user_tkn = await db_col.findOne({user: username});
@@ -4112,7 +4141,7 @@ async function buyAfitHive(req, res) {
 }
 
 
-app.get('/cancelAFITBuy', async function(req, res){
+app.get('/cancelAFITBuy', adminPassRateLimit, async function(req, res){
 	if (!adminSecretOk(req.query.specPass, config.specPass)){
 		res.send({error:'error'});
 		return;
@@ -4160,7 +4189,7 @@ app.get('/cancelAFITBuy', async function(req, res){
 	
 });
 
-app.get('/refundPurchase', async function(req, res){
+app.get('/refundPurchase', adminPassRateLimit, async function(req, res){
 	if (!adminSecretOk(req.query.specPass, config.specPass)){
 		res.send({error:'error'});
 		return;
@@ -4210,7 +4239,7 @@ app.get('/refundPurchase', async function(req, res){
 });
 
 
-app.get('/updateProdStatus', async function(req, res){
+app.get('/updateProdStatus', adminPassRateLimit, async function(req, res){
 	if (!adminSecretOk(req.query.specPass, config.specPass) || !req.query.user || !req.query.status || !req.query.trx_id){
 		res.send({error:'error'});
 		return;
@@ -4392,11 +4421,17 @@ async function ageFlaggedSafe(user) {
 // retryable path (the trx stays unused); a flagged buyer is refused after the payment is
 // verified and recorded for a refund.
 const AGE_LOOKUP_FAILED = {'error': gadgetRules.ERRORS.requirements_unavailable, 'reason': 'requirements_unavailable'};
+// the ban list could not be read: the same retryable answer, before any payment is used
+const BAN_LOOKUP_FAILED = AGE_LOOKUP_FAILED;
 const HIVE_AGE_REFUSAL = {'error': gadgetRules.ERRORS.inactive, 'reason': 'inactive'};
 
 // The purchase rules for a HIVE-paid order, the same as an AFIT buy (copies of one product
 // counted together). An error answer, or null when the order may be delivered.
 async function hiveOrderRefusal(user, products) {
+	// a banned account buys nothing: refused like any rule, so a verified payment is recorded for a refund
+	const ban = await banCheck.status(user);
+	if (ban === null) return BAN_LOOKUP_FAILED;
+	if (ban.banned) return GADGET_BAN_REFUSAL;
 	const groups = new Map();
 	for (const p of products) {
 		const g = groups.get(String(p._id)) || { product: p, qty: 0 };
@@ -4481,6 +4516,7 @@ const hiveDelivery = hiveOrderDelivery.createHiveOrderDelivery({
 	takeStock: (product, order) => takeHiveStock(product, { params: { user: order.user, trxID: order.trxID } }),
 	notifyTicket: (user, product) => utils.sendNotification(db, user, 'actifit', 'ticket_collected', 'ticket', 'You collected a ticket for purchasing gadget "' + product.name + ' - L'+ product.level + '" to enter Actifit Gadget Prize Draw!', 'https://actifit.io/'+user),
 	isAgeFlagged: (user) => ageFlaggedSafe(user),
+	isBanned: async (user) => { const ban = await banCheck.status(user); return ban === null ? null : ban.banned; },
 	claimRecoveryOn: () => hiveOrderDelivery.claimRecoveryEnabled(config),
 });
 
@@ -4488,6 +4524,8 @@ const hiveDelivery = hiveOrderDelivery.createHiveOrderDelivery({
 async function resumeHiveOrder(req, order) {
 	const out = await hiveDelivery.resume(order);
 	if (out && out.refusal === 'age_lookup_failed') return retryableHiveRefusal(req, AGE_LOOKUP_FAILED);
+	if (out && out.refusal === 'ban_lookup_failed') return retryableHiveRefusal(req, BAN_LOOKUP_FAILED);
+	if (out && out.refusal === 'banned') return ({ ...GADGET_BAN_REFUSAL, 'error': GADGET_BAN_REFUSAL.error + '. Your HIVE payment will be refunded: contact support if it has not arrived.', 'refund_pending': true });
 	if (out && out.refusal === 'age_flagged') return ({ ...HIVE_AGE_REFUSAL, 'error': HIVE_AGE_REFUSAL.error + '. Your HIVE payment will be refunded: contact support if it has not arrived.', 'refund_pending': true });
 	return out;
 }
@@ -4509,7 +4547,77 @@ if (process.env.BOT_THREAD == 'SECOND_API' && !(config.hive_order_sweep_enabled 
 	}, 5 * 60 * 1000);
 }
 
-async function performBuyHiveTrx(req){
+// One gadget purchase at a time per buyer, AFIT or HIVE: the per-user limits (max_per_user,
+// requirements) are checked and the order delivered under this lock, so two orders sent together
+// cannot both pass the check. The AFIT path takes it inside the AFIT lock; the HIVE path takes no
+// AFIT lock, so the two can never wait on each other. A request that cannot get it in time (or
+// finds too many others already waiting) answers before its payment is used, so it can be retried.
+// Returns {busy: true} or {value: <what fn returned>}.
+const GADGET_BUY_LOCK = 'gadget-buy';
+const MAX_GADGET_BUY_WAITERS = 3;
+const gadgetBuyWaiters = new Map();
+const HIVE_BUY_BUSY = { 'error': 'Another purchase of yours is still being processed. Please try again in a moment.', 'reason': 'busy', 'retryable': true };
+async function withGadgetBuyLock(user, fn) {
+	const key = String(user).toLowerCase();
+	const waiting = gadgetBuyWaiters.get(key) || 0;
+	if (waiting >= MAX_GADGET_BUY_WAITERS) return { busy: true };
+	gadgetBuyWaiters.set(key, waiting + 1);
+	let lock = null;
+	try {
+		lock = await acquireUserLock(GADGET_BUY_LOCK, key, Number(config.hive_buy_lock_wait_ms) || 15000);
+	} catch (err) {
+		console.log('gadget buy lock: could not be taken for ' + key + ' - ' + (err && err.message ? err.message : err));
+	} finally {
+		const left = (gadgetBuyWaiters.get(key) || 1) - 1;
+		if (left > 0) gadgetBuyWaiters.set(key, left);
+		else gadgetBuyWaiters.delete(key);
+	}
+	if (!lock) return { busy: true };
+	try {
+		return { value: await fn() };
+	} finally {
+		await lock.release();
+	}
+}
+
+// Before a HIVE order takes the buyer's lock: its trx must be a stored transfer from this buyer
+// to the gadget account for these gadgets, not already used by a finished order, so calls naming
+// someone else's account (or replaying one of their public trx ids) cannot hold up that account's
+// orders. A pending order still goes on, so a retry resumes it. Read only: the buy itself checks
+// the amount and claims the trx. Answers true, false, or 'used'.
+async function hivePaymentFromBuyer(req) {
+	const row = await db.collection('verified_tx').findOne({ tx_id: req.params.trxID });
+	const op = row && row.tx && Array.isArray(row.tx.operations) ? row.tx.operations[0] : null;
+	if (!(Array.isArray(op) && op[0] === 'transfer' && !!op[1]
+		&& op[1].from === req.params.user && op[1].to === config.gadget_buy_account
+		&& op[1].memo === 'buy-gadget:' + (req.params.gadget || req.params.gadgets))) return false;
+	const orders = await db.collection('gadget_transactions_hive').find({ trxID: req.params.trxID }).toArray();
+	return orders.length === 0 || hiveOrderDelivery.pendingOrder(orders) ? true : 'used';
+}
+
+async function withHiveBuyLock(req, fn) {
+	let fromBuyer;
+	try {
+		fromBuyer = await hivePaymentFromBuyer(req);
+	} catch (err) {
+		console.log('gadget HIVE buy: payment lookup failed for trx ' + req.params.trxID + ' - ' + (err && err.message ? err.message : err));
+		return HIVE_BUY_BUSY;
+	}
+	if (!fromBuyer) return ({status: 'error'});
+	if (fromBuyer === 'used') return hiveOrderDelivery.ALREADY_VERIFIED;
+	const locked = await withGadgetBuyLock(req.params.user, fn);
+	if (locked.busy) {
+		console.log('gadget HIVE buy busy for ' + req.params.user + ', trx ' + req.params.trxID + ' (not used: retry)');
+		return HIVE_BUY_BUSY;
+	}
+	return locked.value;
+}
+
+function performBuyHiveTrx(req){
+	return withHiveBuyLock(req, () => performBuyHiveTrxLocked(req));
+}
+
+async function performBuyHiveTrxLocked(req){
 	
 	let user = req.params.user;
 	let product_id = req.params.gadget;
@@ -4944,7 +5052,11 @@ async function purchaseRealProduct(req, res){
 }
 
 
-async function performMultiBuyHiveTrx(req){
+function performMultiBuyHiveTrx(req){
+	return withHiveBuyLock(req, () => performMultiBuyHiveTrxLocked(req));
+}
+
+async function performMultiBuyHiveTrxLocked(req){
 	let user = req.params.user;
 	let product_ids = req.params.gadgets.split('-');
 	
@@ -5300,7 +5412,14 @@ function gadgetDeliveryDocs(user, item) {
 // then verify, take the total once, deliver each item, and give back whatever was not
 // delivered. verifyTx() resolves truthy when the transaction is valid; verifyFailed is the
 // response when it is not. Returns the route's response object.
+// AFIT gadget buys run under the AFIT lock (runAfitPurchase) and, inside it, the gadget buy lock
+// shared with HIVE orders, so an AFIT and a HIVE order sent together cannot both pass max_per_user.
 async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
+	const locked = await withGadgetBuyLock(user, () => buyGadgetsLocked(user, product_id_list, verifyTx, verifyFailed));
+	return locked.busy ? ({'error': HIVE_BUY_BUSY.error}) : locked.value;
+}
+
+async function buyGadgetsLocked(user, product_id_list, verifyTx, verifyFailed) {
 	const items = [];
 	for (const product_id of product_id_list) {
 		const product = await grabProductInfo(product_id);
@@ -5320,6 +5439,9 @@ async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
 		const verdict = await gadgetRules.purchaseCheck(db, user, g.product, g.qty, gadgetRuleDeps, Date.now());
 		if (!verdict.ok) return ({'error': verdict.error, 'reason': verdict.reason, 'product_id': g.product_id});
 	}
+	const ban = await banCheck.status(user);
+	if (ban === null) return BAN_LOOKUP_FAILED;
+	if (ban.banned) return GADGET_BAN_REFUSAL;
 
 	// non-binding: the debit below is the real check
 	if ((await afitBalance.readBalance(db, user)) < total) return ({'error': 'Account does not have enough AFIT funds'});
@@ -5447,6 +5569,9 @@ app.get('/productBuyCheck/:user/:product_id', productBuyCheckRateLimit, async fu
 		if (!product) return res.send({ ok: false, reason: 'not_found', error: 'Product not found' });
 		const invalid = gadgetDeliveryError(product) || (gadgetAfitPrice(product) === null ? 'Product price is not valid' : null);
 		if (invalid) return res.send({ ok: false, reason: 'invalid', error: invalid });
+		const ban = await banCheck.status(String(req.params.user));
+		if (ban === null) return res.send({ ok: false, reason: 'requirements_unavailable', error: gadgetRules.ERRORS.requirements_unavailable });
+		if (ban.banned) return res.send({ ok: false, reason: GADGET_BAN_REFUSAL.reason, error: GADGET_BAN_REFUSAL.error });
 		const verdict = await gadgetRules.purchaseCheck(db, String(req.params.user), product, 1, gadgetRuleDeps, Date.now());
 		res.send(verdict.ok ? { ok: true } : { ok: false, reason: verdict.reason, error: verdict.error });
 	} catch (err) {
@@ -8023,7 +8148,16 @@ async function gadgetAgeRefusal(user) {
 	return own ? ({'error': 'Product not found'}) : null;
 }
 
+// A banned account switches nothing on; answered before its transaction is used.
+async function gadgetBanRefusal(user) {
+	const ban = await banCheck.status(user);
+	if (ban === null) return ({'error': 'Error activating gadget'});
+	return ban.banned ? GADGET_BAN_REFUSAL : null;
+}
+
 async function performActivateMultiTrx(req){
+	const refused = await gadgetBanRefusal(req.params.user);
+	if (refused) return refused;
 	return withGadgetActivateLock(req.params.user, () => performActivateMultiTrxLocked(req));
 }
 
@@ -8202,6 +8336,8 @@ async function boughtRowFor(user, gadget, isGiftPair, withFriend) {
 
 /* activates one bought gadget, once its activate-gadget transaction is in verified_tx */
 async function performActivateTrx(req){
+	const refused = await gadgetBanRefusal(req.params.user);
+	if (refused) return refused;
 	return withGadgetActivateLock(req.params.user, () => performActivateTrxLocked(req));
 }
 
@@ -9580,6 +9716,12 @@ const rewardActifitTokenWeb = async function (req, reward_activity) {
 		const tokenEntry = await db.collection('user_login_token').findOne(sessionToken.sessionFilter(req.params.user, userToken));
 		if (!tokenEntry) {
 			console.log('rewardActifitTokenWeb: invalid token for user ' + req.params.user);
+			return rewarded;
+		}
+		// a security hold ends every session, as in checkHdrs (an unreadable ban list refuses too)
+		const ban = await banCheck.status(req.params.user);
+		if (!ban || ban.hold) {
+			console.log('rewardActifitTokenWeb: ' + (ban ? 'security hold' : 'ban list unavailable') + ' for ' + req.params.user);
 			return rewarded;
 		}
 		// Blockchain verification: confirm the action was performed via the Actifit interface
