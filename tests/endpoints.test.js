@@ -173,13 +173,13 @@ describe('App Endpoints', () => {
   });
 
   describe('GET /userSettings/:user', () => {
-    test('returns user settings when found', async () => {
-      global.__mockFindOne.mockImplementationOnce(() => Promise.resolve({ user: 'testuser', notifications: true }));
+    test('returns user settings when found, known keys only', async () => {
+      global.__mockFindOne.mockImplementationOnce(() => Promise.resolve({ user: 'testuser', settings: { post: true, probe: 'x' } }));
 
       const res = await request(app).get('/userSettings/testuser');
 
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ user: 'testuser', notifications: true });
+      expect(res.body).toEqual({ user: 'testuser', settings: { post: true } });
     });
 
     test('returns empty object when user settings not found', async () => {

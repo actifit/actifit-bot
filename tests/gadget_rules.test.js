@@ -68,3 +68,31 @@ describe('rankFrom', () => {
 		expect(Number.isNaN(rules.rankFrom('{}'))).toBe(true);
 	});
 });
+
+describe('maxPerUserCheck: paid HIVE orders not yet delivered count', () => {
+	const { ObjectId } = require('mongodb');
+	const { createFakeDb } = require('./helpers/fake_mongo');
+	const pid = new ObjectId();
+	const other = new ObjectId();
+	test('pending copies count, delivered items and other orders do not', async () => {
+		const f = createFakeDb();
+		const product = { _id: pid, max_per_user: 2 };
+		await f.db.collection('user_gadgets').insertOne({ user: 'alice', gadget: pid });
+		expect((await rules.maxPerUserCheck(f.db, 'alice', product, 1)).ok).toBe(true);
+		// a stalled order for one copy: owned 1 + pending 1 + this 1 > 2
+		await f.db.collection('gadget_transactions_hive').insertOne({ _id: 'hive_order:t1', user: 'alice', status: 'pending', product_id: String(pid), delivered_idx: [] });
+		expect((await rules.maxPerUserCheck(f.db, 'alice', product, 1)).reason).toBe('max_per_user');
+		// its item delivered (now a user_gadgets row): not counted twice
+		await f.db.collection('gadget_transactions_hive').updateOne({ _id: 'hive_order:t1' }, { $set: { delivered_idx: [0] } });
+		expect((await rules.maxPerUserCheck(f.db, 'alice', product, 1)).ok).toBe(true);
+		// refused orders, other products, other buyers: not counted
+		await f.db.collection('gadget_transactions_hive').insertMany([
+			{ _id: 'hive_order:t2', user: 'alice', status: 'refused', product_id: String(pid) },
+			{ _id: 'hive_order:t3', user: 'alice', status: 'pending', product_ids: [String(other), String(other)], delivered_idx: [] },
+			{ _id: 'hive_order:t4', user: 'bob', status: 'pending', product_id: String(pid), delivered_idx: [] },
+		]);
+		expect((await rules.maxPerUserCheck(f.db, 'alice', product, 1)).ok).toBe(true);
+		await f.db.collection('gadget_transactions_hive').insertOne({ _id: 'hive_order:t5', user: 'alice', status: 'pending', product_ids: [String(other), String(pid)], delivered_idx: [0] });
+		expect((await rules.maxPerUserCheck(f.db, 'alice', product, 1)).reason).toBe('max_per_user');
+	});
+});

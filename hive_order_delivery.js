@@ -75,7 +75,7 @@ async function claimWithoutOrder(db, tx_id, purpose, { enabled, maxAgeMs, now = 
 function createHiveOrderDelivery(deps) {
 	const {
 		getDb, ObjectId, grabProductInfo, grabUserTokens, minTicketTokens, afitHivePrice,
-		grantBadge, takeStock, notifyTicket, isAgeFlagged, claimRecoveryOn = () => false, log = console.log,
+		grantBadge, takeStock, notifyTicket, isAgeFlagged, isBanned = async () => false, claimRecoveryOn = () => false, log = console.log,
 		now = () => Date.now(), leaseMs = LEASE_MS, token = () => crypto.randomBytes(12).toString('hex'),
 	} = deps;
 	const orders = () => getDb().collection('gadget_transactions_hive');
@@ -227,24 +227,25 @@ function createHiveOrderDelivery(deps) {
 		} catch (_) { /* the lease runs out by itself */ }
 	}
 
-	// A pending order of an account flagged under 18 since it was paid: not delivered further,
-	// recorded as refused for a refund by hand (what was already delivered is on the row).
-	async function refuseFlagged(order) {
+	// A pending order of an account flagged under 18, or banned, since it was paid: not delivered
+	// further, recorded as refused for a refund by hand (what was already delivered is on the row).
+	// `why` 'ineligible' (age) or 'banned'.
+	async function refuseFlagged(order, why = 'ineligible') {
 		const ids = orderProductIds(order);
 		const rowIds = Array.isArray(order.gadget_row_ids) ? order.gadget_row_ids : [];
 		const delivered = await getDb().collection('user_gadgets').countDocuments({ _id: { $in: rowIds } });
-		log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed) for ' + order.user + ': ineligible, trx ' + order.trxID + ', ' + delivered + ' of ' + ids.length + ' items delivered');
+		log('!!! gadget HIVE buy REFUSED AFTER PAYMENT (refund needed) for ' + order.user + ': ' + why + ', trx ' + order.trxID + ', ' + delivered + ' of ' + ids.length + ' items delivered');
 		await orders().updateOne({ _id: order._id, lease_token: order.lease_token }, {
 			$set: {
-				status: 'refused', reason: 'inactive', refuse_reason_internal: 'ineligible', refund_pending: true,
-				note: 'Refused after payment (ineligible) with ' + delivered + ' of ' + ids.length + ' items delivered: refund the rest by hand',
+				status: 'refused', reason: why === 'banned' ? 'banned' : 'inactive', refuse_reason_internal: why, refund_pending: true,
+				note: 'Refused after payment (' + why + ') with ' + delivered + ' of ' + ids.length + ' items delivered: refund the rest by hand',
 			},
 			$unset: { lease_until: '', lease_token: '' },
 		});
 	}
 
-	// A retry of a trx whose order is still pending: take the lease, check the age flag again (a
-	// reward path reads it fresh), then deliver the rest.
+	// A retry of a trx whose order is still pending: take the lease, check the ban list and the age
+	// flag again (either may have changed since it was paid), then deliver the rest.
 	async function resume(order) {
 		const t = new Date(now());
 		const lease = token();
@@ -259,6 +260,18 @@ function createHiveOrderDelivery(deps) {
 			return DELIVERY_FAILED;
 		}
 		if (!claimed) return IN_PROGRESS;
+		const banned = await isBanned(claimed.user);
+		if (banned === null) {
+			await release(claimed);
+			return { refusal: 'ban_lookup_failed' };
+		}
+		if (banned) {
+			try { await refuseFlagged(claimed, 'banned'); } catch (err) {
+				log('!!! gadget HIVE buy: refusal NOT recorded for trx ' + claimed.trxID + ' - ' + (err && err.message));
+				await release(claimed);
+			}
+			return { refusal: 'banned' };
+		}
 		const flagged = await isAgeFlagged(claimed.user);
 		if (flagged === null) {
 			await release(claimed);

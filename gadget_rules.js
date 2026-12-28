@@ -88,12 +88,27 @@ function rankFrom(r) {
 	return parseFloat(o && o.user_rank);
 }
 
+// Copies of a product in the user's HIVE orders that are paid but not yet delivered (status
+// 'pending', resumed by a retry or the sweep): they count toward max_per_user like owned ones.
+// An item already delivered (delivered_idx) is a user_gadgets row, counted there instead.
+async function pendingHiveCopies(db, user, product) {
+	const id = String(product._id);
+	const orders = await db.collection('gadget_transactions_hive').find({ user: userIn(user), status: 'pending' }).toArray();
+	let n = 0;
+	for (const o of orders) {
+		const ids = Array.isArray(o.product_ids) ? o.product_ids : [o.product_id];
+		const done = new Set(Array.isArray(o.delivered_idx) ? o.delivered_idx : []);
+		ids.forEach((pid, i) => { if (String(pid) === id && !done.has(i)) n++; });
+	}
+	return n;
+}
+
 async function maxPerUserCheck(db, user, product, qty) {
 	const max = parseInt(product.max_per_user);
 	if (!Number.isInteger(max) || max <= 0) return { ok: true };
 	// a gift copy from a friend (gadget_extras) does not use up the user's own limit
 	const owned = await db.collection('user_gadgets').countDocuments({ user: userIn(user), gadget: new ObjectId(String(product._id)), source: { $ne: 'gift' } });
-	return owned + qty > max ? fail('max_per_user') : { ok: true };
+	return owned + (await pendingHiveCopies(db, user, product)) + qty > max ? fail('max_per_user') : { ok: true };
 }
 
 // deps: { getRank(user) -> number, getBalance(user) -> number, arenaFinished(user, id) -> bool }.

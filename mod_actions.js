@@ -249,9 +249,13 @@ async function perform(db, moderator, action, params, { auditId = null } = {}) {
 			return { status: 'success' };
 		}
 		case 'unban': {
+			// a security hold is lifted by the team in the database, never by a moderator unban
 			const r = await db.collection('banned_accounts').updateMany(
-				{ user: params.user, ban_status: 'active' }, { $set: { ban_status: 'inactive', unban_date: new Date() } });
+				{ user: params.user, ban_status: 'active', ban_type: { $ne: 'security_hold' } }, { $set: { ban_status: 'inactive', unban_date: new Date() } });
 			const n = r && typeof r.modifiedCount === 'number' ? r.modifiedCount : null;
+			if (n === 0 && await db.collection('banned_accounts').findOne({ user: params.user, ban_status: 'active', ban_type: 'security_hold' })) {
+				return { status: '@' + params.user + ' is on a security hold: contact the Actifit team' };
+			}
 			return { status: n === 0 ? '@' + params.user + ' was not banned' : 'success' };
 		}
 		case 'verifynewbie': {

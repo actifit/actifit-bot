@@ -141,15 +141,16 @@ beforeEach(() => {
 describe('Integration Tests — User & Content Flow', () => {
 
   describe('GET /userSettings/:user', () => {
-    test('returns user settings when found', async () => {
-      const settings = fixtures.createUserSettings('alice', { theme: 'dark' });
+    test('returns user settings when found, known keys only', async () => {
+      const settings = fixtures.createUserSettings('alice', { theme: 'dark', hide_small_balances: true });
       mockDb.collection('user_settings').__seed([settings]);
 
       const res = await request(app).get('/userSettings/alice');
 
       expect(res.status).toBe(200);
       expect(res.body.user).toBe('alice');
-      expect(res.body.settings.theme).toBe('dark');
+      expect(res.body.settings.hide_small_balances).toBe(true);
+      expect(res.body.settings.theme).toBeUndefined();
     });
 
     test('returns empty object when not found', async () => {
