@@ -124,6 +124,11 @@ const sign = (k, msg) => k.sign(dhive.cryptoUtils.sha256(Buffer.from(msg, 'utf8'
 		expect(r.body.reason).toBe('not_enough_reports');
 		await posts('alice', 1);
 		expect((await request(app).get('/claimableFreeAccounts/alice').set('x-acti-token', token)).body).toMatchObject({ status: true });
+		// another account's row is not taken for alice's age
+		require('../../utils').hiveDatabaseCall.mockResolvedValueOnce([{ name: 'other', created: '2020-01-01T00:00:00' }]);
+		r = await request(app).post('/claimFreeSignupAccounts/alice').set('x-acti-token', token);
+		expect(r.body.reason).toBe('account_unverified');
+		expect(await codes('alice')).toBe(0);
 		const [a, b] = await Promise.all([
 			request(app).post('/claimFreeSignupAccounts/alice').set('x-acti-token', token),
 			request(app).post('/claimFreeSignupAccounts/alice').set('x-acti-token', token),

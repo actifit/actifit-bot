@@ -170,6 +170,13 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		expect(completeLogin).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'alice', chainAccount, 'signed-keychain');
 	});
 
+	test("another account's row is a failed lookup, even when its key signed", async () => {
+		chainAccount = { ...chainAccount, name: 'mallory' };
+		const { res } = await login(keyA);
+		expect(res.statusCode).toBe(503);
+		expect(completeLogin).not.toHaveBeenCalled();
+	});
+
 	test('a browser hive-js signature with the second posting key works too', async () => {
 		const { res } = await login(keyB, { signer: signHivejs, method: 'posting' });
 		expect(res.body).toMatchObject({ success: true, src: 'signed-posting' });

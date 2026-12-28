@@ -228,6 +228,8 @@ async function blurtCallWithFailover(run, label){
 // tell "the account does not exist" (null, failed false) from "the lookup failed" (null, failed true).
 async function fetchOneAccount(chainLnk, account_name, label, outcome){
 	const markFailed = () => { if (outcome) outcome.failed = true; };
+	// only the row of the account asked for counts; any other answer is a node failure
+	const rowOf = (rows) => (Array.isArray(rows) && rows[0] && rows[0].name === account_name ? rows[0] : null);
 	// Hive keeps its original single-shot behaviour: hive-js already has working
 	// alternative_api_endpoints wired up at module load, so a second layer here would
 	// only multiply retries.
@@ -238,9 +240,9 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 				NODE_CALL_TIMEOUT_MS,
 				label + ' getAccounts(' + account_name + ')'
 			);
-			if (Array.isArray(account_res) && account_res.length && account_res[0]) return account_res[0];
+			if (rowOf(account_res)) return account_res[0];
 			// a broken/desynced node can answer 200 OK with result: null - a failure, not "no account"
-			if (!Array.isArray(account_res)) markFailed();
+			if (!Array.isArray(account_res) || account_res.length) markFailed();
 			console.log(label + ': node returned no account data for ' + account_name);
 			return null;
 		}catch(err){
@@ -302,8 +304,8 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 				NODE_CALL_TIMEOUT_MS,
 				label + ' getAccounts(' + account_name + ')' + via
 			);
-			if (Array.isArray(account_res) && account_res.length && account_res[0]) return account_res[0];
-			if (Array.isArray(account_res)) anyNodeAnswered = true;
+			if (rowOf(account_res)) return account_res[0];
+			if (Array.isArray(account_res) && !account_res.length) anyNodeAnswered = true;
 			console.log(label + ': node returned no account data for ' + account_name + via);
 		}catch(err){
 			console.log(label + ': account lookup failed for ' + account_name + via + ' - ' + (err && err.message ? err.message : err));
