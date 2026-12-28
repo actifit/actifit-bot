@@ -828,8 +828,11 @@ shortly before 08:00 UTC until that file has been checked and the owner has take
 restart around 08:00 can skip the job. To check it: the `delegations` log on api2 shows
 `fileName:HIVErewards<date>.json` and `The file was saved!`, and the file is a JSON list.
 
-A manual run is only a fallback, when api2's 08:00 pass did not run (decided with the owner).
-It goes through the `else` branch, as below; everything after this point is about such a run.
+If api2's 08:00 pass did not run, a manual run (below) is the only way to get that day's file,
+but it is not a clean fallback: it does not refresh the delegation snapshot, so it writes stale
+values that nothing revisits (item 1, "The case that is not fine"). Decide with the owner before
+running it, and repair that day's rows afterwards as in §7, "Repairing a poisoned day". A manual
+run goes through the `else` branch; everything after this point is about such a run.
 
 ```
 cd <repo root>                # getConfig() reads ./config.json relative to cwd
@@ -851,7 +854,7 @@ signing-URL builder and a mail send, never a broadcast.
 
 **1. It is not read-only. It writes production.** `runRewards(false, false)` →
 `startProcess` runs `processTokenRewards` **and** `updateUserTokens()` *before* it ever
-reaches the Monday gate. So every weekly run rewrites that day's AFIT delegator rows in
+reaches the Monday gate. So every manual run rewrites that day's AFIT delegator rows in
 `token_transactions` and rebuilds the `user_tokens` balance collection — against
 **production Mongo**, because `config.testing` is false and `config.mongo_uri` points at
 the live host. This is normally harmless, and the reason is worth understanding rather
@@ -868,8 +871,10 @@ than trusting:
 **The case that is not fine:** running after 08:00 UTC on a day when api2's 08:00 pass
 **did not run** (process down, env missing, box rebooted). Then the snapshot age is
 unbounded, the values written are stale, and per §7 nothing ever revisits that date.
-**Before running, confirm the 08:00 pass happened** — `pm2 logs delegations --nostream`
-on api2, or check that `hive_active_delegations` was updated today.
+**Before running, check whether the 08:00 pass happened** — `pm2 logs delegations --nostream`
+on api2, or check that `hive_active_delegations` was updated today. If it did not, this is
+exactly that case: only with the owner's decision, and repair the day afterwards (start of
+this section).
 
 **2. The process never exits.** `runRewards` installs `setInterval(loadSteemPrices, 5min)`
 and `setInterval(claimRewards, 1h)` and never clears them, so the event loop stays alive

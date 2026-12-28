@@ -107,8 +107,9 @@
 // (the owner no longer runs `npm run delegate` locally, 2026-12-28).
 //
 // So on THIS box the else branch has no legitimate use: every way of reaching it here
-// is an accident. Do not "fix" it into a no-op anyway - it is the manual fallback run
-// (`npm run delegate`, no BOT_THREAD set) when the 08:00 pass did not run.
+// is an accident. Do not "fix" it into a no-op anyway - it is the manual run (`npm run
+// delegate`, no BOT_THREAD set), used only when the owner decides so, e.g. when the 08:00 pass
+// did not run (it then writes stale values that need a repair: runbook section 8).
 //
 // Such a manual run is NOT read-only: startProcess writes token_transactions and rebuilds
 // user_tokens BEFORE it reaches the Monday gate, against production Mongo, and the
