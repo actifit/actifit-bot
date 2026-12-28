@@ -78,6 +78,14 @@ describe('check', () => {
 		expect(await c.check('u')).toEqual({ ok: true });
 	});
 
+	test('an account the node says does not exist refuses with notFound, and is read again next time', async () => {
+		const getAccountCreated = jest.fn().mockRejectedValueOnce(Object.assign(new Error('account not found'), { notFound: true }))
+			.mockResolvedValue(iso(NOW - 30 * DAY));
+		const { c } = checker({ getAccountCreated });
+		expect(await c.check('u')).toEqual({ ok: false, unknown: true, notFound: true });
+		expect(await c.check('u')).toEqual({ ok: true });
+	});
+
 	test('a creation time is read once per account', async () => {
 		const { c, deps } = checker();
 		await c.check('u');
@@ -167,7 +175,15 @@ describe('chainLookups', () => {
 		expect(call).toHaveBeenCalledWith('get_accounts', [['a']]);
 		await l.getFirstHistory('a');
 		expect(call).toHaveBeenCalledWith('get_account_history', ['a', 0, 1]);
-		await expect(nad.chainLookups(async () => []).getAccountCreated('x')).rejects.toThrow(/not found/);
+		await expect(nad.chainLookups(async () => []).getAccountCreated('x')).rejects.toMatchObject({ message: 'account not found', notFound: true });
+	});
+
+	test('only an empty list is "not found"; no list or no created time is a failed read', async () => {
+		for (const answer of [null, undefined, {}, [{}], [{ created: '' }]]) {
+			const err = await nad.chainLookups(async () => answer).getAccountCreated('x').catch((e) => e);
+			expect(err).toBeInstanceOf(Error);
+			expect(err.notFound).toBeUndefined();
+		}
 	});
 });
 
