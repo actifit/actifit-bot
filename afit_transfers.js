@@ -223,6 +223,7 @@ async function initiateAfitMove(deps, user, body) {
 	}
 	if (deps.newAccountCheck) {
 		const age = await deps.newAccountCheck(user);
+		if (age.notFound) console.log('AFIT move order for ' + user + ' refused: no such Hive account');
 		if (!age.ok) return { error: newAccountDelay.refusalMessage(age, 'move AFIT to Hive-Engine') };
 	}
 	if (amount > limits.maxPerDay) {

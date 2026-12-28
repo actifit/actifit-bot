@@ -117,6 +117,20 @@ describe('delegations.processAfitMoves', () => {
     expect(logs.filter((l) => /^error - AFIT move for .*: account age unreadable/.test(l))).toHaveLength(5);
   });
 
+  test('default wiring: several orders of one user count as one unreadable age', async () => {
+    db.collection('user_tokens').__seed([{ _id: 'bob', user: 'bob', tokens: 1000 }]);
+    db.collection('powering_down_he').__seed(['alice', 'alice', 'alice', 'bob'].map((user) => ({ _id: new ObjectId(), user, daily_afit_transfer: 100, date: new Date() })));
+    const call = jest.spyOn(utils, 'hiveDatabaseCall').mockImplementation(async (method, params) => {
+      if (method === 'get_accounts' && params[0][0] === 'alice') throw new Error('bad answer');
+      return method === 'get_accounts' ? [{ name: 'bob', created: '2020-01-01T00:00:00' }] : [];
+    });
+    const out = await run(chain({ txInfo: async () => LANDED('bob') }), { newAccountCheck: undefined });
+    expect(call.mock.calls.filter(([m]) => m === 'get_accounts').map(([, p]) => p[0][0])).toEqual(['alice', 'bob']);
+    expect(out).toMatchObject({ sent: 1, skipped: 4 });
+    expect(balanceOf('alice')).toBe(1000);
+    expect(balanceOf('bob')).toBe(900);
+  });
+
   test('default wiring: accounts the node says do not exist are skipped, but never stop the reads', async () => {
     for (const u of ['b1', 'b2', 'b3', 'b4']) {
       db.collection('user_tokens').__seed([{ _id: u, user: u, tokens: 1000 }]);

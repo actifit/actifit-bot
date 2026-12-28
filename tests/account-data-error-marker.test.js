@@ -45,6 +45,16 @@ describe('getAccountData error marker (Blurt)', () => {
 
   const down = () => { throw new Error('503'); };
 
+  test('a node answering another account is passed over for the next one', async () => {
+    stubBlurt((url) => (url.startsWith(NODES[0]) ? [{ name: 'other' }] : [ACCT]));
+    expect((await utils.getAccountData('someuser', 'BLURT')).BLURT).toEqual(ACCT);
+  });
+
+  test('every node answering another account is a failure', async () => {
+    stubBlurt(() => [{ name: 'other' }]);
+    expect((await utils.getAccountData('someuser', 'BLURT', { markErrors: true })).BLURT).toEqual({ error: true });
+  });
+
   test('every node failing gives {error: true} with markErrors', async () => {
     stubBlurt(down);
     const out = await utils.getAccountData('someuser', 'BLURT', { markErrors: true });
@@ -101,6 +111,13 @@ describe('getAccountData error marker (Hive)', () => {
   test('a Hive node answering result: null is a failure', async () => {
     jest.spyOn(hive.api, 'getAccountsAsync').mockResolvedValue(null);
     expect((await utils.getAccountData('someuser', 'HIVE', { markErrors: true })).HIVE).toEqual({ error: true });
+  });
+
+  test.each([['another account', [{ name: 'other' }]], ['an empty row', [{}]], ['a null row', [null]]])('a Hive node answering %s is a failure', async (_, rows) => {
+    jest.spyOn(hive.api, 'getAccountsAsync').mockResolvedValue(rows);
+    expect((await utils.getAccountData('someuser', 'HIVE', { markErrors: true })).HIVE).toEqual({ error: true });
+    expect((await utils.getAccountData('someuser', 'HIVE')).HIVE).toBeNull();
+    expect(await utils.validateAccountLogin('someuser', 'any-key', 'HIVE')).toEqual({ result: false, node_error: true });
   });
 
   test('a Hive "no account" answer stays null', async () => {

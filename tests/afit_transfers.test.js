@@ -159,6 +159,11 @@ describe('initiateAfitMove', () => {
     expect(out).toEqual({ error: 'New accounts can move AFIT to Hive-Engine from 2027-01-04 01:10 UTC.' });
     out = await afitTransfers.initiateAfitMove(deps({ newAccountCheck: async () => ({ ok: false, unknown: true }) }), 'alice', { amount: 10 });
     expect(out.error).toMatch(/try again later/);
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    out = await afitTransfers.initiateAfitMove(deps({ newAccountCheck: async () => ({ ok: false, unknown: true, notFound: true }) }), 'alice', { amount: 10 });
+    expect(out.error).toMatch(/try again later/);
+    expect(log.mock.calls).toEqual([['AFIT move order for alice refused: no such Hive account']]);
+    log.mockRestore();
     expect(db.collection('powering_down_he').__data()).toHaveLength(0);
     const check = jest.fn(async () => ({ ok: true }));
     await expect(afitTransfers.initiateAfitMove(deps({ newAccountCheck: check }), 'alice', { amount: 10 })).resolves.toMatchObject({ status: 'Success' });

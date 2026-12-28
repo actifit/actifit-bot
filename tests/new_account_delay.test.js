@@ -179,8 +179,15 @@ describe('chainLookups', () => {
 		await expect(nad.chainLookups(async () => []).getAccountCreated('x')).rejects.toMatchObject({ message: 'account not found', notFound: true });
 	});
 
+	test('the oldest accounts are read', async () => {
+		const l = nad.chainLookups(async () => [{ name: 'x', created: '2016-03-24T16:05:00' }]);
+		expect(await l.getAccountCreated('x')).toBe('2016-03-24T16:05:00Z');
+	});
+
 	test('only an empty list is "not found"; no list, another account or no created time is a failed read', async () => {
-		for (const answer of [null, undefined, {}, [null], [{}], [{ name: 'x', created: '' }], [{ name: 'y', created: '2020-01-01T00:00:00' }]]) {
+		for (const answer of [null, undefined, {}, [null], [{}], [{ name: 'x', created: '' }], [{ name: 'x', created: '0' }], [{ name: 'x', created: '1' }],
+			[{ name: 'x', created: 1451606400 }], [{ name: 'x', created: '1970-01-01T00:00:00' }], [{ name: 'x', created: '2016-03-23T23:59:59' }],
+			[{ name: 'x', created: '2020-13-01T00:00:00' }], [{ name: 'x', created: '2020-01-01' }], [{ name: 'y', created: '2020-01-01T00:00:00' }]]) {
 			const err = await nad.chainLookups(async () => answer).getAccountCreated('x').catch((e) => e);
 			expect(err).toBeInstanceOf(Error);
 			expect(err.notFound).toBeUndefined();
