@@ -877,13 +877,22 @@ async function processAfitMoves(testMode, deps = {}){
 		const poweringDown = await db.collection('powering_down_he').find().toArray();
 		const banned = new Set((await db.collection('banned_accounts').find({ban_status:"active"}).toArray()).map((b) => b.user));
 		const ageRestricted = await ageRestrictedSet();
-		// new-account delay: an account younger than new_account_delay_days moves nothing yet
+		// new-account delay: an account younger than new_account_delay_days moves nothing yet. The
+		// ages are read through the multi-node client, each read given up after 15 s; after 3
+		// unreadable in a row the rest of today's orders are skipped without asking (kept as they are).
 		const newAccountCheck = deps.newAccountCheck || newAccountDelay.createChecker({
 			getDb: () => db,
 			getConfig: () => cfg,
-			...newAccountDelay.chainLookups((method, params) => chain.database.call(method, params)),
+			...newAccountDelay.chainLookups((method, params) => utils.hiveDatabaseCall(method, params)),
 			isBanned: async (user) => banned.has(user),
 		}).check;
+		let ageUnreadableInARow = 0;
+		const accountAge = async (user) => {
+			if (ageUnreadableInARow >= 3) return { ok: false, unknown: true };
+			const r = await newAccountCheck(user);
+			ageUnreadableInARow = r.unknown ? ageUnreadableInARow + 1 : 0;
+			return r;
+		};
 		const today = moment().utc().format('YYYY-MM-DD');
 		const winStart = moment().utc().startOf('date').toDate();
 		const expiryCutoff = moment(winStart).subtract(cfg.afit_powerdown_days || 7, 'days').toDate();
@@ -915,9 +924,10 @@ async function processAfitMoves(testMode, deps = {}){
 				continue;
 			}
 			// too new, or its creation time unreadable: skipped (the order stays as it is)
-			const age = await newAccountCheck(entry.user);
+			const age = await accountAge(entry.user);
 			if (!age.ok){
-				console.log('AFIT move for ' + entry.user + ': ' + (age.unknown ? 'account age unreadable' : 'new account, moves from ' + age.until.toISOString()) + '. Skip');
+				console.log(age.unknown ? 'error - AFIT move for ' + entry.user + ': account age unreadable. Skip'
+					: 'AFIT move for ' + entry.user + ': new account, moves from ' + age.until.toISOString() + '. Skip');
 				summary.skipped++;
 				continue;
 			}

@@ -86,6 +86,37 @@ describe('delegations.processAfitMoves', () => {
     }
   });
 
+  test('default wiring (no injected check): a young account is skipped, an old one moves; ages via the multi-node call', async () => {
+    const DAY = 86400000;
+    const age = { alice: 30, bob: 2 };
+    db.collection('user_tokens').__seed([{ _id: 'bob', user: 'bob', tokens: 1000 }]);
+    db.collection('powering_down_he').__seed([{ _id: new ObjectId(), user: 'bob', daily_afit_transfer: 100, date: new Date() }]);
+    const call = jest.spyOn(utils, 'hiveDatabaseCall').mockImplementation(async (method, params) => {
+      if (method === 'get_accounts') return [{ created: new Date(Date.now() - age[params[0][0]] * DAY).toISOString().slice(0, 19) }];
+      return [];
+    });
+    const c = chain({ txInfo: async () => LANDED('alice') });
+    const out = await run(c, { newAccountCheck: undefined });
+    expect(call).toHaveBeenCalledWith('get_accounts', [['bob']]);
+    expect(out).toMatchObject({ sent: 1, skipped: 1 });
+    expect(balanceOf('alice')).toBe(900);
+    expect(balanceOf('bob')).toBe(1000);
+  });
+
+  test('default wiring: after 3 unreadable ages in a row the rest are skipped without asking', async () => {
+    for (const u of ['b1', 'b2', 'b3', 'b4']) {
+      db.collection('user_tokens').__seed([{ _id: u, user: u, tokens: 1000 }]);
+      db.collection('powering_down_he').__seed([{ _id: new ObjectId(), user: u, daily_afit_transfer: 100, date: new Date() }]);
+    }
+    const call = jest.spyOn(utils, 'hiveDatabaseCall').mockRejectedValue(new Error('node down'));
+    const logs = [];
+    jest.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+    const out = await run(chain(), { newAccountCheck: undefined });
+    expect(call.mock.calls.filter(([m]) => m === 'get_accounts')).toHaveLength(3);
+    expect(out).toMatchObject({ sent: 0, skipped: 5 });
+    expect(logs.filter((l) => /^error - AFIT move for .*: account age unreadable/.test(l))).toHaveLength(5);
+  });
+
   test('the same order is not sent twice on one day', async () => {
     const c = chain({ txInfo: async () => LANDED('alice') });
     await run(c);

@@ -13,29 +13,41 @@
  */
 
 const DEFAULT_DAYS = 7;
+const MAX_DAYS = 365;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const CHAIN_TIMEOUT_MS = 15 * 1000;
 const REVIEWS = 'new_account_reviews';
 const CREATE_OPS = new Set(['account_create', 'account_create_with_delegation', 'create_claimed_account']);
 
+// only a number (or a numeric string) from 0 to MAX_DAYS; anything else means the default
 function delayDays(config) {
 	const v = config ? config.new_account_delay_days : undefined;
-	if (v === undefined || v === null || v === '') return DEFAULT_DAYS;
-	const n = Number(v);
-	return Number.isFinite(n) && n >= 0 ? n : DEFAULT_DAYS;
+	const n = typeof v === 'number' ? v : (typeof v === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(v) ? Number(v) : NaN);
+	return Number.isFinite(n) && n >= 0 && n <= MAX_DAYS ? n : DEFAULT_DAYS;
 }
 
-/** Chain reads through a condenser `call(method, params)`. */
-function chainLookups(call) {
+function withTimeout(promise, ms, what) {
+	let timer;
+	const expired = new Promise((_, reject) => {
+		timer = setTimeout(() => reject(new Error(what + ' timed out')), ms);
+		if (timer && timer.unref) timer.unref();
+	});
+	return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+}
+
+/** Chain reads through a condenser `call(method, params)`, each given up after `timeoutMs`. */
+function chainLookups(call, { timeoutMs = CHAIN_TIMEOUT_MS } = {}) {
 	return {
 		// chain `created` is UTC without a zone
 		getAccountCreated: async (user) => {
-			const rows = await call('get_accounts', [[user]]);
+			const rows = await withTimeout(Promise.resolve().then(() => call('get_accounts', [[user]])), timeoutMs, 'get_accounts');
 			const created = Array.isArray(rows) && rows[0] && rows[0].created;
 			if (typeof created !== 'string' || !created) throw new Error('account not found');
 			return /Z$/.test(created) ? created : created + 'Z';
 		},
 		// the account's first history entries; entry 0 is the op that created it
-		getFirstHistory: (user) => call('get_account_history', [user, 0, 1]),
+		getFirstHistory: (user) => withTimeout(Promise.resolve().then(() => call('get_account_history', [user, 0, 1])), timeoutMs, 'get_account_history'),
 	};
 }
 
@@ -57,7 +69,13 @@ function creatorFrom(history, user) {
  */
 function createChecker({ getDb, getConfig, getAccountCreated, getFirstHistory, isBanned, log = console.log, now = Date.now, cacheMax = 5000 }) {
 	const createdAt = new Map(); // a creation time never changes: kept once read
-	const reviewed = new Set(); // looked at in this process
+	const creators = new Map(); // nor does the creator: kept once a creation op was read
+	const listed = new Set(); // review row written (or already there)
+	const inFlight = new Set();
+	const remember = (coll, key, value) => {
+		if (coll.size >= cacheMax) coll.delete(coll.keys().next().value);
+		if (coll instanceof Map) coll.set(key, value); else coll.add(key);
+	};
 
 	async function createdMs(user) {
 		if (createdAt.has(user)) return createdAt.get(user);
@@ -66,23 +84,31 @@ function createChecker({ getDb, getConfig, getAccountCreated, getFirstHistory, i
 		const t = raw instanceof Date ? raw.getTime()
 			: Date.parse(typeof raw === 'string' && !/(Z|[+-]\d\d:?\d\d)$/.test(raw) ? raw + 'Z' : raw);
 		if (!Number.isFinite(t)) throw new Error('creation time unreadable');
-		if (createdAt.size >= cacheMax) createdAt.delete(createdAt.keys().next().value);
-		createdAt.set(user, t);
+		remember(createdAt, user, t);
 		return t;
 	}
 
+	// Asked on every check of a young account until its row is written: the creator is read from
+	// the chain once, its ban status (a cached list) each time, as the creator may be banned later.
 	async function reviewIfCreatedByBanned(user, created) {
-		if (reviewed.has(user)) return;
-		reviewed.add(user);
+		if (listed.has(user) || inFlight.has(user)) return;
+		inFlight.add(user);
 		try {
-			const creator = creatorFrom(await getFirstHistory(user), user);
-			if (!creator || !(await isBanned(creator))) return;
+			let creator = creators.get(user);
+			if (creator === undefined) {
+				creator = creatorFrom(await getFirstHistory(user), user);
+				if (!creator) return; // no creation op in the answer: read again next time
+				remember(creators, user, creator);
+			}
+			if (!(await isBanned(creator))) return;
 			const r = await getDb().collection(REVIEWS).updateOne({ _id: user }, { $setOnInsert: {
 				user, creator, created_at: new Date(created), listed_at: new Date(now()), reason: 'created_by_banned', status: 'open' } }, { upsert: true });
+			remember(listed, user);
 			if (r && r.upsertedCount) log('new account delay: ' + user + ' was created by a banned account, listed for review');
 		} catch (err) {
-			reviewed.delete(user); // looked at again next time
 			log('new account delay: creator check failed for ' + user + ' - ' + (err && err.message ? err.message : err));
+		} finally {
+			inFlight.delete(user);
 		}
 	}
 
@@ -105,10 +131,11 @@ function createChecker({ getDb, getConfig, getAccountCreated, getFirstHistory, i
 	return { check, reviewIfCreatedByBanned };
 }
 
-/** The answer a route gives for a refused check. */
+/** The answer a route gives for a refused check (the time rounded up to the minute, so it is never early). */
 function refusalMessage(r, what) {
 	if (r.unknown) return 'We could not check your account right now. Please try again later.';
-	return 'New accounts can ' + what + ' from ' + r.until.toISOString().slice(0, 16).replace('T', ' ') + ' UTC.';
+	const at = new Date(Math.ceil(r.until.getTime() / MINUTE_MS) * MINUTE_MS);
+	return 'New accounts can ' + what + ' from ' + at.toISOString().slice(0, 16).replace('T', ' ') + ' UTC.';
 }
 
-module.exports = { DEFAULT_DAYS, REVIEWS, delayDays, chainLookups, creatorFrom, createChecker, refusalMessage };
+module.exports = { DEFAULT_DAYS, MAX_DAYS, REVIEWS, delayDays, chainLookups, creatorFrom, createChecker, refusalMessage };

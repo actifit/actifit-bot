@@ -156,7 +156,7 @@ describe('initiateAfitMove', () => {
   test('a new account cannot place an order (nothing stored); an unreadable age asks to retry', async () => {
     const until = new Date('2027-01-04T01:09:21Z');
     let out = await afitTransfers.initiateAfitMove(deps({ newAccountCheck: async () => ({ ok: false, until }) }), 'alice', { amount: 10 });
-    expect(out).toEqual({ error: 'New accounts can move AFIT to Hive-Engine from 2027-01-04 01:09 UTC.' });
+    expect(out).toEqual({ error: 'New accounts can move AFIT to Hive-Engine from 2027-01-04 01:10 UTC.' });
     out = await afitTransfers.initiateAfitMove(deps({ newAccountCheck: async () => ({ ok: false, unknown: true }) }), 'alice', { amount: 10 });
     expect(out.error).toMatch(/try again later/);
     expect(db.collection('powering_down_he').__data()).toHaveLength(0);

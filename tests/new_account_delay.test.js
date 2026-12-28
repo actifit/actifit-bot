@@ -49,6 +49,9 @@ describe('delayDays', () => {
 		expect(nad.delayDays({ new_account_delay_days: -1 })).toBe(7);
 		expect(nad.delayDays({ new_account_delay_days: 'x' })).toBe(7);
 		expect(nad.delayDays({ new_account_delay_days: '' })).toBe(7);
+		// only real numbers: blanks, booleans, lists and absurd values keep 7
+		for (const v of [' ', false, true, [], [3], {}, 1e9, Infinity, '1e9']) expect(nad.delayDays({ new_account_delay_days: v })).toBe(7);
+		expect(nad.delayDays({ new_account_delay_days: 365 })).toBe(365);
 	});
 });
 
@@ -91,6 +94,20 @@ describe('check', () => {
 });
 
 describe('accounts created by a banned account are listed for review', () => {
+	test('a creator banned later is seen on a later check (its history read once); an answer with no creation op is read again', async () => {
+		let bannedNow = false;
+		const getFirstHistory = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce([]).mockImplementation(async (u) => created(u, 'late.one'));
+		const { c, db } = checker({ getFirstHistory, isBanned: jest.fn(async () => bannedNow) });
+		for (let i = 0; i < 3; i++) { await c.check('kid4'); await settle(); }
+		expect(getFirstHistory).toHaveBeenCalledTimes(3);
+		expect(db.rows.size).toBe(0);
+		bannedNow = true;
+		await c.check('kid4');
+		await settle();
+		expect(db.rows.get('kid4')).toMatchObject({ creator: 'late.one', status: 'open' });
+		expect(getFirstHistory).toHaveBeenCalledTimes(3);
+	});
+
 	test('a young account made by a banned account is listed once, with its creator', async () => {
 		const { c, db, deps } = checker({ getFirstHistory: jest.fn(async (u) => created(u, 'banned.one', 'create_claimed_account')) });
 		expect((await c.check('kid1')).ok).toBe(false);
@@ -137,6 +154,12 @@ describe('accounts created by a banned account are listed for review', () => {
 });
 
 describe('chainLookups', () => {
+	test('a node that never answers is given up after the timeout', async () => {
+		const l = nad.chainLookups(() => new Promise(() => {}), { timeoutMs: 20 });
+		await expect(l.getAccountCreated('a')).rejects.toThrow(/timed out/);
+		await expect(l.getFirstHistory('a')).rejects.toThrow(/timed out/);
+	});
+
 	test('reads get_accounts and the first history entries', async () => {
 		const call = jest.fn(async (m) => (m === 'get_accounts' ? [{ created: '2026-12-28T01:09:21' }] : created('a', 'm')));
 		const l = nad.chainLookups(call);
@@ -148,8 +171,9 @@ describe('chainLookups', () => {
 	});
 });
 
-test('refusalMessage names the UTC time, or asks to retry', () => {
+test('refusalMessage names the UTC time rounded up to the minute, or asks to retry', () => {
 	expect(nad.refusalMessage({ ok: false, until: new Date('2027-01-04T01:09:21Z') }, 'move AFIT to Hive-Engine'))
-		.toBe('New accounts can move AFIT to Hive-Engine from 2027-01-04 01:09 UTC.');
+		.toBe('New accounts can move AFIT to Hive-Engine from 2027-01-04 01:10 UTC.');
+	expect(nad.refusalMessage({ ok: false, until: new Date('2027-01-04T01:09:00Z') }, 'x')).toMatch(/01:09 UTC/);
 	expect(nad.refusalMessage({ ok: false, unknown: true }, 'x')).toMatch(/try again later/);
 });
