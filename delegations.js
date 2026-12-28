@@ -880,6 +880,7 @@ async function processAfitMoves(testMode, deps = {}){
 		// new-account delay: an account younger than new_account_delay_days moves nothing yet. The
 		// ages are read through the multi-node client, each read given up after 15 s; after 3
 		// unreadable in a row the rest of today's orders are skipped without asking (kept as they are).
+		// An account the node says does not exist is skipped too, but is an answer, not a failed read.
 		const newAccountCheck = deps.newAccountCheck || newAccountDelay.createChecker({
 			getDb: () => db,
 			getConfig: () => cfg,
@@ -890,7 +891,7 @@ async function processAfitMoves(testMode, deps = {}){
 		const accountAge = async (user) => {
 			if (ageUnreadableInARow >= 3) return { ok: false, unknown: true };
 			const r = await newAccountCheck(user);
-			ageUnreadableInARow = r.unknown ? ageUnreadableInARow + 1 : 0;
+			ageUnreadableInARow = r.unknown && !r.notFound ? ageUnreadableInARow + 1 : 0;
 			return r;
 		};
 		const today = moment().utc().format('YYYY-MM-DD');
@@ -926,7 +927,8 @@ async function processAfitMoves(testMode, deps = {}){
 			// too new, or its creation time unreadable: skipped (the order stays as it is)
 			const age = await accountAge(entry.user);
 			if (!age.ok){
-				console.log(age.unknown ? 'error - AFIT move for ' + entry.user + ': account age unreadable. Skip'
+				console.log(age.notFound ? 'AFIT move for ' + entry.user + ': no such Hive account. Skip'
+					: age.unknown ? 'error - AFIT move for ' + entry.user + ': account age unreadable. Skip'
 					: 'AFIT move for ' + entry.user + ': new account, moves from ' + age.until.toISOString() + '. Skip');
 				summary.skipped++;
 				continue;
