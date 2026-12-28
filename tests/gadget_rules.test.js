@@ -44,6 +44,13 @@ describe('requirementsCheck (rank and AFIT)', () => {
 		expect((await rules.requirementsCheck(noDb, 'a', p, deps(39.9, 100))).reason).toBe('requirements');
 		expect((await rules.requirementsCheck(noDb, 'a', p, deps(50, 99))).reason).toBe('requirements');
 	});
+	test('a partial rank (BSC unreadable): enough lets the buy through, short of it is retryable, not refused', async () => {
+		const partial = (rank) => ({ getRank: async () => ({ rank, partial: true }), getBalance: async () => 100 });
+		expect((await rules.requirementsCheck(noDb, 'a', p, partial(40))).ok).toBe(true);
+		expect((await rules.requirementsCheck(noDb, 'a', p, partial(39.9))).reason).toBe('requirements_unavailable');
+		expect((await rules.requirementsCheck(noDb, 'a', p, partial(NaN))).reason).toBe('requirements_unavailable');
+		expect((await rules.requirementsCheck(noDb, 'a', p, { getRank: async () => ({ rank: 39.9 }), getBalance: async () => 100 })).reason).toBe('requirements');
+	});
 	test('a lookup that fails or returns no number refuses, never lets the buy through', async () => {
 		const boom = { getRank: async () => { throw new Error('rank down'); }, getBalance: async () => 1e9 };
 		const log = jest.spyOn(console, 'log').mockImplementation(() => {});

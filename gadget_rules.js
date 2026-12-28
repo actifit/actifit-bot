@@ -111,7 +111,8 @@ async function maxPerUserCheck(db, user, product, qty) {
 	return owned + (await pendingHiveCopies(db, user, product)) + qty > max ? fail('max_per_user') : { ok: true };
 }
 
-// deps: { getRank(user) -> number, getBalance(user) -> number, arenaFinished(user, id) -> bool }.
+// deps: { getRank(user) -> number | {rank, partial: true}, getBalance(user) -> number, arenaFinished(user, id) -> bool }.
+// A partial rank (read without part of its sources) that does not meet a requirement is retryable.
 // A lookup that fails or answers something else refuses the buy (requirements_unavailable),
 // never lets it through.
 async function requirementsCheck(db, user, product, deps) {
@@ -121,9 +122,11 @@ async function requirementsCheck(db, user, product, deps) {
 		const item = req.item.trim().toLowerCase();
 		try {
 			if (item === 'user rank') {
-				const rank = await deps.getRank(user);
+				const got = await deps.getRank(user);
+				const partial = !!(got && typeof got === 'object' && got.partial);
+				const rank = got && typeof got === 'object' ? got.rank : got;
 				if (!Number.isFinite(rank)) return fail('requirements_unavailable');
-				if (!(rank >= parseFloat(req.level))) return fail('requirements');
+				if (!(rank >= parseFloat(req.level))) return fail(partial ? 'requirements_unavailable' : 'requirements');
 			} else if (item === 'afit') {
 				const bal = await deps.getBalance(user);
 				if (!Number.isFinite(bal)) return fail('requirements_unavailable');
