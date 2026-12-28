@@ -144,6 +144,16 @@ describe('sessions', () => {
     votes.mockRestore();
   });
 
+  test('a BSC wallet must be a BSC address to be stored', async () => {
+    const store = (wallet) => get('/storeUserWalletAddress?user=hank&wallet=' + encodeURIComponent(wallet), sessionFor('hank'));
+    expect((await store('my wallet')).body).toEqual({ error: 'incorrect address' });
+    expect((await store('0x' + 'a'.repeat(39))).body).toEqual({ error: 'incorrect address' });
+    expect(mockFake.rows('user_wallet_address')).toHaveLength(0);
+    // a real address goes on to be stored (the fake DB does not report `acknowledged`, so the answer is not checked)
+    expect((await store('0x' + 'aB3'.repeat(13) + 'c')).body).not.toEqual({ error: 'incorrect address' });
+    expect(mockFake.rows('user_wallet_address')).toEqual([expect.objectContaining({ user: 'hank', chain: 'BSC' })]);
+  });
+
   test('settings saved through Keychain keep known keys only', async () => {
     ctx.utils.findVerifyTrx.mockResolvedValueOnce({ operations: [['custom_json',
       { required_posting_auths: ['gina'], id: 'actifit-settings', json: JSON.stringify({ post: true, probe: 'x', 'user_tokens.tokens': 9 }) }]] });

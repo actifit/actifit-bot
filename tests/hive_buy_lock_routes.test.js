@@ -202,15 +202,60 @@ describe('AFIT orders that are not the buyer\'s are refused before any lock', ()
   });
 });
 
-test('more than 60 items in one order is refused at once, AFIT and HIVE', async () => {
+test('more than 60 items in one AFIT order is refused at once', async () => {
   const many = Array(61).fill(P1).join('-');
   seedAfitBuy(mockFake, 'big1', 'alice', many);
-  seedPayment(mockFake, 'big2', 'alice', many, GADGET_ACCOUNT);
-  const tooMany = { error: expect.stringMatching(/at most 60/), reason: 'too_many_items' };
-  expect(await get(`/buyMultiGadget/alice/${many}/1/big1/HIVE`)).toEqual(tooMany);
-  expect(await get(`/buyMultiGadgetHive/alice/${many}/1/big2/HIVE`)).toEqual(tooMany);
+  expect(await get(`/buyMultiGadget/alice/${many}/1/big1/HIVE`)).toEqual({ error: expect.stringMatching(/at most 60/), reason: 'too_many_items' });
   expect(mockFake.rows('request_locks')).toHaveLength(0);
   expect(mockFake.rows('consumed_tx')).toHaveLength(0);
+});
+
+test('a paid HIVE order is never refused for its size (a memo names about 81 ids); over 100 is', async () => {
+  const paid = Array(81).fill(P1).join('-');
+  seedPayment(mockFake, 'big2', 'alice', paid, GADGET_ACCOUNT);
+  const res = await get(`/buyMultiGadgetHive/alice/${paid}/1/big2/HIVE`);
+  expect(res.reason).not.toBe('too_many_items');
+  expect(mockFake.rows('gadget_transactions_hive')).toHaveLength(1); // recorded: delivered or refused for a refund
+  const huge = Array(101).fill(P1).join('-');
+  seedPayment(mockFake, 'big3', 'alice', huge, GADGET_ACCOUNT);
+  expect(await get(`/buyMultiGadgetHive/alice/${huge}/1/big3/HIVE`)).toEqual({ error: expect.stringMatching(/at most 100/), reason: 'too_many_items' });
+});
+
+test('a stored trx the claim would not accept (not from Hive, or too old) is refused before any lock', async () => {
+  seedAfitBuy(mockFake, 'bl1', 'alice', P1);
+  mockFake.rows('verified_tx').find((r) => r.tx_id === 'bl1').chain = 'BLURT';
+  seedAfitBuy(mockFake, 'old1', 'alice', P1);
+  Object.assign(mockFake.rows('verified_tx').find((r) => r.tx_id === 'old1'), { date: new Date(Date.now() - 7 * 3600 * 1000),
+    tx: { ...mockFake.rows('verified_tx').find((r) => r.tx_id === 'old1').tx, expiration: new Date(Date.now() - 7 * 3600 * 1000).toISOString().slice(0, 19) } });
+  mockFake.rows('request_locks').push({ _id: 'gadget-buy:alice', owner: 'other', at: new Date() });
+  expect(await get(`/buyGadget/alice/${P1}/1/bl1/HIVE`)).toEqual({ error: 'error verifying trx' });
+  expect(await get(`/buyGadget/alice/${P1}/1/old1/HIVE`)).toEqual({ error: 'error verifying trx' });
+  // a HIVE payment recorded from another chain is not a payment
+  seedPayment(mockFake, 'bl2', 'alice', P1, GADGET_ACCOUNT);
+  mockFake.rows('verified_tx').find((r) => r.tx_id === 'bl2').chain = 'BLURT';
+  mockFake.rows('request_locks').length = 0;
+  expect((await get(`/buyGadgetHive/alice/${P1}/1/bl2/HIVE`)).status).toBe('error');
+  expect(mockFake.rows('request_locks')).toHaveLength(0);
+  expect(mockFake.rows('consumed_tx')).toHaveLength(0);
+});
+
+test('one product listed in different letter cases is one product for the rules (max_per_user)', async () => {
+  const list = P1 + '-' + P1.toUpperCase();
+  seedAfitBuy(mockFake, 'case1', 'alice', list);
+  mockFake.rows('user_tokens').push({ _id: 'alice', tokens: 1000 });
+  const check = require('../gadget_rules').purchaseCheck;
+  check.mockClear();
+  await get(`/buyMultiGadget/alice/${list}/1/case1/HIVE`);
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(check.mock.calls[0][3]).toBe(2);
+});
+
+test('an AFIT trx gives its place back when its buy ends, whatever the outcome', async () => {
+  seedAfitBuy(mockFake, 'rel1', 'alice', P1);
+  // no AFIT: the buy ends refused
+  expect((await get(`/buyGadget/alice/${P1}/1/rel1/HIVE`)).error).toMatch(/enough AFIT/);
+  mockFake.rows('user_tokens').push({ _id: 'alice', tokens: 1000 });
+  expect(await get(`/buyGadget/alice/${P1}/1/rel1/HIVE`)).toMatchObject({ status: 'Success' });
 });
 
 test('one AFIT trx holds one place: a repeat while the first waits answers busy at once', async () => {

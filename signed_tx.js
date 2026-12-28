@@ -27,18 +27,23 @@ function chainTimestamp(ms) {
 	return new Date(ms).toISOString().slice(0, 19);
 }
 
+/** The verified_tx rows a claim accepts: recorded from Hive, recent by record and by expiration. */
+function claimableTxFilter(tx_id, now = Date.now) {
+	return {
+		tx_id: String(tx_id),
+		chain: 'HIVE',
+		date: { $gte: new Date(now() - SIGNED_TX_MAX_AGE_MS) },
+		'tx.expiration': { $gte: chainTimestamp(now() - SIGNED_TX_MAX_AGE_MS) },
+	};
+}
+
 /**
  * @returns {Promise<boolean>} true only for the first claim of a recent Hive transaction
  */
 async function claimVerifiedTx(db, tx_id, purpose, now = Date.now) {
 	const id = String(tx_id);
 	try {
-		const row = await db.collection('verified_tx').findOne({
-			tx_id: id,
-			chain: 'HIVE',
-			date: { $gte: new Date(now() - SIGNED_TX_MAX_AGE_MS) },
-			'tx.expiration': { $gte: chainTimestamp(now() - SIGNED_TX_MAX_AGE_MS) },
-		});
+		const row = await db.collection('verified_tx').findOne(claimableTxFilter(id, now));
 		if (!row) return false;
 		if (!KEY_ROTATION_EXEMPT.has(purpose) && !(await signedAfterKeyChange(db, row.tx, now))) {
 			console.log('claimVerifiedTx: ' + id + ' is from before a signer key change; refused');
@@ -95,4 +100,4 @@ function normalizeAccountName(name) {
 	return String(name == null ? '' : name).replace(/^@/, '').trim().toLowerCase();
 }
 
-module.exports = { claimVerifiedTx, normalizeAccountName, txSigners, signedAfterKeyChange, SIGNED_TX_MAX_AGE_MS };
+module.exports = { claimVerifiedTx, claimableTxFilter, normalizeAccountName, txSigners, signedAfterKeyChange, SIGNED_TX_MAX_AGE_MS };

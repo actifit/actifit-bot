@@ -6,6 +6,7 @@
  * Chain reads are stubbed (as in signed-login.test.js).
  */
 
+const { seedSignedBuy } = require('../helpers/signed_buy');
 const path = require('path');
 
 const MONGO_URI = process.env.MONGO_TEST_URI;
@@ -19,7 +20,8 @@ for (const m of ['node:fs', 'fs']) {
 			readFileSync: jest.fn((p, o) => {
 				if (path.basename(p) !== 'config.json') return actual.readFileSync(p, o);
 				const cfg = JSON.parse(actual.readFileSync(path.join(__dirname, '../test-config.json'), 'utf8'));
-				Object.assign(cfg, { mongo_uri: MONGO_URI, mongo_local: MONGO_URI, db_name: DB_NAME });
+				Object.assign(cfg, { mongo_uri: MONGO_URI, mongo_local: MONGO_URI, db_name: DB_NAME,
+					actifitWebEditToken: 'edit-token', gadget_buy_account: 'gadget.payee' });
 				return JSON.stringify(cfg);
 			}),
 		};
@@ -430,7 +432,8 @@ const acct = (name) => ({ name, posting: { weight_threshold: 1, account_auths: [
 				await db.collection('age_restrictions').insertOne({ _id: u, under18: true, seen_at: new Date().toISOString(), source: 'app_signal' });
 			}
 		});
-		const get = (p) => request(app).get(p);
+		// the buy's signed transaction is stored first (the routes look it up before any lock)
+		const get = async (p) => { await seedSignedBuy(db, p, 'gadget.payee'); return request(app).get(p); };
 		// the same answer for a flagged and an unflagged account
 		const same = async (a, b) => {
 			const [ra, rb] = [await get(a), await get(b)];

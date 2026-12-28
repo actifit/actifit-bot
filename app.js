@@ -27,6 +27,7 @@ const badgeClaims = require('./badge_claims');
 const threespeakUpload = require('./threespeak_upload');
 const aiProxy = require('./ai_proxy');
 const afitTransfers = require('./afit_transfers');
+const signedTx = require('./signed_tx');
 const { pricingAfitHivePrice } = require('./afit_price_floor');
 // Challenge Engine (Arena) — load-safe modules (no config/Firebase at require).
 var arena = require('./arena');
@@ -217,6 +218,7 @@ const afitxBNBLPContract = new web3.eth.Contract(minABI, config.afitxBNBLPTokenB
 // A BSC node that accepts a call and never answers must not hold a request (or a purchase lock)
 // open: such reads give up after this long.
 const BSC_READ_TIMEOUT_MS = 15 * 1000;
+const isBscAddress = (a) => typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a);
 
 
 
@@ -3677,6 +3679,10 @@ app.get('/storeUserWalletAddress', checkHdrs, keyRotationGate, async function (r
 	let username = req.query.user;
 	let wallet = req.query.wallet;
 	let	walletChain = req.query.chain?req.query.chain:"BSC";
+	if (walletChain === 'BSC' && !isBscAddress(wallet)) {
+		res.send({error: 'incorrect address'});
+		return;
+	}
 	let success = await storeWalletAdd(username, wallet, walletChain);
 	if (success){
 		res.send({status: 'success'});
@@ -4455,8 +4461,9 @@ async function hiveOrderRefusal(user, products) {
 		g.qty++;
 		groups.set(String(p._id), g);
 	}
+	const deps = orderRuleDeps();
 	for (const g of groups.values()) {
-		const v = await gadgetRules.purchaseCheck(db, String(user), g.product, g.qty, gadgetRuleDeps, Date.now());
+		const v = await gadgetRules.purchaseCheck(db, String(user), g.product, g.qty, deps, Date.now());
 		if (!v.ok) return ({'error': v.error, 'reason': v.reason, 'product_id': String(g.product._id)});
 	}
 	return null;
@@ -4615,7 +4622,7 @@ async function withGadgetBuyLock(user, fn) {
 // orders. A pending order still goes on, so a retry resumes it. Read only: the buy itself checks
 // the amount and claims the trx. Answers true, false, or 'used'.
 async function hivePaymentFromBuyer(req) {
-	const row = await db.collection('verified_tx').findOne({ tx_id: req.params.trxID });
+	const row = await db.collection('verified_tx').findOne({ tx_id: req.params.trxID, chain: 'HIVE' });
 	const op = row && row.tx && Array.isArray(row.tx.operations) ? row.tx.operations[0] : null;
 	if (!(Array.isArray(op) && op[0] === 'transfer' && !!op[1]
 		&& op[1].from === req.params.user && op[1].to === config.gadget_buy_account
@@ -4629,13 +4636,15 @@ async function hivePaymentFromBuyer(req) {
 const hiveTrxInFlight = new Set();
 
 // More items than any real cart (the largest seen: 49), so a call cannot make one order cost
-// hundreds of product lookups while it holds the buyer's locks.
-const MAX_GADGETS_PER_ORDER = 60;
-const TOO_MANY_GADGETS = { 'error': 'Too many items in one order (at most ' + MAX_GADGETS_PER_ORDER + ')', 'reason': 'too_many_items' };
-const tooManyGadgets = (list) => String(list).split('-').length > MAX_GADGETS_PER_ORDER;
+// hundreds of product lookups while it holds the buyer's locks. A HIVE order is already paid:
+// its cap is above what a transfer memo can name (about 81 ids), so no paid order is refused.
+const MAX_AFIT_GADGETS_PER_ORDER = 60;
+const MAX_HIVE_GADGETS_PER_ORDER = 100;
+const tooManyGadgets = (list, max) => String(list).split('-').length > max;
+const tooManyGadgetsError = (max) => ({ 'error': 'Too many items in one order (at most ' + max + ')', 'reason': 'too_many_items' });
 
 async function withHiveBuyLock(req, fn) {
-	if (tooManyGadgets(req.params.gadget || req.params.gadgets)) return TOO_MANY_GADGETS;
+	if (tooManyGadgets(req.params.gadget || req.params.gadgets, MAX_HIVE_GADGETS_PER_ORDER)) return tooManyGadgetsError(MAX_HIVE_GADGETS_PER_ORDER);
 	let fromBuyer;
 	try {
 		fromBuyer = await hivePaymentFromBuyer(req);
@@ -5468,10 +5477,11 @@ async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
 
 async function buyGadgetsLocked(user, product_id_list, verifyTx, verifyFailed) {
 	const items = [];
-	const products = new Map(); // one lookup per distinct product, however often it is listed
+	const products = new Map(); // one lookup per distinct product, however often (or in whatever case) it is listed
 	for (const product_id of product_id_list) {
-		if (!products.has(product_id)) products.set(product_id, await grabProductInfo(product_id));
-		const product = products.get(product_id);
+		const key = String(product_id).toLowerCase();
+		if (!products.has(key)) products.set(key, await grabProductInfo(product_id));
+		const product = products.get(key);
 		const invalid = gadgetDeliveryError(product);
 		if (invalid) return ({'error': invalid});
 		const item_price = gadgetAfitPrice(product);
@@ -5484,8 +5494,9 @@ async function buyGadgetsLocked(user, product_id_list, verifyTx, verifyFailed) {
 	// on sale, in stock, under the per-user limit and requirements met - checked here, not
 	// only in the website/apps. One check per product, for the quantity in this order.
 	const groups = gadgetOrderGroups(items);
+	const deps = orderRuleDeps();
 	for (const g of groups) {
-		const verdict = await gadgetRules.purchaseCheck(db, user, g.product, g.qty, gadgetRuleDeps, Date.now());
+		const verdict = await gadgetRules.purchaseCheck(db, user, g.product, g.qty, deps, Date.now());
 		if (!verdict.ok) return ({'error': verdict.error, 'reason': verdict.reason, 'product_id': g.product_id});
 	}
 	const ban = await banCheck.status(user);
@@ -5589,17 +5600,34 @@ async function buyGadgetsLocked(user, product_id_list, verifyTx, verifyFailed) {
 function gadgetOrderGroups(items) {
 	const groups = new Map();
 	for (const it of items) {
-		const key = String(it.product_id);
+		// by the product's own id, so one product listed in different letter cases is one group
+		const key = String(it.product && it.product._id !== undefined ? it.product._id : it.product_id);
 		if (!groups.has(key)) groups.set(key, { product_id: key, product: it.product, qty: 0 });
 		groups.get(key).qty += 1;
 	}
 	return [...groups.values()];
 }
 
+// The purchase rules' lookups for one order: rank and balance read once, however many items need them.
+function orderRuleDeps() {
+	const memo = new Map();
+	const once = (kind, read) => (user) => {
+		const key = kind + ':' + user;
+		if (!memo.has(key)) memo.set(key, read(user));
+		return memo.get(key);
+	};
+	return { ...gadgetRuleDeps, getRank: once('rank', gadgetRuleDeps.getRank), getBalance: once('balance', gadgetRuleDeps.getBalance) };
+}
+
 // How the purchase rules read a user's rank and AFIT balance (for product requirements)
 const gadgetRuleDeps = {
-	// strictBsc: a failed or timed-out BSC balance read throws (requirements_unavailable)
-	getRank: async (user) => gadgetRules.rankFrom(await calcRank({ params: { user: user }, query: {}, strictBsc: true }, '')),
+	// strictBsc: when the BSC node fails (or times out) the rank is computed without BSC and
+	// marked partial, so a requirement it does not meet is retryable rather than refused
+	getRank: async (user) => {
+		const q = { params: { user: user }, query: {}, strictBsc: true };
+		const rank = gadgetRules.rankFrom(await calcRank(q, ''));
+		return q.bscFailed ? { rank, partial: true } : rank;
+	},
 	getBalance: async (user) => parseFloat(await afitBalance.readBalance(db, user)),
 	// finished that Arena round, by the finisher-badge rule; false until it is resolved
 	arenaFinished: async (user, id) => {
@@ -5636,11 +5664,12 @@ app.get('/productBuyCheck/:user/:product_id', productBuyCheckRateLimit, async fu
 // only: the buy verifies and claims the trx itself. A trx holds at most one place at a time.
 const afitGadgetTrxInFlight = new Set();
 async function withAfitGadgetPrecheck(user, gadgets, trxID, verifyFailed, fn) {
-	if (tooManyGadgets(gadgets)) return TOO_MANY_GADGETS;
+	if (tooManyGadgets(gadgets, MAX_AFIT_GADGETS_PER_ORDER)) return tooManyGadgetsError(MAX_AFIT_GADGETS_PER_ORDER);
 	const trx = String(trxID);
 	let fromBuyer;
 	try {
-		const row = await db.collection('verified_tx').findOne({ tx_id: trx });
+		// the same rows the claim accepts (Hive, recent): any other trx would never be used
+		const row = await db.collection('verified_tx').findOne(signedTx.claimableTxFilter(trx));
 		const op = row && row.tx && Array.isArray(row.tx.operations) ? row.tx.operations[0] : null;
 		let json = null;
 		try { json = op && op[1] && JSON.parse(op[1].json); } catch (_) { json = null; }
@@ -6784,28 +6813,28 @@ const calcRank = async function (req, res){
 	let afitBNBLPBSC = 0;
 	let afitxBNBLPBSC = 0;
 	
-	//check if user has a BSC wallet
-	let wallet_entry = await db.collection('user_wallet_address').findOne({user: req.params.user});
+	//check if user has a BSC wallet: only the BSC row (older rows have no chain); an address that is
+	//not a BSC address, or a token whose address is not configured, counts 0 (these never clear)
+	let wallet_entry = await db.collection('user_wallet_address').findOne({user: req.params.user, $or: [{chain: 'BSC'}, {chain: {$exists: false}}]});
+	const bscWallet = wallet_entry && isBscAddress(wallet_entry.wallet) ? wallet_entry.wallet : null;
 	try{
-	if (wallet_entry && wallet_entry.wallet) await afitTransfers.withTimeout((async () => {
-		console.log(wallet_entry.wallet);
-		//fetch wallet balance		
-		let result = await afitContract.methods.balanceOf(wallet_entry.wallet).call();
-		if (result != null) { let format = web3.utils.fromWei(result.toString(), 'ether'); afitBSC = parseFloat(format); console.log(format); }
-
-		result = await afitxContract.methods.balanceOf(wallet_entry.wallet).call();
-		if (result != null) { let format = web3.utils.fromWei(result.toString(), 'ether'); afitxBSC = parseFloat(format); console.log(format); }
-
-		result = await afitBNBLPContract.methods.balanceOf(wallet_entry.wallet).call();
-		if (result != null) { let format = web3.utils.fromWei(result.toString(), 'ether'); afitBNBLPBSC = parseFloat(format); console.log(format); }
-
-		result = await afitxBNBLPContract.methods.balanceOf(wallet_entry.wallet).call();
-		if (result != null) { let format = web3.utils.fromWei(result.toString(), 'ether'); afitxBNBLPBSC = parseFloat(format); console.log(format); }
+	if (bscWallet) await afitTransfers.withTimeout((async () => {
+		const reads = [
+			[afitContract, config.afitTokenBSC, (v) => { afitBSC = v; }],
+			[afitxContract, config.afitxTokenBSC, (v) => { afitxBSC = v; }],
+			[afitBNBLPContract, config.afitBNBLPTokenBSC, (v) => { afitBNBLPBSC = v; }],
+			[afitxBNBLPContract, config.afitxBNBLPTokenBSC, (v) => { afitxBNBLPBSC = v; }],
+		];
+		for (const [contract, tokenAddress, set] of reads) {
+			if (!isBscAddress(tokenAddress)) continue;
+			const result = await contract.methods.balanceOf(bscWallet).call();
+			if (result != null) set(parseFloat(web3.utils.fromWei(result.toString(), 'ether')));
+		}
 	})(), BSC_READ_TIMEOUT_MS, 'BSC balance read');
 	}catch(err){
 		console.log(err);
-		// a purchase rule must not read a lower rank from a failed BSC read: it refuses (retryable)
-		if (req.strictBsc) throw err;
+		// a node failure: the rank goes on without BSC, marked for the purchase rules (getRank)
+		if (req.strictBsc) req.bscFailed = true;
 	}
 	
 	//check if the user has an alt account as beneficiary
