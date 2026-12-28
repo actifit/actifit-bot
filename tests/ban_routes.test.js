@@ -6,7 +6,7 @@
 
 const { ObjectId } = require('mongodb');
 const jwt = require('jsonwebtoken');
-const { bootHiveBuyApp, seedPayment } = require('./helpers/app_on_fake_db');
+const { bootHiveBuyApp, seedPayment, seedAfitBuy } = require('./helpers/app_on_fake_db');
 const { hashToken } = require('../session_token');
 
 const GADGET_ACCOUNT = 'gadget.payee';
@@ -76,6 +76,7 @@ test('a banned account cannot switch a gadget on (before its transaction is used
 
 test('a banned account\'s AFIT gadget buy is refused before the trx is used', async () => {
   ban('alice');
+  seedAfitBuy(mockFake, 'af1', 'alice', P1);
   expect((await get(`/buyGadget/alice/${P1}/1/af1/HIVE`)).body).toEqual({ error: 'This account cannot buy or use gadgets', reason: 'banned' });
   expect(mockFake.rows('consumed_tx')).toHaveLength(0);
   expect(gadgetsOf('alice')).toHaveLength(0);

@@ -5,7 +5,7 @@
  */
 
 const { ObjectId } = require('mongodb');
-const { bootHiveBuyApp, seedPayment } = require('./helpers/app_on_fake_db');
+const { bootHiveBuyApp, seedPayment, seedAfitBuy } = require('./helpers/app_on_fake_db');
 
 const GADGET_ACCOUNT = 'gadget.payee';
 const ctx = bootHiveBuyApp({ gadget_buy_account: GADGET_ACCOUNT, hive_order_claim_recovery: true,
@@ -169,9 +169,62 @@ test('no stored payment: refused at once, no lock taken', async () => {
 
 test('an AFIT gadget buy waits on the same per-buyer gadget lock', async () => {
   mockFake.rows('request_locks').push({ _id: 'gadget-buy:alice', owner: 'other', at: new Date() });
+  seedAfitBuy(mockFake, 'afit1', 'alice', P1);
   const res = await get(`/buyGadget/alice/${P1}/1/afit1/HIVE`);
   expect(res.error).toMatch(/still being processed/);
   expect(mockFake.rows('consumed_tx')).toHaveLength(0);
+});
+
+describe('AFIT orders that are not the buyer\'s are refused before any lock', () => {
+  const noLocks = () => expect(mockFake.rows('request_locks')).toHaveLength(0);
+  test('a made-up trx', async () => {
+    expect(await get(`/buyGadget/alice/${P1}/1/junk1/HIVE`)).toEqual({ error: 'error verifying trx' });
+    expect(await get(`/buyMultiGadget/alice/${P1}-${P1}/1/junk2/HIVE`)).toEqual({ status: 'error' });
+    noLocks();
+  });
+  test('someone else\'s signed buy, or one for other gadgets', async () => {
+    seedAfitBuy(mockFake, 'm1', 'mallory', P1);
+    seedAfitBuy(mockFake, 'm2', 'alice', P1 + '-' + P1);
+    expect(await get(`/buyGadget/alice/${P1}/1/m1/HIVE`)).toEqual({ error: 'error verifying trx' });
+    expect(await get(`/buyGadget/alice/${P1}/1/m2/HIVE`)).toEqual({ error: 'error verifying trx' });
+    noLocks();
+  });
+  test('a trx already used', async () => {
+    seedAfitBuy(mockFake, 'u1', 'alice', P1);
+    mockFake.rows('consumed_tx').push({ _id: 'u1', purpose: 'buy-gadget', at: new Date() });
+    expect(await get(`/buyGadget/alice/${P1}/1/u1/HIVE`)).toEqual({ error: 'error verifying trx' });
+    noLocks();
+  });
+  test('the buyer\'s own signed buy goes through', async () => {
+    seedAfitBuy(mockFake, 'ok1', 'alice', P1);
+    mockFake.rows('user_tokens').push({ _id: 'alice', tokens: 1000 });
+    expect(await get(`/buyGadget/alice/${P1}/1/ok1/HIVE`)).toMatchObject({ status: 'Success' });
+  });
+});
+
+test('more than 60 items in one order is refused at once, AFIT and HIVE', async () => {
+  const many = Array(61).fill(P1).join('-');
+  seedAfitBuy(mockFake, 'big1', 'alice', many);
+  seedPayment(mockFake, 'big2', 'alice', many, GADGET_ACCOUNT);
+  const tooMany = { error: expect.stringMatching(/at most 60/), reason: 'too_many_items' };
+  expect(await get(`/buyMultiGadget/alice/${many}/1/big1/HIVE`)).toEqual(tooMany);
+  expect(await get(`/buyMultiGadgetHive/alice/${many}/1/big2/HIVE`)).toEqual(tooMany);
+  expect(mockFake.rows('request_locks')).toHaveLength(0);
+  expect(mockFake.rows('consumed_tx')).toHaveLength(0);
+});
+
+test('one AFIT trx holds one place: a repeat while the first waits answers busy at once', async () => {
+  seedAfitBuy(mockFake, 'q2', 'alice', P1);
+  mockFake.rows('request_locks').push({ _id: 'gadget-buy:alice', owner: 'other', at: new Date() });
+  const t0 = Date.now();
+  const first = get(`/buyGadget/alice/${P1}/1/q2/HIVE`).then((b) => ({ b, ms: Date.now() - t0 }));
+  await sleep(20);
+  const repeat = await get(`/buyGadget/alice/${P1}/1/q2/HIVE`);
+  const repeatMs = Date.now() - t0;
+  expect(repeat.error).toMatch(/still being processed/);
+  const done = await first;
+  expect(done.b.error).toMatch(/still being processed/);
+  expect(repeatMs).toBeLessThan(done.ms);
 });
 
 test('a DB error while taking the lock answers busy (retryable)', async () => {

@@ -4628,7 +4628,14 @@ async function hivePaymentFromBuyer(req) {
 // so replaying one stored payment cannot fill the buyer's waiter slots.
 const hiveTrxInFlight = new Set();
 
+// More items than any real cart (the largest seen: 49), so a call cannot make one order cost
+// hundreds of product lookups while it holds the buyer's locks.
+const MAX_GADGETS_PER_ORDER = 60;
+const TOO_MANY_GADGETS = { 'error': 'Too many items in one order (at most ' + MAX_GADGETS_PER_ORDER + ')', 'reason': 'too_many_items' };
+const tooManyGadgets = (list) => String(list).split('-').length > MAX_GADGETS_PER_ORDER;
+
 async function withHiveBuyLock(req, fn) {
+	if (tooManyGadgets(req.params.gadget || req.params.gadgets)) return TOO_MANY_GADGETS;
 	let fromBuyer;
 	try {
 		fromBuyer = await hivePaymentFromBuyer(req);
@@ -5461,8 +5468,10 @@ async function buyGadgets(user, product_id_list, verifyTx, verifyFailed) {
 
 async function buyGadgetsLocked(user, product_id_list, verifyTx, verifyFailed) {
 	const items = [];
+	const products = new Map(); // one lookup per distinct product, however often it is listed
 	for (const product_id of product_id_list) {
-		const product = await grabProductInfo(product_id);
+		if (!products.has(product_id)) products.set(product_id, await grabProductInfo(product_id));
+		const product = products.get(product_id);
 		const invalid = gadgetDeliveryError(product);
 		if (invalid) return ({'error': invalid});
 		const item_price = gadgetAfitPrice(product);
@@ -5621,14 +5630,45 @@ app.get('/productBuyCheck/:user/:product_id', productBuyCheckRateLimit, async fu
 	}
 });
 
+// Before an AFIT gadget order takes the buyer's locks: its trx must be a stored buy-gadget
+// transaction signed by this buyer for exactly these gadgets, not yet used, so calls naming
+// someone else's account with a made-up or used trx cannot hold up that account's purchases. Read
+// only: the buy verifies and claims the trx itself. A trx holds at most one place at a time.
+const afitGadgetTrxInFlight = new Set();
+async function withAfitGadgetPrecheck(user, gadgets, trxID, verifyFailed, fn) {
+	if (tooManyGadgets(gadgets)) return TOO_MANY_GADGETS;
+	const trx = String(trxID);
+	let fromBuyer;
+	try {
+		const row = await db.collection('verified_tx').findOne({ tx_id: trx });
+		const op = row && row.tx && Array.isArray(row.tx.operations) ? row.tx.operations[0] : null;
+		let json = null;
+		try { json = op && op[1] && JSON.parse(op[1].json); } catch (_) { json = null; }
+		fromBuyer = !!(json && Array.isArray(op[1].required_posting_auths) && op[1].required_posting_auths[0] === user
+			&& json.transaction === 'buy-gadget' && json.gadget === gadgets)
+			&& !(await db.collection('consumed_tx').findOne({ _id: trx }));
+	} catch (err) {
+		console.log('gadget AFIT buy: trx lookup failed for ' + trx + ' - ' + (err && err.message ? err.message : err));
+		return ({'error': HIVE_BUY_BUSY.error});
+	}
+	if (!fromBuyer) return verifyFailed;
+	if (afitGadgetTrxInFlight.has(trx)) return ({'error': HIVE_BUY_BUSY.error});
+	afitGadgetTrxInFlight.add(trx);
+	try {
+		return await fn();
+	} finally {
+		afitGadgetTrxInFlight.delete(trx);
+	}
+}
+
 async function performMultiBuyTrx(req){
-	return runAfitPurchase(req.params.user, 'performMultiBuyTrx', async () => {
+	return withAfitGadgetPrecheck(req.params.user, String(req.params.gadgets), req.params.trxID, {status: 'error'}, () => runAfitPurchase(req.params.user, 'performMultiBuyTrx', async () => {
 		//ensure proper transaction (after the products and balance are checked), then deduct
 		//AFIT tokens and deliver the gadgets
 		return buyGadgets(req.params.user, String(req.params.gadgets).split('-'),
 			() => utils.verifyGadgetTransaction(req.params.user, req.params.gadgets, 'buy-gadget', req.params.trxID, req.params.bchain, db),
 			{status: 'error'});
-	});
+	}));
 }
 
 /* end point for tracking multi gadget buy orders */
@@ -5688,13 +5728,13 @@ async function performBuyWorkout(infoParam){
 
 
 async function performBuyTrx(infoParam){
-	return runAfitPurchase(infoParam.user, 'performBuyTrx', async () => {
+	return withAfitGadgetPrecheck(infoParam.user, String(infoParam.gadget), infoParam.trxID, {'error': 'error verifying trx'}, () => runAfitPurchase(infoParam.user, 'performBuyTrx', async () => {
 		//ensure proper transaction (after the product and balance are checked), then deduct
 		//AFIT tokens and deliver the gadget
 		return buyGadgets(infoParam.user, [infoParam.gadget],
 			() => utils.verifyGadgetTransaction(infoParam.user, infoParam.gadget, 'buy-gadget', infoParam.trxID, infoParam.bchain, db),
 			{'error': 'error verifying trx'});
-	});
+	}));
 }
 
 /* end point for buying gadgets via keychain */
