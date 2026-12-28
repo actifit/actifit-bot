@@ -532,6 +532,30 @@ failed lookup refuses (retryable where the route has a retry path).
 `age_gate_enabled` (default true): only `false` / `"false"` turn every check off;
 `/app/ageSignal` then still answers 200 ok and stores nothing.
 
+## New-account delay (`new_account_delay.js`)
+
+Owner, 2026-12-28. A Hive account younger than `new_account_delay_days` (default 7, from its
+on-chain `created` time, read as UTC) gets no web vote/edit/comment AFIT rewards
+(`rewardActifitTokenWeb`, after the session and ban checks, nothing held), cannot place an AFIT
+move order (`/initiateAFITMoveSE` answers "New accounts can move AFIT to Hive-Engine from
+<date> UTC.", the time rounded up to the minute), and the daily AFIT move job skips its order
+(left as it is, like a flagged account's; the order's `afit_powerdown_days` life still runs).
+A creation time that cannot be read refuses (retryable) and is read again next time; a read
+one is cached in-process (it never changes). Chain reads give up after 15 s; the daily job
+reads through the multi-node client and, after 3 unreadable ages in a row, skips the rest of
+that day's orders without asking (logged `error - AFIT move for ...`). `new_account_delay_days`
+takes a number from 0 to 365 (0 turns it off; anything else means 7). The test config sets 0,
+so route tests never reach the chain.
+While an account is that young and reaches one of those paths, its creator is read from its
+first history entry (once, when the answer has the creation op) and the creator's ban status
+(the cached list) on each such check until the row is written: if the creator has an active ban
+(security holds included), the account is listed in `new_account_reviews` `{_id: <account>,
+user, creator, created_at, listed_at, reason: 'created_by_banned', status: 'open'}` (first
+listing kept). An account first seen after its delay is not looked at. It is only listed:
+nothing is held or refused because of it. Nothing reads the list automatically: support looks
+at `db.new_account_reviews.find({status: 'open'}).sort({listed_at: -1})` with the owner.
+Tips, the AFIT-for-upvote exchange and the BSC bridge are not delayed (owner's scope).
+
 ## Gemini (AI) — the key lives only here
 
 `ai_proxy.js` serves the apps' AI features (`/ai/chat`, `/ai/workoutPlan`,

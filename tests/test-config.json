@@ -1,6 +1,7 @@
 {
   "disabled_mode": false,
   "testing": true,
+  "new_account_delay_days": 0,
   "min_afit_for_steem_upvote": 10000,
   "detailed_logging": false,
   "account": "actifit",
