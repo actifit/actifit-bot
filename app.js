@@ -41,6 +41,8 @@ var arenaRoutes = require('./arena_routes');
 var arenaSpotlight = require('./arena_spotlight');
 const earnedSignups = require('./earned_signups');
 const newAccountDelay = require('./new_account_delay');
+const { accountRow } = require('./account_row');
+const notifTokens = require('./notif_tokens');
 var signupWithKeys = require('./signup_with_keys');
 const recaptcha = require('./recaptcha');
 const promoCampaigns = require('./promo_campaigns');
@@ -90,6 +92,7 @@ if (!process.__actifitRejectionLogger) {
 }
 
 const app = express();
+require('./async_routes').answerFailedRoutes(app); // before any route
 
 const swaggerDocument = YAML.load('./swagger.yaml');
 
@@ -220,13 +223,21 @@ const afitxBNBLPContract = new web3.eth.Contract(minABI, config.afitxBNBLPTokenB
 // open: such reads give up after this long.
 const BSC_READ_TIMEOUT_MS = 15 * 1000;
 // A BSC address as web3 reads it (a mixed-case one must carry a valid checksum, or web3 throws), with
-// 0x added when it was stored without; null for anything else.
+// 0x added when it was stored without (or as 0X); null for anything else.
 const bscAddress = (a) => {
 	if (typeof a !== 'string') return null;
-	const s = /^[0-9a-fA-F]{40}$/.test(a.trim()) ? '0x' + a.trim() : a.trim();
+	const s = a.trim().replace(/^(0x)?(?=[0-9a-f]{40}$)/i, '0x');
 	return /^0x[0-9a-fA-F]{40}$/.test(s) && web3.utils.isAddress(s) ? s : null;
 };
-const isBscChain = (c) => c == null || String(c).toUpperCase() === 'BSC';
+const isBscChain = (c) => c == null || (typeof c === 'string' && c.toUpperCase() === 'BSC');
+// The user's BSC address, or null: the row stored under 'BSC' first (the one the wallet page writes),
+// then an older row ('bsc', null or no chain) that holds an address.
+async function bscWalletOf(user) {
+	const rows = await db.collection('user_wallet_address').find({ user }).toArray();
+	const valid = rows.filter((r) => isBscChain(r.chain) && bscAddress(r.wallet));
+	const row = valid.find((r) => r.chain === 'BSC') || valid[0];
+	return row ? bscAddress(row.wallet) : null;
+}
 
 
 
@@ -238,6 +249,9 @@ const dbConnection = dbReady.createDbConnection({
 	onFirstConnect: onDbConnected,
 	log: (m) => { try { utils.log(m, 'api'); } catch (_) { /* logging must not throw */ } },
 });
+
+// a request parameter that is there, once, as text
+const isText = (v) => typeof v === 'string' && v !== '';
 
 function onDbConnected (client) {
 	  console.log("Connected successfully to server");
@@ -360,8 +374,14 @@ function onDbConnected (client) {
 	        keyRotationCheck: keyRotationTracker.checkChainOp,
 	        // JoinChallenge CAPI event for consented campaign accounts (fire and forget)
 	        onJoined: (ev) => promoJoinConversions(ev),
-	        // Age assurance (18+): join, checkin and challenge_create from a flagged signer are refused
-	        isAgeRestricted: (u) => ageGate.isFlagged(u),
+	        // Age assurance (18+): join, checkin and challenge_create from a flagged signer are refused,
+	        // and the same for an account on a security hold (an unreadable ban list retries the block)
+	        isAgeRestricted: async (u) => {
+	          if (await ageGate.isFlagged(u)) return true;
+	          const ban = await banCheck.status(u);
+	          if (ban === null) throw new Error('ban list unavailable');
+	          return ban.hold;
+	        },
 	        log: (m) => utils.log(m, 'arena'),
 	      });
 	      console.log('Arena tailer started');
@@ -579,7 +599,14 @@ let checkHdrs = (req, res, next) => {
 			//check if user is validated with stored encrypted posting key
 			let db_col = db.collection('user_login_token');
 			//find existing login entry in DB
-			let user_tkn = await db_col.find(sessionToken.sessionFilter(user, req.query.token)).toArray();
+			// caught here: nothing waits for this callback, so a failed read would leave the request open
+			let user_tkn;
+			try {
+				user_tkn = await db_col.find(sessionToken.sessionFilter(user, req.query.token)).toArray();
+			} catch (e) {
+				console.error('session lookup failed - ' + (e && e.message ? e.message : e));
+				return res.status(503).send({error: 'Please try again shortly'});
+			}
 			if (!Array.isArray(user_tkn) || user_tkn.length == 0){
 				console.error('Authentication failed. Key not found');
 				return res.send({error: 'Authentication failed. Key not found'});
@@ -1259,7 +1286,13 @@ app.get('/ssv-verify', async (req, res) => {
 		const out = await adReward.handleCallback(db, q >= 0 ? req.originalUrl.slice(q + 1) : '', {
 			adUnits: config.admob_ad_units,
 			legacyUntil: config.ad_legacy_until,
-			banned: (user) => rewardBanList!=null && rewardBanList.includes(user),
+			// an unreadable ban list throws: the intent is put back and the callback retried
+			banned: async (user) => {
+				if (rewardBanList != null && rewardBanList.includes(user)) return true;
+				const ban = await banCheck.status(user);
+				if (ban === null) throw new Error('ban list unavailable');
+				return ban.banned;
+			},
 			// age assurance (18+), after the ban check: for a flagged account the reward is
 			// recorded as held (age_held_rewards) and it gets the banned answer; the legacy
 			// format (no proof of the user) is refused for it, nothing held
@@ -1545,8 +1578,9 @@ if (process.env.BOT_THREAD == 'SECOND_API'){
 						client: spotClient,
 						key: dhive.PrivateKey.fromString(config.posting_key),
 						account: arenaOfficialAccount,
-						// The bot's existing manabar math (utils.getVotingPower); 0 when the read fails.
-						votingPowerPct: async (who) => utils.getVotingPower((await spotClient.database.getAccounts([who]))[0]),
+						// The bot's existing manabar math (utils.getVotingPower). A failed
+						// read throws, and the vote is tried again on a later sweep.
+						votingPowerPct: async (who) => utils.getVotingPower(accountRow(await spotClient.database.getAccounts([who]), who)),
 					});
 					console.log('Arena spotlight enabled (runs after each resolve sweep)');
 				} catch (e) {
@@ -2201,9 +2235,8 @@ const grabUserTokensFunc = async function (username, fullBal){
 		
 		//also append tokens on BSC
 			//check if user has a BSC wallet
-		let wallet_entry = await db.collection('user_wallet_address').findOne({user: username});
+		const bscWallet = await bscWalletOf(username);
 		try{
-			const bscWallet = wallet_entry ? bscAddress(wallet_entry.wallet) : null;
 			if (bscWallet){
 				//fetch wallet balance		
 				let result = await afitContract.methods.balanceOf(bscWallet).call();
@@ -3254,8 +3287,8 @@ app.get('/transactionsByType/', async function (req, res) {
 	let query = {};
 	let transactions = {};
 	let proceed = false;
-	let dateSort = 1;
 	let sortQuery = {};
+	const direction = (v) => (parseInt(v) < 0 ? -1 : 1);
 	if (req.query.type){
 		proceed = true;
 		query = {reward_activity: req.query.type}
@@ -3265,10 +3298,9 @@ app.get('/transactionsByType/', async function (req, res) {
 		query['chain'] = req.query.chain;
 	}
 	if (req.query.datesort){
-		dateSort = parseInt(req.query.datesort)
-		sortQuery = {date: dateSort};
+		sortQuery = {date: direction(req.query.datesort)};
 	}else if (req.query.sortByToken && !isNaN(req.query.sortByToken)){
-		sortQuery = {token_count: parseInt(req.query.sortByToken)};
+		sortQuery = {token_count: direction(req.query.sortByToken)};
 	}
 	console.log(sortQuery);
 	//default end date as yesterday
@@ -3539,6 +3571,13 @@ app.get('/userBridgeEligible', async function (req, res) {
 	
 })
 
+// A bridge row as the public routes show it: the wallet only when it is an address, the transactions
+// only when they are transaction ids.
+function publicBridgeRow(row) {
+	const trx = (v) => (typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v) ? v : '');
+	return { ...row, wallet: bscAddress(row.wallet) || '', afitTrx: trx(row.afitTrx), hbdTrx: trx(row.hbdTrx) };
+}
+
 //query user bridge transactions by req.query.user and optional status and starting date
 app.get('/userBridgeTransactions', async function (req, res) {
 	//fetch queue by oldest
@@ -3557,20 +3596,20 @@ app.get('/userBridgeTransactions', async function (req, res) {
 		}
 	}
 	let entries = await db.collection('bsc_bridge_queue').find(query).sort({date: 1}).toArray();
-	res.send(entries);
+	res.send(entries.map(publicBridgeRow));
 });
 
 
 app.get('/completedBridgeTransactions', async function (req, res) {
 	//fetch queue by oldest
 	let entries = await db.collection('bsc_bridge_queue').find({status: 'complete'}).sort({date: 1}).toArray();
-	res.send(entries);
+	res.send(entries.map(publicBridgeRow));
 });
 
 app.get('/pendingBridgeTransactions', async function (req, res) {
 	//fetch queue by oldest
 	let entries = await db.collection('bsc_bridge_queue').find({status: 'pending'}).sort({date: 1}).toArray();
-	res.send(entries);
+	res.send(entries.map(publicBridgeRow));
 });
 
 app.get('/appendBridgeTransaction', checkHdrs, keyRotationGate, async function (req, res) {
@@ -4764,39 +4803,18 @@ app.get('/buyGadgetHive/:user/:gadget/:blockNo/:trxID/:bchain', async function (
 	res.send(outc)
 });
 
-app.post('/registerUserNotification', async function(req,res){
-	console.log('>>>registerUserNotification');
-	if (!req.body || !req.body.token || !req.body.user || !req.body.app){
-		res.send({error: 'error'});
-		return;
-	}
+// The apps released so far send no session here, so one is optional: see notif_tokens.js. A session that
+// is sent must be valid and of the same account (checkHdrs answers otherwise).
+const notifTokenRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
+const sessionIfSent = (req, res, next) => (req.headers['x-acti-token'] || req.headers['authorization'] ? checkHdrs(req, res, next) : next());
+app.post('/registerUserNotification', notifTokenRateLimit, sessionIfSent, async function(req,res){
+	const entry = notifTokens.cleanRegistration(req.body, utils.isValidHiveAccountName);
+	if (!entry || (req.user && req.user._id !== entry.user)) return res.send({error: 'error'});
 	try {
-		let filter = { user: req.body.user, app: req.body.app };
-		
-		//store user/token combination
-		let userTokenEntry = {
-			token: req.body.token,
-			user: req.body.user,
-			app: req.body.app,
-			date: new Date()
-		};
-		
-		// Special case for web notifications: add webid to filter
-		if (req.body.webid) {
-			userTokenEntry.webid = req.body.webid;
-			filter.webid = req.body.webid;
-		}
-
-		// Use replaceOne for full object replacement + await for reliability
-		const result = await db.collection('user_app_notif_token').replaceOne(
-			filter,
-			userTokenEntry,
-			{ upsert: true }
-		);
-
+		await notifTokens.register(db, entry, { proven: !!req.user });
 		res.send({ status: 'success' });
 	} catch (err) {
-		console.error("Notification Token Error:", err);
+		console.error("Notification Token Error:", err && err.message);
 		res.status(500).send({ error: 'error' });
 	}
 });
@@ -6792,8 +6810,7 @@ const calcRank = async function (req, res){
 	
 	//check if user has a BSC wallet: only a BSC row (older rows have no chain, or null, or 'bsc'); an
 	//address web3 would not accept, or a token whose address is not configured, counts 0 (these never clear)
-	let wallet_entry = await db.collection('user_wallet_address').findOne({user: req.params.user, $or: [{chain: {$in: ['BSC', 'bsc']}}, {chain: null}, {chain: {$exists: false}}]});
-	const bscWallet = wallet_entry ? bscAddress(wallet_entry.wallet) : null;
+	const bscWallet = await bscWalletOf(req.params.user);
 	try{
 	if (bscWallet) await afitTransfers.withTimeout((async () => {
 		const reads = [
@@ -7041,8 +7058,7 @@ app.get('/getPostReward', cacheFiveMinutes, async function (req, res) {
 /* end point for retrieving a post's full AFIT Pay reward */
 app.get('/getPostFullAFITPayReward', cacheFiveMinutes, async function (req, res) {
 	
-	if (typeof req.query.user!= "undefined" && req.query.user!=null
-		&& typeof req.query.url!= "undefined" && req.query.url!=null){
+	if (isText(req.query.user) && isText(req.query.url)){
 		var user = req.query.user;
 		var url = req.query.url;
 		
@@ -7073,7 +7089,7 @@ const REWARD_MIN_AFIT_ELIG = 5000;
    Returns the actual rewarded amount if the curation bot has already processed the post,
    otherwise runs the scoring formula against live Hive post data to produce an estimate. */
 app.get('/getEstimatedReward', async function(req, res) {
-	if (!req.query.user) {
+	if (!isText(req.query.user)) {
 		return res.send({ error: 'user param required' });
 	}
 
@@ -7958,7 +7974,6 @@ async function processBuyOrder(req, res){
 			}
 			
 			try{
-				console.log(productTokenTrans);
 				let transaction = await db.collection('user_product_key').insertOne(productTokenTrans);
 				console.log('success inserting access_token');
 			}catch(err){
@@ -7997,7 +8012,7 @@ app.get("/gadgetBoughtName", async function(req, res) {
   //check if proper params sent
   if (!req.query.user || !req.query.gadget_name || !req.query.gadget_level) {
 	//make sure all params are sent
-	res.send({'error':'generic error'});
+	return res.send({'error':'generic error'});
   }
   
   let user = req.query.user;
@@ -8184,9 +8199,9 @@ app.get("/gadgetBought", async function(req, res) {
 	//console.log('gadgetBought');
 	//console.log(req.query);
   //check if proper params sent
-  if (!req.query.user || !req.query.gadget_id) {
+  if (![req.query.user, req.query.gadget_id].every(isText)) {
 	//make sure all params are sent
-	res.send({'error':'generic error'});
+	return res.send({'error':'generic error'});
   }
   
   let user = req.query.user;
@@ -8576,9 +8591,9 @@ app.get("/productBought", async function(req, res) {
 	console.log('productBought');
 	console.log(redactForLog(req.query));
   //check if proper params sent
-  if (!req.query.user || !req.query.product_id) {
+  if (![req.query.user, req.query.product_id].every(isText)) {
 	//make sure all params are sent
-	res.send({'error':'generic error'});
+	return res.send({'error':'generic error'});
   }
   
   let user = req.query.user;
@@ -8592,9 +8607,9 @@ app.get("/productBought", async function(req, res) {
 
 app.get("/productBoughtToken", async function(req, res) {
   //check if proper params sent
-  if (!req.query.user || !req.query.access_token || !req.query.product_id) {
+  if (![req.query.user, req.query.access_token, req.query.product_id].every(isText)) {
 	//make sure all params are sent
-	res.send({'error':'generic error'});
+	return res.send({'error':'generic error'});
   }
   
   let user = req.query.user;
@@ -8643,9 +8658,9 @@ app.get("/reissueDownloadToken", reissueDownloadRateLimit, checkHdrs, keyRotatio
 
 app.get("/downEbook", async function(req, res) {
   //check if proper params sent
-  if (!req.query.user || !req.query.access_token || !req.query.product_id) {
+  if (![req.query.user, req.query.access_token, req.query.product_id].every(isText)) {
 	//make sure all params are sent
-	res.send({'error':'generic error'});
+	return res.send({'error':'generic error'});
   }
   
 	let user = req.query.user;
@@ -8654,7 +8669,6 @@ app.get("/downEbook", async function(req, res) {
 
 	// check if the proper access token is valid for this user/product combination
 	let token_match = await matchAccessToken(user, product_id, access_token);
-	console.log(token_match);
 
 	if (!token_match) {
 		console.log('not found');
@@ -8686,7 +8700,7 @@ app.get("/downEbook", async function(req, res) {
 		
 	} catch (err) {
 		console.error('Database Error during token consumption:', err);
-		res.status(500).send({ error: "System error processing access" });
+		return res.status(500).send({ error: "System error processing access" });
 	}
 
   const fileName = config.ebook1
@@ -9301,14 +9315,8 @@ app.get('/sendNotification', wrongSecretLimit((req) => req.query[config.verifyNo
 app.get('/findUniqueUsers', async function(req,res){
 	let passedDays = 30;
 	if (req.query && req.query.days){
-		if(isNaN(req.query.days)){
-			res.send({})
-		}
-		try{
-			passedDays = parseInt(req.query.days);
-		}catch(excp){
-			res.send({error: 'error'});
-		}
+		passedDays = parseInt(req.query.days);
+		if (isNaN(req.query.days) || !(passedDays >= 0)) return res.send({});
 	}
 	//today is start date
 	
@@ -9444,10 +9452,8 @@ app.get('/getPendingTokenSwapTrans/', async function(req, res){
 
 /* end point for getting exchanges processed upvotes  */
 app.get('/getProcessedTokenSwapTrans/', async function(req, res){
-	let maxLimit = 300;
-	if (req.query.limit){
-		maxLimit = req.query.limit;
-	}
+	const asked = parseInt(req.query.limit, 10);
+	const maxLimit = asked > 0 ? Math.min(asked, 300) : 300;
 	let tokenSwapTrans = await db.collection('exchange_afit_steem').find({upvote_processed: true}).sort({'date': -1}).limit(maxLimit).toArray();
 	//generate total AFIT value as well
 	let afit_count = 0;

@@ -70,9 +70,9 @@ function createMockCollection(initialData = []) {
     replaceOne: jest.fn((query, replacement, opts = {}) => {
       const idx = data.findIndex((doc) => matchQuery(doc, query));
       if (idx !== -1) {
-        data[idx] = replacement;
+        data[idx] = data[idx]._id === undefined ? replacement : { _id: data[idx]._id, ...replacement };
       } else if (opts.upsert) {
-        data.push(replacement);
+        data.push(query._id === undefined ? replacement : { _id: query._id, ...replacement });
       }
       return Promise.resolve({ modifiedCount: idx !== -1 ? 1 : 0, upsertedCount: opts.upsert && idx === -1 ? 1 : 0 });
     }),

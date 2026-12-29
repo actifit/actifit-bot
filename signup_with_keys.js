@@ -50,6 +50,7 @@
 const crypto = require('crypto');
 const { judgeSignupCaptcha } = require('./recaptcha');
 const { capiBrowserIds, CAPI_RETENTION_DAYS } = require('./promo_campaigns');
+const { accountRow } = require('./account_row');
 
 const SETTINGS_ID = 'signup_with_keys';
 const SETTINGS_CACHE_MS = 60 * 1000;
@@ -430,9 +431,7 @@ function createSignupWithKeys(deps) {
 	}
 
 	async function accountExists(name) {
-		const rows = await deps.hiveCall('get_accounts', [[name]]);
-		if (!Array.isArray(rows)) throw new Error('bad get_accounts reply');
-		return rows.length > 0;
+		return !!accountRow(await deps.hiveCall('get_accounts', [[name]]), name);
 	}
 
 	// `promo_source` lets the moderators' promo_daily_cap leave out earned codes, which have
@@ -955,6 +954,7 @@ function createSignupWithKeys(deps) {
 			} catch (err) { log('signup promo entry restore failed: ' + (err && err.message)); }
 		};
 
+		const attemptedBefore = claim.broadcast_attempted === true;
 		const outcome = await create(claim, f);
 		if (outcome === 'created') {
 			const assigned = typeof promo.assigned_user === 'string' && deps.isValidName(promo.assigned_user)
@@ -990,6 +990,11 @@ function createSignupWithKeys(deps) {
 			// unknown whether it landed: keep the entry held so a retry can finish it
 			await release(claim);
 			return reply('creation_failed', { retryable: true, retry_after: RETRY_AFTER_S });
+		}
+		if (attemptedBefore && (outcome === 'node_down' || outcome === 'no_account_token')) {
+			// an earlier try did broadcast and may still have landed: same as above
+			await release(claim);
+			return reply(outcome === 'node_down' ? 'server_error' : 'creation_failed', { retryable: true, retry_after: RETRY_AFTER_S });
 		}
 		// nothing was broadcast: give the entry back
 		await restore();

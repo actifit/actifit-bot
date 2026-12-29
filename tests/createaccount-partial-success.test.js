@@ -91,7 +91,7 @@ const script = (lib, sends, { existsThrows = false, exists = false, broadcastThr
         ? [{ name: 'newguy', owner: { key_auths: [[ownerKey, 1]] } }]
         : []);
     }
-    return Promise.resolve([{ pending_claimed_accounts: claimed }]); // creator lookup
+    return Promise.resolve([{ name, pending_claimed_accounts: claimed }]); // creator lookup
   };
   lib.__Client.__send = (ops) => {
     sends.push(ops);
