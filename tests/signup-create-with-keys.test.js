@@ -149,6 +149,13 @@ describe('createHiveAccountWithKeys', () => {
     expect(() => Types.Operation(new ByteBuffer(ByteBuffer.DEFAULT_CAPACITY, ByteBuffer.LITTLE_ENDIAN), sends[0][0])).not.toThrow();
   });
 
+  it.each([['the new name', 'newguy'], ['our creator account', config.account]])("another account's row for %s is a failed lookup: nothing is sent", async (_label, asked) => {
+    const answer = dhive.Client.__db;
+    dhive.Client.__db = (m, p) => (p[0][0] === asked ? Promise.resolve([{ name: 'other', pending_claimed_accounts: 0 }]) : answer(m, p));
+    await expect(utils.createHiveAccountWithKeys('newguy', KEYS, { allowFee: true })).resolves.toEqual({ created: false, reason: 'node_down' });
+    expect(sends).toHaveLength(0);
+  });
+
   it('refuses rather than paying a fee when no claimed token is left', async () => {
     chain({ claimed: 0 });
     await expect(utils.createHiveAccountWithKeys('newguy', KEYS)).resolves.toEqual({ created: false, reason: 'no_account_token' });
@@ -285,10 +292,24 @@ describe('createAccount (legacy password signup) through the shared create', () 
     expect(op.fee).toBe('3.000 HIVE');
   });
 
+  it.each([['the new name', VECTOR_USER], ['our creator account', config.account]])("another account's row for %s fails the signup: no account, no fee", async (_label, asked) => {
+    const answer = dhive.Client.__db;
+    dhive.Client.__db = (m, p) => (p[0][0] === asked ? Promise.resolve([{ name: 'other', pending_claimed_accounts: 0 }]) : answer(m, p));
+    await expect(utils.createAccount(VECTOR_USER, VECTOR_PASS, 'HIVE|')).resolves.toBe(false);
+    expect(sends).toHaveLength(0);
+  });
+
   it('still reports failure on a broadcast error, even if the account then shows up', async () => {
     // Unchanged on purpose: that route claims its memo non-atomically, so reading a
     // landed account as success would let a double tap record the signup twice.
     chain({ broadcastThrows: true, afterBroadcast: onChain(KEYS) });
     await expect(utils.createAccount(VECTOR_USER, VECTOR_PASS, 'HIVE|')).resolves.toBe(false);
+  });
+});
+
+describe('hiveAccountExists', () => {
+  it.each([['its own row', [{ name: 'alice' }], true], ['an empty list', [], false], ["another account's row", [{ name: 'other' }], false]])('%s', async (_label, rows, exists) => {
+    dhive.Client.__db = () => Promise.resolve(rows);
+    await expect(utils.hiveAccountExists('alice')).resolves.toBe(exists);
   });
 });

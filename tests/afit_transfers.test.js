@@ -122,6 +122,74 @@ describe('tipAccount', () => {
     expect(balanceOf(db, 'bob')).toBe(5);
   });
 
+  describe('the credit fails', () => {
+    const LEDGER = 'token_transactions';
+    const rows = () => db.collection(LEDGER).__data().map((r) => r.reward_activity);
+    const tip = (over) => afitTransfers.tipAccount(tipDeps(db, over), 'alice', { targetUser: 'bob', amount: 10 });
+    // the insert of the recipient's row fails, after `before` ran
+    const failReceipt = (before = () => {}) => {
+      const col = db.collection(LEDGER);
+      const insert = col.insertOne.getMockImplementation();
+      col.insertOne.mockImplementation(async (doc) => {
+        if (doc.reward_activity !== 'Receive Tip') return insert(doc);
+        before(doc, insert);
+        throw new Error('connection closed');
+      });
+      return col;
+    };
+    beforeEach(() => jest.spyOn(console, 'error').mockImplementation(() => {}));
+    afterEach(() => console.error.mockRestore());
+
+    test('taking the recipient\'s lock throws: the sender gets the AFIT back', async () => {
+      const out = await tip({ withAfitLock: async (user, fn) => { if (user === 'bob') throw new Error('db down'); return { value: await fn() }; } });
+      expect(out.error).toMatch(/DB storing issue/);
+      expect([balanceOf(db, 'alice'), balanceOf(db, 'bob'), rows()]).toEqual([50, 5, []]);
+    });
+
+    test.each([['was not written', () => {}], ['was written although it reported an error', (doc, insert) => insert(doc)]])('the recipient\'s row %s: refunded, and only an empty marker stays', async (_n, before) => {
+      failReceipt(before);
+      const out = await tip();
+      expect(out.error).toMatch(/DB storing issue/);
+      expect([balanceOf(db, 'alice'), balanceOf(db, 'bob')]).toEqual([50, 5]);
+      expect(db.collection(LEDGER).__data()).toEqual([{ _id: expect.anything(), tip_cancelled_at: expect.any(Date) }]);
+    });
+
+    test('the recipient\'s row arrives after the refund: refused, so not paid as well', async () => {
+      let late;
+      const col = failReceipt((doc, insert) => { late = async () => {
+        // MongoDB refuses a second row with the same _id
+        if (db.collection(LEDGER).__data().some((r) => String(r._id) === String(doc._id))) throw Object.assign(new Error('E11000'), { code: 11000 });
+        return insert(doc);
+      }; });
+      const out = await tip();
+      expect(out.error).toMatch(/DB storing issue/);
+      await expect(late()).rejects.toMatchObject({ code: 11000 });
+      expect(col.__data().filter((r) => r.user === 'bob')).toEqual([]);
+      expect([balanceOf(db, 'alice'), balanceOf(db, 'bob')]).toEqual([50, 5]);
+    });
+
+    test('it cannot be told whether the row was written: not refunded, and logged for a manual check', async () => {
+      failReceipt((doc, insert) => insert(doc)).replaceOne.mockImplementation(async () => { throw new Error('connection closed'); });
+      const out = await tip();
+      expect(out.error).toMatch(/could not be confirmed/);
+      expect([balanceOf(db, 'alice'), rows()]).toEqual([40, ['Send Tip', 'Receive Tip']]);
+      expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/TIP NOT CONFIRMED.*alice to bob 10 AFIT/));
+    });
+
+    test('an error after the credit: not refunded', async () => {
+      const out = await tip({ withAfitLock: async (user, fn) => { const value = await fn(); if (user === 'bob') throw new Error('late'); return { value }; } });
+      expect(out.error).toMatch(/could not be confirmed/);
+      expect([balanceOf(db, 'alice'), balanceOf(db, 'bob')]).toEqual([40, 15]);
+    });
+  });
+
+  test.each(require('./helpers/sample_keys').sampleKeys)('a note holding %s is refused and nothing moves', async (key) => {
+    const out = await afitTransfers.tipAccount(tipDeps(db), 'alice', { targetUser: 'bob', amount: 1, note: 'here: ' + key });
+    expect(out.error).toMatch(/looks like a private key/);
+    expect(balanceOf(db, 'alice')).toBe(50);
+    expect(db.collection('token_transactions').__data()).toHaveLength(0);
+  });
+
   test('a custom note is used and capped in length', async () => {
     await afitTransfers.tipAccount(tipDeps(db), 'alice', { targetUser: 'bob', amount: 1, note: 'x'.repeat(600) });
     const send = db.collection('token_transactions').__data().find((r) => r.reward_activity === 'Send Tip');

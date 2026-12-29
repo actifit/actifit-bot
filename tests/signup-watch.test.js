@@ -551,6 +551,14 @@ describe('signup watch: claimed account tokens', () => {
 		expect(t.mails[0].body).toMatch(/below 50/);
 	});
 
+	test("another account's row is a failed token check, not a low count", async () => {
+		const t = setup();
+		t.deps.hiveCall = async (m, p) => (m === 'get_accounts' ? [{ name: 'other', pending_claimed_accounts: 0 }] : t.chain.call(m, p));
+		const r = await t.watch.run();
+		expect(r.errors).toEqual(['tokens']);
+		expect(t.mails).toHaveLength(0);
+	});
+
 	test('a failing token check still lets the other sections through', async () => {
 		const t = setup();
 		t.chain.failTokens = true;

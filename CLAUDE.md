@@ -573,6 +573,26 @@ to projects that used them before, and a new key gets `404 NOT_FOUND` (logged as
 `ai chat: Gemini HTTP 404 NOT_FOUND`). The thinking setting differs by model family
 (`thinkingFor`: 2.0 none, 2.5 a budget, Gemini 3 a level). Errors use 500, never 502/504: Cloudflare swaps those for its own page.
 
+## Push registration (`notif_tokens.js`)
+
+`POST /registerUserNotification` takes an optional session (`x-acti-token`). With a valid one, the
+token replaces the earlier token of that user and app (and `webid`), and the row is marked
+`proven: true`. Without one (the apps released up to 2026-12) the token is only added: rows marked
+`proven` are never changed, and at most `MAX_UNPROVEN` other rows are kept per user.
+`pushTokens` picks what a push goes to: each token once, `proven` rows first, 500 at most.
+An app that starts sending its session needs no server change.
+
+## Failing routes (`async_routes.js`)
+
+Every route registered on `app` answers 500 (never cached) when its async handler rejects, unless it
+already answered. A callback given to a library is not covered: catch its errors there. Still `return` after an early answer: the wrapper does not stop the code that follows.
+
+## Security holds outside the HTTP routes
+
+`banCheck.status(user)` returns `{banned, hold}`, or null when the ban list cannot be read. The Arena
+tailer and `scripts/replay_arena_held_ops.js` refuse ops of a held signer, and `/ssv-verify` refuses
+every active ban. All three treat null as an error to retry, never as "not held".
+
 ## Conventions
 
 - Use `git -C <path>` (not `cd && git`).

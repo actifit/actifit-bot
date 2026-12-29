@@ -26,6 +26,7 @@ const config = require('../config.json');
 const keyRotation = require('../key_rotation');
 const tailer = require('../arena_tailer');
 const ageGate = require('../age_gate');
+const { createBanCheck } = require('../ban_check');
 
 const APPLY = process.argv.includes('--apply');
 
@@ -40,12 +41,18 @@ const APPLY = process.argv.includes('--apply');
 			checkRotation: async () => ({ allowed: false, reason: 'chain_error' }),
 			endSessions: async () => {},
 		});
+		const bans = createBanCheck({ getDb: () => db });
 		const results = await tailer.replayHeldOps(db, {
 			apply: APPLY,
 			keyRotationCheck: tracker.checkChainOp,
 			officialAccount: config.arena_official_account || config.account || 'actifit',
-			// same age assurance (18+) refusals as the tailer
-			isAgeRestricted: (u) => ageGate.enabledIn(config) && ageGate.isFlagged(db, u),
+			// same age assurance (18+) and security hold refusals as the tailer
+			isAgeRestricted: async (u) => {
+				if (ageGate.enabledIn(config) && await ageGate.isFlagged(db, u)) return true;
+				const ban = await bans.status(u);
+				if (ban === null) throw new Error('ban list unavailable');
+				return ban.hold;
+			},
 		});
 		for (const r of results) {
 			// an ineligible signer is printed without its trx id

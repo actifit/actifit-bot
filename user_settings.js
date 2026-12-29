@@ -3,6 +3,8 @@
 // read, so a client never receives a key or value it did not write itself through the app.
 // Load-time safe: no config or DB access at require.
 
+const { looksLikeKey } = require('./key_shape');
+
 const BOOL_KEYS = ['hide_small_balances', 'show_only_tokens_interest', 'show_full_token_list'];
 // notification categories (config.notificationTypes adds any newer ones)
 const CATEGORY_KEYS = ['payment', 'friendship', 'post', 'common', 'ticket', 'comment', 'vote',
@@ -34,7 +36,7 @@ function nodeActive(v) {
 	for (const k of NODE_KEYS) {
 		if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
 		const x = v[k];
-		if (k === 'customNodeUrl' && !(typeof x === 'string' && NODE_URL.test(x))) continue;
+		if (k === 'customNodeUrl' && !(typeof x === 'string' && NODE_URL.test(x) && !looksLikeKey(x))) continue;
 		if (typeof x === 'boolean' || (typeof x === 'number' && Number.isFinite(x)) || shortString(x)) out[k] = x;
 	}
 	return Object.keys(out).length ? out : undefined;

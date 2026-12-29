@@ -23,6 +23,8 @@ const signedTx = require('./signed_tx');
 const hiveOrderDelivery = require('./hive_order_delivery');
 const afitBalance = require('./afit_balance');
 const phishingAccounts = require('./phishing_accounts');
+const { accountRow } = require('./account_row');
+const { pushTokens } = require('./notif_tokens');
 
 const dblurt = require('dblurt');
 
@@ -1063,14 +1065,14 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 		const pub = parseSignupPublicKeys(keys);
 		if (!pub) return { created: false, reason: 'invalid_keys' };
 
-		const lookup = async () => (await hiveClient.database.call('get_accounts', [[username]]))[0];
+		const lookup = async (name) => accountRow(await hiveClient.database.call('get_accounts', [[name]]), name);
 		let creatorAccount;
 		try{
-			const existing = await lookup();
+			const existing = await lookup(username);
 			if (existing){
 				return { created: false, reason: accountMatchesKeys(existing, pub) ? 'exists_with_same_keys' : 'username_taken' };
 			}
-			creatorAccount = (await hiveClient.database.call('get_accounts', [[config.account]]))[0];
+			creatorAccount = await lookup(config.account);
 		}catch(err){
 			console.log('createHiveAccountWithKeys: hive lookup failed for ' + username + ' - ' + (err && err.message ? err.message : err));
 			return { created: false, reason: 'node_down' };
@@ -1093,7 +1095,7 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 			// Not proof of failure: a node can accept the tx and then drop the connection.
 			console.log(err);
 			try{
-				if (accountMatchesKeys(await lookup(), pub)) return { created: false, reason: 'exists_with_same_keys' };
+				if (accountMatchesKeys(await lookup(username), pub)) return { created: false, reason: 'exists_with_same_keys' };
 			}catch(verifyErr){
 				console.log(verifyErr);
 			}
@@ -1127,9 +1129,9 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 		if (wantHive){
 			//check if account exists
 			try{
-				const _account = await hiveClient.database.call('get_accounts', [[username]]);
+				const _account = accountRow(await hiveClient.database.call('get_accounts', [[username]]), username);
 				//account not available to register
-				if (_account.length>0) {
+				if (_account) {
 					console.log('account already exists on HIVE');
 					hiveExists = true;
 				}
@@ -1143,15 +1145,15 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 			//check if account exists (rotates Blurt endpoints; a dead node skips Blurt, not the signup)
 			try{
 				const _account = await blurtCallWithFailover(
-					(c) => c.database.call('get_accounts', [[username]]),
+					async (c) => accountRow(await c.database.call('get_accounts', [[username]]), username),
 					'get_accounts ' + username
 				);
 				//account not available to register
-				if (_account.length>0) {
+				if (_account) {
 					console.log('account already exists on BLURT');
 					blurtExists = true;
-					blurtExistingOwnerKey = (_account[0] && _account[0].owner && Array.isArray(_account[0].owner.key_auths)
-						&& _account[0].owner.key_auths[0]) ? _account[0].owner.key_auths[0][0] : null;
+					blurtExistingOwnerKey = (_account.owner && Array.isArray(_account.owner.key_auths)
+						&& _account.owner.key_auths[0]) ? _account.owner.key_auths[0][0] : null;
 				}
 			}catch(err){
 				console.log('blurt existence check failed, skipping Blurt creation - ' + (err && err.message ? err.message : err));
@@ -1223,10 +1225,8 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 		if (wantHive && !skipHive && !hiveExists){
 			//whole leg wrapped so a creator-lookup/broadcast failure fails only Hive, not Blurt
 			try{
-				const _creator_account = await hiveClient.database.call('get_accounts', [
-					[creator],
-				]);
-				console.log('current pending claimed accounts: ' + _creator_account[0].pending_claimed_accounts);
+				const _creator_account = accountRow(await hiveClient.database.call('get_accounts', [[creator]]), creator);
+				console.log('current pending claimed accounts: ' + _creator_account.pending_claimed_accounts);
 
 				//derive the new account's public keys; the create itself is shared with the app's key-based signup
 				const pub = {};
@@ -1234,7 +1234,7 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 					pub[role] = dhive.PrivateKey.fromLogin(username, password, role).createPublic();
 				}
 				const outcome = await broadcastHiveAccountCreate(username, pub,
-					_creator_account[0].pending_claimed_accounts, '3.000 HIVE');
+					_creator_account.pending_claimed_accounts, '3.000 HIVE');
 				hiveAccountSuccess = (outcome === 'created');
 			}catch(err){
 				console.log(err);
@@ -1254,10 +1254,10 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 			//whole leg wrapped so a creator-lookup/broadcast failure fails only Blurt, not Hive
 			try{
 				const _creator_account = await blurtCallWithFailover(
-					(c) => c.database.call('get_accounts', [[creator]]),
+					async (c) => accountRow(await c.database.call('get_accounts', [[creator]]), creator),
 					'get_accounts ' + creator
 				);
-				console.log('current pending claimed accounts: ' + _creator_account[0].pending_claimed_accounts);
+				console.log('current pending claimed accounts: ' + _creator_account.pending_claimed_accounts);
 
 				//create keys for new account
 				const ownerKey = dblurt.PrivateKey.fromLogin(username, password, 'owner');
@@ -1318,10 +1318,10 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 					console.log(bcErr);
 					try{
 						const check = await blurtCallWithFailover(
-							(c) => c.database.call('get_accounts', [[username]]),
+							async (c) => accountRow(await c.database.call('get_accounts', [[username]]), username),
 							'verify after create ' + username
 						);
-						if (Array.isArray(check) && check.length > 0){
+						if (check){
 							console.log('blurt account present after broadcast error - treating as created');
 							blurtAccountSuccess = true;
 						}
@@ -2343,16 +2343,9 @@ async function sendFirebaseNotification(db, user, details, url){
 	const iconUrl = 'https://actifit.io/img/hive_alert.png';
 	//console.log(device);
 	//only send message if device is found
-	if (Array.isArray(device) && device.length>0){
-		let registrationTokens = [];
-		if (device.length > 1){
-			for (let xx=0;xx<device.length;xx++){
-				registrationTokens.push(device[xx].token);
-			}
-		}else{
-			registrationTokens.push(device[0].token);
-		}
-		console.log('Device tokens found:', device?.length || 0);
+	const registrationTokens = pushTokens(device);
+	if (registrationTokens.length > 0){
+		console.log('Device tokens found:', device.length);
 		
 		var message = {
 		  notification: {
@@ -2379,10 +2372,6 @@ async function sendFirebaseNotification(db, user, details, url){
 				link: url
 			}
 		  },
-		  //send specific recipient via fetched token
-		  //token: registrationToken
-		  //variation for multi recipients
-		  tokens: registrationTokens //[]
 		  //variation for topic based msgs
 		  //topic: topicName,
 		};
@@ -2406,9 +2395,9 @@ async function sendFirebaseNotification(db, user, details, url){
 			if (response.responses && response.responses.length>0){
 				for (let j=0;j<response.responses.length;j++){
 					if (response.responses[j].error) {
-						console.log('Token error:', registrationTokens[j], '-', response.responses[j].error.message || response.responses[j].error);
+						console.log('Token error:', j, '-', response.responses[j].error.message || response.responses[j].error);
 					} else {
-						console.log('Token success:', registrationTokens[j]);
+						console.log('Token success:', j);
 					}
 				}
 			}
@@ -2723,8 +2712,7 @@ async function delegateRC(delegator, posting_key, delegatees, max_rc) {
 
 async function hiveAccountExists(username) {
 	try {
-		const accounts = await hiveClient.database.call('get_accounts', [[username]]);
-		return Array.isArray(accounts) && accounts.length > 0;
+		return !!accountRow(await hiveClient.database.call('get_accounts', [[username]]), username);
 	} catch (err) {
 		console.error('hiveAccountExists error:', err);
 		return false;
