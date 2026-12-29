@@ -616,6 +616,21 @@ const keyRotationGateByParam = keyRotationTracker.gateForUser((req) => req.param
 // Friend routes: userA signs the transaction and is the one acting (sending, cancelling,
 // accepting or dropping); its transaction is claimed via claimVerifiedTx too.
 const keyRotationGateByUserA = keyRotationTracker.gateForUser((req) => req.params && req.params.userA, { exactTx: true });
+// A security hold also covers the routes that take a signed transaction instead of a session.
+// The account must be one plain name (a repeated or bracketed parameter arrives as an array).
+function holdGateFor(getUser) {
+	return async (req, res, next) => {
+		const user = getUser(req);
+		if (typeof user !== 'string') return res.send({ status: 'error' });
+		const ban = await banCheck.status(user);
+		if (ban === null) return res.status(503).send({ error: 'Please try again shortly' });
+		if (ban.hold) return res.status(403).send(ACCOUNT_SUSPENDED);
+		next();
+	};
+}
+const holdGateByQuery = holdGateFor((req) => req.query.user);
+const holdGateByParam = holdGateFor((req) => req.params.user);
+const holdGateByUserA = holdGateFor((req) => req.params.userA);
 // For session routes that take the user from the URL: it must be the session's user.
 function sameUserParam(req, res, next) {
 	if (!req.params || req.params.user !== req.user._id) return res.send({ error: 'User mismatch' });
@@ -2188,10 +2203,10 @@ const grabUserTokensFunc = async function (username, fullBal){
 			//check if user has a BSC wallet
 		let wallet_entry = await db.collection('user_wallet_address').findOne({user: username});
 		try{
-			if (wallet_entry && wallet_entry.wallet){
-				//console.log(wallet_entry.wallet);
+			const bscWallet = wallet_entry ? bscAddress(wallet_entry.wallet) : null;
+			if (bscWallet){
 				//fetch wallet balance		
-				let result = await afitContract.methods.balanceOf(wallet_entry.wallet).call();
+				let result = await afitContract.methods.balanceOf(bscWallet).call();
 				
 				let format = web3.utils.fromWei(result.toString(), 'ether'); // Web3 v4: unit is required, BigInt needs toString()
 				const afitBSC = parseFloat(format);
@@ -2825,7 +2840,7 @@ app.get('/resetLogin', checkHdrs, async function (req, res) {
 
 
 
-app.get('/updateSettingsKeychain/:trxID', async function (req, res){
+app.get('/updateSettingsKeychain/:trxID', holdGateByQuery, async function (req, res){
 	// these accept a Hive transaction only
 	if (req.query && req.query.bchain !== undefined && req.query.bchain !== 'HIVE') return res.send({status: 'error'});
 	if (!req.query || !req.query.operation || !req.query.user){
@@ -2865,7 +2880,7 @@ app.get('/updateSettingsKeychain/:trxID', async function (req, res){
 	}
 })
 
-app.get('/deleteAccountKeychain/:trxID', keyRotationGateByQuery, async function (req, res){
+app.get('/deleteAccountKeychain/:trxID', holdGateByQuery, keyRotationGateByQuery, async function (req, res){
 	// these accept a Hive transaction only
 	if (req.query && req.query.bchain !== undefined && req.query.bchain !== 'HIVE') return res.send({status: 'error'});
 	if (!req.query || !req.query.user){
@@ -3596,7 +3611,7 @@ app.get('/appendBridgeTransaction', checkHdrs, keyRotationGate, async function (
 });
 
 
-app.get('/verifySignBSCAddKeychain/:trxID', keyRotationGateByQuery, async function (req, res) {
+app.get('/verifySignBSCAddKeychain/:trxID', holdGateByQuery, keyRotationGateByQuery, async function (req, res) {
 	// these accept a Hive transaction only
 	if (req.query && req.query.bchain !== undefined && req.query.bchain !== 'HIVE') return res.send({status: 'error'});
 	if (!req.query || !req.query.operation || !req.query.user || typeof req.query.wallet !== 'string'
@@ -3616,7 +3631,7 @@ app.get('/verifySignBSCAddKeychain/:trxID', keyRotationGateByQuery, async functi
 			return res.send({status: 'error'});
 		}
 		
-		if (addr.toLowerCase() == req.query.wallet.toLowerCase()){
+		if (addr.toLowerCase() == req.query.wallet.toLowerCase() && walletToStore(req.query.wallet, req.query.chain)){
 			//res.send({success: true});
 			//proceed to check trx on hive
 			try{
@@ -3650,9 +3665,7 @@ app.get('/verifySignBSCAddKeychain/:trxID', keyRotationGateByQuery, async functi
 				}
 				//store wallet
 				let username = req.query.user;
-				let wallet = req.query.wallet;
-				let	walletChain = req.query.chain?req.query.chain:"BSC";
-				let success = await storeWalletAdd(username, wallet, walletChain);
+				let success = await storeWalletAdd(username, walletToStore(req.query.wallet, req.query.chain));
 				if (success){
 					res.send({status: 'success'});
 				}else{
@@ -3693,16 +3706,12 @@ app.get('/storeUserWalletAddress', checkHdrs, keyRotationGate, async function (r
 		return;
 	}
 	let username = req.query.user;
-	let wallet = req.query.wallet;
-	let	walletChain = req.query.chain?req.query.chain:"BSC";
-	if (isBscChain(walletChain)) {
-		wallet = bscAddress(wallet);
-		if (!wallet) {
-			res.send({error: 'incorrect address'});
-			return;
-		}
+	const wallet = walletToStore(req.query.wallet, req.query.chain);
+	if (!wallet) {
+		res.send({error: 'incorrect address'});
+		return;
 	}
-	let success = await storeWalletAdd(username, wallet, walletChain);
+	let success = await storeWalletAdd(username, wallet);
 	if (success){
 		res.send({status: 'success'});
 	}else{
@@ -3710,7 +3719,13 @@ app.get('/storeUserWalletAddress', checkHdrs, keyRotationGate, async function (r
 	}
 });
 
-async function storeWalletAdd(username, wallet, walletChain){
+// Only BSC addresses are kept: the address to store, or null.
+function walletToStore(wallet, chain) {
+	return isBscChain(chain || null) ? bscAddress(wallet) : null;
+}
+
+async function storeWalletAdd(username, wallet){
+	const walletChain = 'BSC';
 	//store user/token combination
 	let userWalletEntry = {
 		user: username,
@@ -3749,14 +3764,14 @@ app.get('/deleteUserWalletAddress', checkHdrs, keyRotationGate, async function (
 });
 
 app.get('/getUserWalletAddress', async function (req, res){
-	if (!req.query.user){
+	if (!req.query.user || typeof req.query.user !== 'string'){
 		res.send({error:'error'});
 		return;
 	}
 	let user = req.query.user;
 	let	walletChain = req.query.chain?req.query.chain:"BSC";
 	let matchAddress = await db.collection('user_wallet_address').find({user: user, chain: walletChain}).sort({tokens: -1}).toArray();
-	res.send(matchAddress);
+	res.send(matchAddress.filter((row) => bscAddress(row.wallet)));
 });
 
 
@@ -5908,7 +5923,7 @@ app.get('/userAddedVid/:user/:vid/:status?', videoTrackingRetired);
 app.get('/userVidNotifier', videoTrackingRetired);
 
 /* end point for adding user's friend */
-app.get('/addFriendHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', keyRotationGateByUserA, async function (req, res) {
+app.get('/addFriendHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', holdGateByUserA, keyRotationGateByUserA, async function (req, res) {
 	let conf_trx = await utils.findVerifyTrx(req, db);
 	if (!conf_trx || conf_trx.error){
 		res.send({status: 'error'});
@@ -5922,7 +5937,7 @@ app.get('/addFriendHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', keyRotat
 
 
 /* end point for adding user's friend */
-app.get('/addFriend/:userA/:userB/:blockNo/:trxID/:bchain', keyRotationGateByUserA, async function (req, res) {
+app.get('/addFriend/:userA/:userB/:blockNo/:trxID/:bchain', holdGateByUserA, keyRotationGateByUserA, async function (req, res) {
 	let outc = await performAddFriendTrx(req);
 	res.send(outc);
 });
@@ -5951,7 +5966,7 @@ async function performCancelFriendRequestTrx(req){
 }
 
 /* end point for cancelling friend request */
-app.get('/cancelFriendRequestHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', keyRotationGateByUserA, async function (req, res) {
+app.get('/cancelFriendRequestHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', holdGateByUserA, keyRotationGateByUserA, async function (req, res) {
 	let conf_trx = await utils.findVerifyTrx(req, db);
 	if (!conf_trx || conf_trx.error){
 		res.send({status: 'error'});
@@ -5963,7 +5978,7 @@ app.get('/cancelFriendRequestHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain'
 
 });
 
-app.get('/cancelFriendRequest/:userA/:userB/:blockNo/:trxID/:bchain', keyRotationGateByUserA, async function (req, res) {
+app.get('/cancelFriendRequest/:userA/:userB/:blockNo/:trxID/:bchain', holdGateByUserA, keyRotationGateByUserA, async function (req, res) {
 	let outc = await performCancelFriendRequestTrx(req);
 	res.send(outc)
 
@@ -6052,7 +6067,7 @@ async function performAcceptFriendTrx(req) {
     }
 }
 /* end point for cancelling friend request */
-app.get('/acceptFriendHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', keyRotationGateByUserA, async function (req, res) {
+app.get('/acceptFriendHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', holdGateByUserA, keyRotationGateByUserA, async function (req, res) {
 	
 	let conf_trx = await utils.findVerifyTrx(req, db);
 	if (!conf_trx || conf_trx.error){
@@ -6066,7 +6081,7 @@ app.get('/acceptFriendHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', keyRo
 });
 
 /* end point for cancelling friend request */
-app.get('/acceptFriend/:userA/:userB/:blockNo/:trxID/:bchain', keyRotationGateByUserA, async function (req, res) {
+app.get('/acceptFriend/:userA/:userB/:blockNo/:trxID/:bchain', holdGateByUserA, keyRotationGateByUserA, async function (req, res) {
 	let outc = await performAcceptFriendTrx(req);
 	res.send(outc);
 });
@@ -6097,7 +6112,7 @@ async function performDropFriendTrx(req){
 }
 
 /* end point for dropping friendship */
-app.get('/dropFriendshipHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', keyRotationGateByUserA, async function (req, res) {
+app.get('/dropFriendshipHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', holdGateByUserA, keyRotationGateByUserA, async function (req, res) {
 	let conf_trx = await utils.findVerifyTrx(req, db);
 	if (!conf_trx || conf_trx.error){
 		res.send({status: 'error'});
@@ -6109,7 +6124,7 @@ app.get('/dropFriendshipHiveKeychain/:userA/:userB/:blockNo/:trxID/:bchain', key
 });
 
 /* end point for dropping friendship */
-app.get('/dropFriendship/:userA/:userB/:blockNo/:trxID/:bchain', keyRotationGateByUserA, async function (req, res) {
+app.get('/dropFriendship/:userA/:userB/:blockNo/:trxID/:bchain', holdGateByUserA, keyRotationGateByUserA, async function (req, res) {
 	let outc = await performDropFriendTrx(req);
 	res.send(outc)
 });
@@ -8539,7 +8554,7 @@ async function performDeactivateTrx(req){
 }
 
 //end point handles deactivating bought gadget via keychain
-app.get('/deactivateGadgetKeychain/:user/:gadget/:trxID/:bchain', async function (req, res) {
+app.get('/deactivateGadgetKeychain/:user/:gadget/:trxID/:bchain', holdGateByParam, async function (req, res) {
 	let conf_trx = await utils.findVerifyTrx(req, db);
 	if (!conf_trx || conf_trx.error){
 		res.send({status: 'error'});
@@ -8551,7 +8566,7 @@ app.get('/deactivateGadgetKeychain/:user/:gadget/:trxID/:bchain', async function
 });
 
 //end point handles deactivating a bought gadget
-app.get('/deactivateGadget/:user/:gadget/:blockNo/:trxID/:bchain', async function (req, res) {
+app.get('/deactivateGadget/:user/:gadget/:blockNo/:trxID/:bchain', holdGateByParam, async function (req, res) {
 	let outc = await performDeactivateTrx(req);
 	res.send(outc);
 });
