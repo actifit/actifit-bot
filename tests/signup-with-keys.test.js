@@ -608,6 +608,26 @@ describe('POST /app/signupWithKeys (paid)', () => {
 		expect(recorded).toHaveLength(0);
 	});
 
+	it("another account's row is a failed lookup, never a taken name: before payment it asks to retry, a paid claim stays open", async () => {
+		const hive = deps.hiveCall;
+		let wrongFrom = 1; // the account lookup from which the node answers another account
+		let lookups = 0;
+		deps.hiveCall = async (m, p) => (m === 'get_accounts' && ++lookups >= wrongFrom ? [{ name: 'other' }] : hive(m, p));
+		expect((await quote(base())).body).toMatchObject({ reason: 'server_error', retryable: true });
+		pay({ memo: memoOf(base()) });
+		expect((await submit(base())).body).toMatchObject({ reason: 'server_error', retryable: true });
+		expect(claimOf(base())).toBeUndefined();
+		lookups = 0;
+		wrongFrom = 3; // right for the name and the referrer before the claim, wrong once it is paid
+		expect((await submit(base())).body).toMatchObject({ reason: 'server_error', retryable: true });
+		expect(claimOf(base())).toMatchObject({ status: 'pending' });
+		expect(claimOf(base()).needs_refund).not.toBe(true);
+		expect(created).toHaveLength(0);
+		deps.hiveCall = hive;
+		later();
+		expect((await submit(base())).body.reason).toBe('created');
+	});
+
 	it('finishes a signup whose broadcast result was unknown, on retry', async () => {
 		pay({ memo: memoOf(base()) });
 		createOutcomes.push(async (name) => { chain.accounts.add(name); return { reason: 'creation_failed' }; }, 'exists_with_same_keys');
@@ -1034,6 +1054,22 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		expect((await submit(promoBody())).body.reason).toBe('created');
 		expect(promo().entries).toBe(1);
 	});
+
+	it.each([['no_account_token', 'creation_failed'], ['node_down', 'server_error']])(
+		'keeps the entry when an earlier try did broadcast and this one says %s, then finishes with it', async (outcome, reason) => {
+			build({ promo: true }); addPromo();
+			createOutcomes.push('creation_failed', outcome);
+			expect((await submit(promoBody())).body.reason).toBe('creation_failed');
+			later();
+			expect((await submit(promoBody())).body).toMatchObject({ reason, retryable: true });
+			expect(promo().entries).toBe(1);
+			expect(claimOf(promoBody())).toMatchObject({ status: 'pending', broadcast_attempted: true });
+			expect(claimOf(promoBody()).promo_id).toBeDefined();
+			later();
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			expect(promo().entries).toBe(1);
+			expect(recorded).toHaveLength(1);
+		});
 
 	it('does not let a stale request give back an entry another request used', async () => {
 		build({ promo: true }); addPromo();

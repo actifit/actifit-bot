@@ -12,6 +12,8 @@
  * refuses (fail closed, retryable).
  */
 
+const { accountRow } = require('./account_row');
+
 const DEFAULT_DAYS = 7;
 const MAX_DAYS = 365;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -43,10 +45,9 @@ function chainLookups(call, { timeoutMs = CHAIN_TIMEOUT_MS } = {}) {
 		// chain `created` is UTC without a zone
 		getAccountCreated: async (user) => {
 			const rows = await withTimeout(Promise.resolve().then(() => call('get_accounts', [[user]])), timeoutMs, 'get_accounts');
-			if (!Array.isArray(rows)) throw new Error('get_accounts gave no list');
-			if (!rows.length) throw Object.assign(new Error('account not found'), { notFound: true }); // the node answered
-			if (!rows[0] || rows[0].name !== user) throw new Error('get_accounts gave another account');
-			const created = rows[0].created;
+			const row = accountRow(rows, user);
+			if (!row) throw Object.assign(new Error('account not found'), { notFound: true }); // the node answered
+			const created = row.created;
 			if (typeof created !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ?$/.test(created)) throw new Error('creation time missing or malformed');
 			const utc = created.endsWith('Z') ? created : created + 'Z';
 			if (!(Date.parse(utc) >= CHAIN_START)) throw new Error('creation time out of range');

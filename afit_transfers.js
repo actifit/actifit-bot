@@ -12,8 +12,10 @@
 'use strict';
 
 const dhive = require('@hiveio/dhive');
+const { ObjectId } = require('mongodb');
 const afitBalance = require('./afit_balance');
 const newAccountDelay = require('./new_account_delay');
+const { looksLikeKey } = require('./key_shape');
 
 // Off-chain AFIT balances are kept to 3 decimals.
 const AFIT_DECIMALS = 3;
@@ -141,6 +143,7 @@ async function tipAccount(deps, user, body) {
 	if (maxPerDay === null || maxPerDay <= 0) return { error: 'Tipping is temporarily unavailable. Please try again later.' };
 
 	let note = typeof body.note === 'string' ? body.note.trim() : '';
+	if (looksLikeKey(note)) return { error: 'The note looks like a private key or password. Remove it and try again: notes are public.' };
 	if (note.length > MAX_NOTE_LENGTH) note = note.slice(0, MAX_NOTE_LENGTH);
 
 	// sender banned?
@@ -158,11 +161,13 @@ async function tipAccount(deps, user, body) {
 
 	const noteVal = note !== '' ? note : user + ' tipped ' + targetUser + ' ' + amount + ' AFIT';
 	const tipTrans = { reward_activity: 'Send Tip', recipient: targetUser, tip_amount: amount, note: noteVal, date: new Date() };
-	const tipReceiptTrans = { reward_activity: 'Receive Tip', sender: user, tip_amount: amount, note: noteVal, date: new Date() };
+	// its _id is set here, so the row can be looked for when its insert fails without a clear answer
+	const tipReceiptTrans = { _id: new ObjectId(), reward_activity: 'Receive Tip', sender: user, tip_amount: amount, note: noteVal, date: new Date() };
 
 	// Under the sender's lock: daily cap (so concurrent tips cannot all pass it against the
 	// same total), atomic debit with its ledger row (which carries `user`, so tippedToday
-	// counts it), then the credit under the recipient's lock. A failed credit undoes the debit.
+	// counts it), then the credit under the recipient's lock. The debit is undone when the credit
+	// certainly did not happen; when that cannot be told, nothing is undone (never both paid and refunded).
 	const tip = await deps.withAfitLock(user, async () => {
 		const totalTipAmount = afitBalance.finiteAmount(await deps.tippedToday(user));
 		if (totalTipAmount === null) return { capError: 'Unable to check your tips for today. Please try again later.' };
@@ -174,18 +179,37 @@ async function tipAccount(deps, user, body) {
 		}
 		const debit = await afitBalance.debitAfit(db, user, amount, { ledgerRow: tipTrans, context: 'tip-sender' });
 		if (!debit.ok) return { debit };
-		const credit = await deps.withAfitLock(targetUser, () => afitBalance.creditAfit(db, targetUser, amount, tipReceiptTrans, { context: 'tip-recipient' }));
-		if (credit.busy || !credit.value || !credit.value.ok) {
-			await afitBalance.undoDebit(db, user, debit, 'tip-sender');
-			return { debit, failed: true };
+		let notCredited = true;
+		let credit = null;
+		try {
+			credit = (await deps.withAfitLock(targetUser, async () => {
+				notCredited = false;
+				const done = await afitBalance.creditAfit(db, targetUser, amount, tipReceiptTrans, { context: 'tip-recipient' });
+				// a failed insert may still have been written, or arrive later: an empty row under its _id
+				// replaces it or refuses it. Only that field: others would count in history and totals
+				if (!done.ok) {
+					await db.collection(afitBalance.LEDGER).replaceOne({ _id: tipReceiptTrans._id }, { tip_cancelled_at: new Date() }, { upsert: true });
+					notCredited = true;
+				}
+				return done;
+			})).value;
+		} catch (err) {
+			console.error('tip credit failed: ' + (err && err.message));
 		}
-		return { debit, credit: credit.value };
+		if (credit && credit.ok) return { debit, credit };
+		if (!notCredited) {
+			console.error('TIP NOT CONFIRMED (manual check needed): ' + user + ' to ' + targetUser + ' ' + amount + ' AFIT, token_transactions _id ' + debit.ledgerId + ' (sent) and ' + tipReceiptTrans._id + ' (received, may be missing)');
+			return { debit, unconfirmed: true };
+		}
+		await afitBalance.undoDebit(db, user, debit, 'tip-sender');
+		return { debit, failed: true };
 	});
 	if (tip.busy) return { error: deps.busyError };
 	if (tip.value.capError) return { error: tip.value.capError };
 	if (!tip.value.debit.ok) {
 		return { error: tip.value.debit.reason === 'insufficient_funds' ? 'Account does not have enough AFIT funds' : 'Error performing tip action. DB storing issue' };
 	}
+	if (tip.value.unconfirmed) return { error: 'The tip could not be confirmed. Please check your wallet before trying again.' };
 	if (tip.value.failed) return { error: 'Error performing tip action. DB storing issue' };
 
 	let senderBalance = tip.value.debit.balance;

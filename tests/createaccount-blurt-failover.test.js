@@ -119,4 +119,17 @@ describe('blurtCallWithFailover', () => {
     ).rejects.toThrow();
     expect(seen).toEqual([A, B, C]);
   });
+
+  test("createAccount passes over an endpoint that answers another account", async () => {
+    const seen = [];
+    dblurt.Client.__router = (url) => {
+      seen.push(url);
+      return Promise.resolve([{ name: url === A ? 'other' : 'someuser' }]);
+    };
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    await utils.createAccount('someuser', 'pass', 'BLURT|');
+    expect(log.mock.calls.some(([l]) => /someuser already exists on BLURT/.test(l))).toBe(true);
+    log.mockRestore();
+    expect(seen).toEqual([A, B]);
+  });
 });

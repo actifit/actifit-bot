@@ -34,6 +34,7 @@
 
 const { createTransferIndex } = require('./signup_with_keys');
 const ageGate = require('./age_gate');
+const { accountRow } = require('./account_row');
 
 const HOUR_MS = 60 * 60 * 1000;
 const UNMATCHED_AFTER_MS = HOUR_MS; // give the app time to submit after paying
@@ -244,7 +245,7 @@ function createSignupWatch(deps) {
 		if (!cfg.account) return null;
 		const min = Number.isInteger(cfg.signup_watch_min_tokens) && cfg.signup_watch_min_tokens >= 0
 			? cfg.signup_watch_min_tokens : DEFAULT_MIN_TOKENS;
-		const acc = (await deps.hiveCall('get_accounts', [[cfg.account]]) || [])[0];
+		const acc = accountRow(await deps.hiveCall('get_accounts', [[cfg.account]]), cfg.account);
 		const n = acc ? Number(acc.pending_claimed_accounts) : NaN;
 		if (!Number.isFinite(n)) throw new Error('no claimed-token count for @' + cfg.account);
 		const low = n < min;

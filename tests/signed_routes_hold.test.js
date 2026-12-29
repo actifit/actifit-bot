@@ -113,15 +113,41 @@ describe('wallets', () => {
     expect(mockFake.rows('user_wallet_address')).toHaveLength(0);
   });
 
+  test.each(['&chain[a]=BSC', '&chain[]=OTHER'])('a chain that is not text is refused, not left hanging (%s)', async (query) => {
+    expect((await signedStore(query)).body).toEqual({ error: 'incorrect address' });
+  });
+
+  test('bridge rows show an address and transaction ids only', async () => {
+    const trx = 'ab'.repeat(20);
+    mockFake.rows('bsc_bridge_queue').push(
+      { user: 'ivy', status: 'pending', wallet: ADDRESS, afitTrx: trx, hbdTrx: trx },
+      { user: 'jack', status: 'complete', wallet: NOT_AN_ADDRESS, afitTrx: 'x y', hbdTrx: 'ab'.repeat(32) });
+    expect((await get('/pendingBridgeTransactions')).body).toEqual([expect.objectContaining({ user: 'ivy', wallet: ADDRESS, afitTrx: trx, hbdTrx: trx })]);
+    const blank = [expect.objectContaining({ user: 'jack', wallet: '', afitTrx: '', hbdTrx: '' })];
+    expect((await get('/completedBridgeTransactions')).body).toEqual(blank);
+    expect((await get('/userBridgeTransactions?user=jack')).body).toEqual(blank);
+  });
+
   test('only rows holding an address are shown', async () => {
     mockFake.rows('user_wallet_address').push(
       { user: 'ivy', chain: 'BSC', wallet: ADDRESS },
+      { user: 'kim', chain: 'BSC', wallet: '0X' + ADDRESS.slice(2) },
       { user: 'jack', chain: 'BSC', wallet: NOT_AN_ADDRESS },
       { user: 'jack', chain: 'OTHER', wallet: NOT_AN_ADDRESS },
       { user: 'jack', chain: 'BSC' });
     expect((await get('/getUserWalletAddress?user=ivy')).body).toEqual([expect.objectContaining({ user: 'ivy', wallet: ADDRESS })]);
+    expect((await get('/getUserWalletAddress?user=kim')).body).toHaveLength(1);
     expect((await get('/getUserWalletAddress?user=jack')).body).toEqual([]);
     expect((await get('/getUserWalletAddress?user=jack&chain=OTHER')).body).toEqual([]);
     expect((await get('/getUserWalletAddress?user[]=jack')).body).toEqual({ error: 'error' });
   });
+});
+
+test.each(['/productBought', '/productBought?user=a', '/productBought?user=a&product_id[x]=1',
+  '/productBoughtToken?user=a&product_id=1', '/gadgetBoughtName?user=a'])('%s: missing or malformed parameters are answered once', async (url) => {
+  const reads = jest.spyOn(mockFake.db, 'collection');
+  try {
+    expect((await get(url)).body).toEqual({ error: 'generic error' });
+    expect(reads).not.toHaveBeenCalled();
+  } finally { reads.mockRestore(); }
 });

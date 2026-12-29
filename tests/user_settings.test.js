@@ -1,4 +1,5 @@
 const { sanitizeSettings, publicRow } = require('../user_settings');
+const { sampleKeys } = require('./helpers/sample_keys');
 
 describe('sanitizeSettings', () => {
   test('keeps the keys the website and apps write', () => {
@@ -39,6 +40,7 @@ describe('sanitizeSettings', () => {
     for (const v of ['https://api.hive.blog', 'http://127.0.0.1:8091', '']) {
       expect(sanitizeSettings({ node_active: { customNodeUrl: v } }).settings).toEqual({ node_active: { customNodeUrl: v } });
     }
+    for (const v of sampleKeys) expect(sanitizeSettings({ node_active: { customNodeUrl: 'https://node.test/' + v } }).settings).toEqual({});
     for (const v of ['javascript:alert(1)', 'JaVaScRiPt:x', 'data:text/html,x', 'https://a"b', 'ftp://x', 5]) {
       expect(sanitizeSettings({ node_active: { customNodeUrl: v } }).settings).toEqual({});
     }

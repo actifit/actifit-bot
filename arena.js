@@ -366,8 +366,8 @@ function validateArenaOp(op) {
  *          non-conforming op is NOT written (ok:false) — the invariants gate
  *          what "counts" even though anyone can post a raw custom_json.
  */
-// Age assurance (18+, age_gate.js): opts.isAgeRestricted(signer) -> true refuses a join, checkin or
-// challenge_create from that signer, with a generic reason. A lookup that throws fails the op's
+// Age assurance (18+, age_gate.js) and security holds: opts.isAgeRestricted(signer) -> true refuses a
+// join, checkin or challenge_create from that signer, with a generic reason. A lookup that throws fails the op's
 // indexing (the tailer retries the block), never lets it through.
 const NOT_ELIGIBLE = 'signer not eligible';
 async function ageRestricted(opts, signer) {
