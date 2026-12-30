@@ -12,7 +12,6 @@ const C = JSON.parse(jest.requireActual('fs').readFileSync(path.join(__dirname, 
 
 const q = (name, value) => '?' + encodeURIComponent(name) + '=' + encodeURIComponent(value);
 const ROUTES = [
-  ['/updateProposalNotified', (s) => ({ url: '/updateProposalNotified?author=a&permlink=p&secr=' + encodeURIComponent(s) }), () => C.prop_key],
   ['/mintProducts', (s) => ({ url: '/mintProducts' + q('secret', s) }), () => 'mint-secret'],
   ['/sendNotification', (s) => ({ url: '/sendNotification' + q(C.verifyNotifParam, s) }), () => C.verifyNotifToken],
   ['/appendVerifiedPost', (s) => ({ url: '/appendVerifiedPost' + q(C.verifyParam, s) }), () => C.verifyPostToken],

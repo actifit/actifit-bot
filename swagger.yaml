@@ -3387,7 +3387,12 @@ paths:
   /registerUserNotification:
     post:
       summary: Register user notification token
-      description: Registers a device/app notification token for a user.
+      description: >-
+        Registers a device/app notification token for a user. The session is optional: with a valid one
+        (`x-acti-token` or `authorization`, "Bearer <token>") the token replaces the earlier one of that
+        user and app; without one it is only added.
+      parameters:
+        - { name: x-acti-token, in: header, required: false, schema: { type: 'string' }, description: 'Optional session, "Bearer <token>".' }
       requestBody:
         required: true
         content:

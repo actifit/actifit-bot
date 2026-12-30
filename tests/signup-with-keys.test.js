@@ -129,6 +129,7 @@ function makeDb() {
 		signup_promo_codes: makeCollection('signup_promo_codes'),
 		signup_rate_limits: makeCollection('signup_rate_limits'),
 		signup_names: makeCollection('signup_names'),
+		signup_watch_state: makeCollection('signup_watch_state'),
 		age_restrictions: makeCollection('age_restrictions'),
 		user_login_token: makeCollection('user_login_token'),
 	};
@@ -188,6 +189,8 @@ const VALID_FLOOD_MEMO = 'signup:' + 'f'.repeat(24);
 
 function build({ enabled = true, promo = false, cap, promoCap, extra = {} } = {}) {
 	db = makeDb();
+	// the campaign watcher (promo_watch.js) has just run, however far a test moves the clock
+	db.cols.signup_watch_state.docs.push({ _id: 'promo_watch', at: new Date(NOW + 1000 * DAY_MS_T) });
 	if (enabled !== null) {
 		db.cols.settings.docs.push({ _id: 'signup_with_keys', enabled, promo_enabled: promo, ...extra,
 			...(cap !== undefined ? { daily_cap: cap } : {}), ...(promoCap !== undefined ? { promo_daily_cap: promoCap } : {}) });
@@ -1224,7 +1227,7 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		const nth = (i) => promoBody({ new_account: 'newguy' + i });
 
 		it('allows promo_per_ip_daily (3) signups per IP in a rolling 24h, then answers promo_ip_limit', async () => {
-			build({ promo: true }); addCamp({ entries: 10 });
+			build({ promo: true, extra: { promo_per_ip_total: 10 } }); addCamp({ entries: 10 });
 			for (let i = 1; i <= 3; i++) {
 				expect((await submit(nth(i))).body.reason).toBe('created');
 				later(60 * 60 * 1000);
@@ -1281,6 +1284,166 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		});
 	});
 
+	describe('per-IP limit over a code\'s life', () => {
+		const nth = (i) => promoBody({ new_account: 'newguy' + i });
+		const totals = () => db.cols.signup_rate_limits.docs.filter((d) => d._id.startsWith('promo_code_ip:'));
+
+		it('allows promo_per_ip_total (3) signups per IP however many days pass, per code', async () => {
+			build({ promo: true }); addCamp({ entries: 10 });
+			for (let i = 1; i <= 3; i++) {
+				expect((await submit(nth(i))).body.reason).toBe('created');
+				later(2 * DAY_MS_T);
+			}
+			expect((await submit(nth(4))).body).toMatchObject({ accountCreated: false, reason: 'promo_ip_total', retryable: false });
+			expect(promo().entries).toBe(7);
+			expect(totals().map((d) => d.n)).toEqual([3]);
+			expect(ipUsed()).toBe(3); // the refused one gave its daily slot back
+			clientIp = '5.6.7.8';
+			expect((await submit(nth(5))).body.reason).toBe('created');
+		});
+
+		it('follows the settings doc, gives the slot back when nothing was created, and outlives the code', async () => {
+			build({ promo: true, extra: { promo_per_ip_total: 1, promo_per_ip_daily: 5 } });
+			const ends = new Date(NOW + 10 * DAY_MS_T);
+			addCamp({ entries: 10, expires_at: ends });
+			createOutcomes = ['no_tokens'];
+			await submit(nth(1));
+			expect(totals().map((d) => d.n)).toEqual([0]);
+			expect((await submit(nth(2))).body.reason).toBe('created');
+			expect((await submit(nth(3))).body.reason).toBe('promo_ip_total');
+			expect(totals()[0].expires_at.getTime()).toBeGreaterThan(ends.getTime());
+		});
+
+		it('does not apply to other codes', async () => {
+			build({ promo: true, extra: { promo_per_ip_total: 1 } }); addPromo({ entries: 10 });
+			expect((await submit(nth(1))).body.reason).toBe('created');
+			expect((await submit(nth(2))).body.reason).toBe('created');
+			expect(totals()).toEqual([]);
+		});
+	});
+
+	describe('paused codes and the campaign watcher', () => {
+		const misses = () => db.cols.signup_rate_limits.docs.filter((d) => d._id.startsWith('promo_fail'));
+
+		it('a paused code makes no account, takes nothing, is not a wrong guess, and works again once resumed', async () => {
+			build({ promo: true }); addCamp({ entries: 5, daily_cap: 5, paused: true });
+			expect((await submit(promoBody())).body).toMatchObject({ accountCreated: false, reason: 'promo_paused', retryable: false });
+			expect(created).toEqual([]); expect(captchaCalls).toEqual([]); expect(misses()).toEqual([]);
+			expect(promo().entries).toBe(5); expect(ipUsed()).toBe(0); expect(dayUsed()).toBe(0);
+			expect(claimOf(promoBody())).toBeUndefined();
+			delete promo().paused;
+			expect((await submit(promoBody())).body.reason).toBe('created');
+		});
+
+		it('a pause that lands during the captcha check still stops the signup', async () => {
+			build({ promo: true }); addCamp({ entries: 5, daily_cap: 5 });
+			deps.verifyCaptcha = async () => { promo().paused = true; return captchaResult; };
+			expect((await submit(promoBody())).body.accountCreated).toBe(false);
+			expect(created).toEqual([]);
+			expect(promo().entries).toBe(5); expect(ipUsed()).toBe(0); expect(dayUsed()).toBe(0);
+		});
+
+		it.each([['never ran', () => { db.cols.signup_watch_state.docs.length = 0; }],
+			['last ran an hour ago', () => { db.cols.signup_watch_state.docs[0].at = new Date(NOW - 60 * 60 * 1000); }],
+			['state cannot be read', () => { db.cols.signup_watch_state.findOne = async () => { throw new Error('down'); }; }],
+		])('campaign codes stop when the watcher %s; other codes and the off switch are not affected', async (_n, stop) => {
+			build({ promo: true }); addCamp(); stop();
+			expect((await submit(promoBody())).body.reason).toBe('promo_paused');
+			expect(created).toEqual([]);
+			build({ promo: true }); addPromo(); stop();
+			expect((await submit(promoBody())).body.reason).toBe('created');
+			build({ promo: true, extra: { promo_watch_required: false } }); addCamp(); stop();
+			expect((await submit(promoBody())).body.reason).toBe('created');
+		});
+
+		it('works while the last pass is under an hour old', async () => {
+			build({ promo: true }); addCamp();
+			db.cols.signup_watch_state.docs[0].at = new Date(NOW - 59 * 60 * 1000);
+			expect((await submit(promoBody())).body.reason).toBe('created');
+		});
+
+		it('an ended or used-up campaign code is not counted as a wrong guess', async () => {
+			for (const over of [{ entries: 0 }, { expires_at: new Date(NOW - 1000) }]) {
+				build({ promo: true }); addCamp(over);
+				expect((await submit(promoBody())).body.reason).toBe('promo_invalid');
+				expect(misses()).toEqual([]);
+			}
+			build({ promo: true });
+			expect((await submit(promoBody())).body.reason).toBe('promo_invalid');
+			expect(misses().length).toBeGreaterThan(0);
+		});
+	});
+
+	describe('GET /app/signupOffer', () => {
+		const ask = (q) => request(app).get('/app/signupOffer').query(q);
+		const byPage = { page: 'def_hold_strong' };
+		const camp = (over = {}) => addCamp({ entries: 10, daily_cap: 2, offer_page: 'def_hold_strong', ...over });
+		const nth = (i) => promoBody({ new_account: 'newguy' + i });
+
+		it('names the page\'s open code, takes nothing and is never cached', async () => {
+			build({ promo: true }); camp();
+			const before = JSON.stringify(db.cols);
+			const res = await ask(byPage);
+			expect(res.body).toEqual({ open: true, reason: 'open', code: 'CODE1' });
+			expect(res.headers['cache-control']).toBe('no-store');
+			expect((await ask({ code: 'CODE1' })).body.open).toBe(true);
+			expect(JSON.stringify(db.cols)).toBe(before);
+		});
+
+		it.each([
+			['paused', { paused: true }, {}, 'paused'],
+			['used up', { entries: 0 }, {}, 'closed'],
+			['expired', { expires_at: new Date(NOW - 1000) }, {}, 'closed'],
+			['promo codes switched off', {}, { promo_enabled: false }, 'closed'],
+			['a daily cap of 0', { daily_cap: 0 }, {}, 'daily_limit'],
+		])('%s: not open, and no code is named', async (_n, over, extra, reason) => {
+			build({ promo: true, extra }); camp(over);
+			expect((await ask(byPage)).body).toEqual({ open: false, reason });
+			expect((await ask({ code: 'CODE1' })).body).toEqual({ open: false, reason });
+		});
+
+		it('is paused while the watcher is not running', async () => {
+			build({ promo: true }); camp(); db.cols.signup_watch_state.docs.length = 0;
+			expect((await ask(byPage)).body).toEqual({ open: false, reason: 'paused' });
+		});
+
+		it('closes for the network that used its place, and for everyone when the day\'s places are gone', async () => {
+			build({ promo: true, extra: { promo_per_ip_daily: 1 } }); camp();
+			await submit(nth(1));
+			expect((await ask(byPage)).body.reason).toBe('network_limit');
+			clientIp = '5.6.7.8';
+			expect((await ask(byPage)).body.open).toBe(true);
+			await submit(nth(2));
+			clientIp = '9.9.9.9';
+			expect((await ask(byPage)).body.reason).toBe('daily_limit');
+			later(13 * 60 * 60 * 1000); // the next UTC day
+			expect((await ask(byPage)).body.open).toBe(true);
+			clientIp = '1.2.3.4';
+			expect((await ask(byPage)).body.open).toBe(false); // the rolling 24 h, not the UTC day
+		});
+
+		it('closes for a network that used its places for the code\'s life', async () => {
+			build({ promo: true, extra: { promo_per_ip_total: 1 } }); camp();
+			await submit(nth(1)); later(5 * DAY_MS_T);
+			expect((await ask(byPage)).body.reason).toBe('network_limit');
+		});
+
+		it('never describes a code that is not a campaign code, and refuses malformed questions', async () => {
+			build({ promo: true }); addPromo({ offer_page: 'def_hold_strong' });
+			expect((await ask({ code: 'CODE1' })).body).toEqual({ open: false, reason: 'unknown' });
+			expect((await ask({ code: 'NOPE' })).body).toEqual({ open: false, reason: 'unknown' });
+			expect((await ask(byPage)).body).toEqual({ open: false, reason: 'unknown' });
+			for (const q of ['', '?page[$ne]=x', '?code[$gt]=', '?page=a%20b']) {
+				expect((await request(app).get('/app/signupOffer' + q)).status).toBe(400);
+			}
+		});
+
+		it('uses the next code of a page when the first is used up', async () => {
+			build({ promo: true }); camp({ _id: 'a', entries: 0 }); camp({ _id: 'b', code: 'CODE2' });
+			expect((await ask(byPage)).body.code).toBe('CODE2');
+		});
+	});
+
 	describe('per-code daily_cap', () => {
 		const nth = (i) => promoBody({ new_account: 'newguy' + i });
 
@@ -1313,7 +1476,7 @@ describe('POST /app/signupWithKeys (promo)', () => {
 			expect((await submit(promoBody())).body.reason).toBe('promo_invalid');
 			expect(dayUsed()).toBe(0);
 			expect(captchaCalls).toHaveLength(0);
-			expect(db.cols.signup_rate_limits.docs.find((d) => d._id.startsWith('promo_fail:1.2.3.4:')).n).toBe(1);
+			expect(db.cols.signup_rate_limits.docs.find((d) => d._id.startsWith('promo_fail:1.2.3.4:'))).toBeUndefined(); // public code, not a guess
 		});
 
 		it('keeps what it took when the held entry was saved before the error, and a retry finishes with it', async () => {
@@ -1366,7 +1529,7 @@ describe('POST /app/signupWithKeys (promo)', () => {
 		});
 
 		it('does not apply to codes without daily_cap', async () => {
-			build({ promo: true, extra: { promo_per_ip_daily: 10 } }); addCamp({ entries: 10 });
+			build({ promo: true, extra: { promo_per_ip_daily: 10, promo_per_ip_total: 10 } }); addCamp({ entries: 10 });
 			for (let i = 1; i <= 4; i++) expect((await submit(nth(i))).body.reason).toBe('created');
 			expect(dayUsed()).toBe(0);
 		});

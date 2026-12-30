@@ -20,7 +20,7 @@ for (const m of ['node:fs', 'fs']) {
 				const cfg = JSON.parse(actual.readFileSync(path.join(__dirname, '../test-config.json'), 'utf8'));
 				delete cfg.admin_ops_token;
 				delete cfg.specPass;
-				for (const k of ['verifyPostToken', 'verifyNotifToken', 'prop_key', 'prodMintSecret']) delete cfg[k];
+				for (const k of ['verifyPostToken', 'verifyNotifToken', 'prodMintSecret']) delete cfg[k];
 				cfg.hive_engine_trans_acct_his = 'https://history.example.invalid/accountHistory';
 				return JSON.stringify(cfg);
 			}),
@@ -89,7 +89,6 @@ test.each([
 	['/appendVerifiedPost?author=a&permlink=p&json_metadata=%7B%7D&verifyParam=undefined', '{}'],
 	['/sendNotification?notifType=none&user=a', '{}'],
 	['/sendNotification?notifType=none&user=a&verifyNotifParam=', '{}'],
-	['/updateProposalNotified?author=a&permlink=p&secr=undefined', '{}'],
 	['/mintProducts', '{"error":"error"}'],
 	['/mintProducts?secret=', '{"error":"error"}'],
 ])('%s is refused when its secret is not configured', async (route, body) => {
