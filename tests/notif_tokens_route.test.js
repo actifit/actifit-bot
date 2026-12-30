@@ -60,9 +60,50 @@ test('web registrations are kept per webid', async () => {
   expect(tokens()).toEqual(['w2', 'w3']);
 });
 
-test('a session of another account, or a bad one, stores nothing', async () => {
+test('a session of another account stores nothing', async () => {
   expect((await register(phone('t'), session('mallory'))).body).toEqual({ error: 'error' });
-  await register(phone('t'), { 'x-acti-token': 'Bearer nonsense' });
+  expect(rows()).toEqual([]);
+});
+
+const signed = (expiresIn, secret = SECRET) => ({ 'x-acti-token': 'Bearer ' + jwt.sign({ username: 'alice' }, secret, { expiresIn }) });
+test.each([
+  ['expired', () => signed(-60)],
+  ['replaced', () => { session('alice'); return signed('2h'); }],
+  ['signed by someone else', () => signed('1h', 'another secret')],
+  ['unreadable', () => ({ authorization: 'Bearer nonsense' })],
+])('a session that is %s counts as none: the token is added, nothing is replaced', async (_name, headers) => {
+  await register(phone('mine'), session('alice'));
+  expect((await register(phone('new'), headers())).body).toEqual({ status: 'success' });
+  expect(rows().map((r) => [r.token, !!r.proven]).sort()).toEqual([['mine', true], ['new', false]]);
+});
+
+test('other session routes still refuse an expired or a replaced session', async () => {
+  const get = async (headers) => (await request(ctx.app).get('/fetchUserData').set(headers)).body;
+  expect(await get(signed(-60))).toEqual({ success: false, message: 'Token is not valid' });
+  expect(await get(signed('2h'))).toEqual({ error: 'Authentication failed. Key not found' });
+});
+
+// a session token that still reads as this account's meets the same refusals as on any session route
+test.each([
+  ['on hold', () => mockFake.rows('banned_accounts').push({ user: 'heldone', ban_status: 'active', ban_type: 'security_hold' }), 'heldone'],
+  ['flagged for age', () => mockFake.rows('age_restrictions').push({ _id: 'kidone', under18: true }), 'kidone'],
+])('an account %s is refused with a live or a replaced session', async (_name, flag, user) => {
+  flag();
+  const replaced = { 'x-acti-token': 'Bearer ' + jwt.sign({ username: user }, SECRET, { expiresIn: '2h' }) };
+  const now = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockImplementation(() => now + 11 * 60 * 1000); // past the cached ban list
+  try {
+    for (const headers of [session(user), replaced]) {
+      expect((await register(phone('t', { user }), headers)).status).toBe(403);
+    }
+  } finally { clock.mockRestore(); }
+  expect(rows()).toEqual([]);
+});
+
+test('a session that cannot be looked up is an error to retry, not a missing session', async () => {
+  const s = session('alice');
+  mockFake.failNext('user_login_token', 'find');
+  expect((await register(phone('t'), s)).status).toBe(503);
   expect(rows()).toEqual([]);
 });
 

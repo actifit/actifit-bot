@@ -267,7 +267,7 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 			const onJoined = pc.createJoinConversions({ getDb: () => { throw new Error('no db'); },
 				send: Object.assign(async () => ({ sent: true }), { enabled: () => false }) });
 			expect(await onJoined({ entity: 'fan', challenge_id: 'c1', trx_id: 'tx1', at: joinAt })).toEqual({ sent: false, reason: 'off' });
-			const broken = pc.createJoinConversions({ getDb: () => { throw new Error('no db'); },
+			const broken = pc.createJoinConversions({ getDb: () => { throw new Error('no db'); }, now: () => NOW,
 				send: Object.assign(async () => ({ sent: true }), { enabled: () => true }), log: () => {} });
 			expect(await broken({ entity: 'fan', challenge_id: 'c1', trx_id: 'tx1', at: joinAt })).toEqual({ sent: false, reason: 'error' });
 		});
