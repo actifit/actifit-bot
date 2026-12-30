@@ -44,7 +44,6 @@
   "verifyNotifToken": "test-notif-token",
   "verifyParam": "verifyParam",
   "verifyPostToken": "test-post-token",
-  "prop_key": "test-prop-key",
   "specPass": "test-spec-pass",
   "admin_ops_token": "test-admin-ops-token",
   "hive_engine_trans_acct_his": "https://history.example.invalid/accountHistory",

@@ -1363,49 +1363,6 @@ app.get('/proposalNotified', async function (req, res){
 	res.send(propNotif);
 })
 
-app.get('/updateProposalNotified', wrongSecretLimit((req) => req.query.secr, () => config.prop_key), async function (req, res){
-	if (!req.query || !req.query.author || !req.query.permlink || !req.query.secr){
-		res.send({})
-		return;
-	}
-	// constant-time, fail-closed (see adminSecretOk)
-	if (!adminSecretOk(req.query.secr, config.prop_key)){
-		res.send({})
-		return;
-	}
-		
-	let author = req.query.author;
-	let user_info = await db.collection('proposal_notified').findOne({ author: author });
-
-	// If not found, initialize the object
-	if (!user_info) {
-		user_info = {
-			author: author,
-			permlinks: [],
-			count: 0
-		};
-	}
-
-	// Update the logic
-	user_info.count += 1;
-	user_info.permlinks.push(req.query.permlink);
-	console.log(user_info);
-
-	try {
-		// We use the author as the filter because _id might not exist yet for new objects
-		let trans = await db.collection('proposal_notified').replaceOne(
-			{ author: author }, 
-			user_info, 
-			{ upsert: true }
-		);
-		res.send({ status: 'success' });
-	} catch (err) {
-		console.log(err);
-		res.send({ error: JSON.stringify(err) });
-	}
-	
-})
-
 app.get('/loginImg', async function (req, res){
 	res.send({'imgUrl':'https://raw.githubusercontent.com/actifit/actifit-landingpage/master/static/img/insta_achive_earn.png'});
 })
@@ -9096,7 +9053,8 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 		}
 		return stored;
 	},
-}, { ipOf: clientIpKey });
+}, { ipOf: clientIpKey,
+	offerLimiter: rateLimit({ windowMs: 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey }) });
 
 // Signup watcher (signup_watch.js): one email digest to report_emails for refunds owed,
 // rewards not recorded, unmatched payments, low claimed tokens and new signups.
@@ -9113,6 +9071,22 @@ if (process.env.BOT_THREAD == 'SECOND_API' && !(config.signup_watch_enabled === 
 	const signupWatchCron = config.signup_watch_cron || '*/10 * * * *';
 	if (!schedule.scheduleJob(signupWatchCron, () => signupWatch.run())) {
 		utils.log('signup watch NOT scheduled: invalid signup_watch_cron ' + JSON.stringify(signupWatchCron), 'api');
+	}
+}
+
+// Campaign code watcher (promo_watch.js): pauses a campaign code whose signups look like one
+// person making many accounts, and mails report_emails. SECOND_API only. Campaign codes stop
+// working an hour after its last complete pass, so switching it off switches them off too.
+if (process.env.BOT_THREAD == 'SECOND_API' && !(config.promo_watch_enabled === false || config.promo_watch_enabled === 'false')) {
+	const promoWatch = require('./promo_watch').createPromoWatch({
+		getDb: () => db,
+		getConfig: () => config,
+		log: (m) => utils.log(m, 'api'),
+		sendMail: (subject, body, to) => require('./mail').sendPlainMail(subject, body, to),
+	});
+	const promoWatchCron = config.promo_watch_cron || '*/10 * * * *';
+	if (!schedule.scheduleJob(promoWatchCron, () => promoWatch.run())) {
+		utils.log('promo watch NOT scheduled: invalid promo_watch_cron ' + JSON.stringify(promoWatchCron), 'api');
 	}
 }
 

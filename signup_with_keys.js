@@ -50,6 +50,7 @@
 const crypto = require('crypto');
 const { judgeSignupCaptcha } = require('./recaptcha');
 const { capiBrowserIds, CAPI_RETENTION_DAYS } = require('./promo_campaigns');
+const { STATE_COL: WATCH_STATE_COL, HEARTBEAT_ID, WATCH_STALE_MS } = require('./promo_watch');
 const { accountRow } = require('./account_row');
 
 const SETTINGS_ID = 'signup_with_keys';
@@ -59,6 +60,8 @@ const DEFAULT_PROMO_DAILY_CAP = 10;
 // campaign-code signups per client IP in a rolling 24h (hourly buckets), and the reCAPTCHA
 // v3 score a captcha-checked promo submit needs; both can be changed in the settings doc
 const DEFAULT_PROMO_PER_IP_DAILY = 3;
+// signups per client IP over a campaign code's whole life
+const DEFAULT_PROMO_PER_IP_TOTAL = 3;
 const DEFAULT_PROMO_CAPTCHA_MIN_SCORE = 0.5;
 const MAX_CAPTCHA_TOKEN_LEN = 4096;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -331,6 +334,9 @@ function createSignupWithKeys(deps) {
 			promo_captcha_required: !(doc && doc.promo_captcha_required === false),
 			promo_captcha_min_score: typeof score === 'number' && score >= 0 && score <= 1 ? score : DEFAULT_PROMO_CAPTCHA_MIN_SCORE,
 			promo_per_ip_daily: intOr(doc && doc.promo_per_ip_daily, DEFAULT_PROMO_PER_IP_DAILY),
+			promo_per_ip_total: intOr(doc && doc.promo_per_ip_total, DEFAULT_PROMO_PER_IP_TOTAL),
+			// only an explicit false lets campaign codes work without a running watcher
+			promo_watch_required: !(doc && doc.promo_watch_required === false),
 		};
 		settingsCache = { at: now(), value };
 		return value;
@@ -379,19 +385,50 @@ function createSignupWithKeys(deps) {
 	/** Take one of `max` promo signups this IP may make in a rolling 24h. Returns the slot key or null. */
 	async function reserveIpSlot(ip, max) {
 		const hour = Math.floor(now() / RATE_WINDOW_MS);
-		const prefix = 'promo_ip:' + String(ip || 'unknown') + ':';
+		const prefix = ipDayPrefix(ip);
 		await addSlot(prefix + hour, 1, new Date((hour + 25) * RATE_WINDOW_MS));
-		const ids = Array.from({ length: 24 }, (_, i) => prefix + (hour - i));
-		const used = (await rateCol().find({ _id: { $in: ids } }).toArray()).reduce((sum, r) => sum + (r.n || 0), 0);
-		if (used <= max) return prefix + hour;
+		if ((await ipUsedToday(ip)) <= max) return prefix + hour;
 		await addSlot(prefix + hour, -1);
 		return null;
 	}
 
+	const ipDayPrefix = (ip) => 'promo_ip:' + String(ip || 'unknown') + ':';
+	async function ipUsedToday(ip) {
+		const hour = Math.floor(now() / RATE_WINDOW_MS);
+		const ids = Array.from({ length: 24 }, (_, i) => ipDayPrefix(ip) + (hour - i));
+		return (await rateCol().find({ _id: { $in: ids } }).toArray()).reduce((sum, r) => sum + (r.n || 0), 0);
+	}
+
+	const ipTotalKey = (promo, ip) => 'promo_code_ip:' + String(promo._id) + ':' + String(ip || 'unknown');
+	/** Take one of the signups this IP may ever make with this code. Returns the slot key or null. */
+	async function reserveIpTotalSlot(promo, ip, max) {
+		const key = ipTotalKey(promo, ip);
+		// kept past the code's end; a code without one keeps its counters for a year
+		const until = promo.expires_at instanceof Date ? promo.expires_at.getTime() + 30 * DAY_MS : now() + 365 * DAY_MS;
+		const res = await rateCol().findOneAndUpdate({ _id: key },
+			{ $inc: { n: 1 }, $setOnInsert: { expires_at: new Date(until) } },
+			{ upsert: true, returnDocument: 'after', includeResultMetadata: false });
+		if (res && res.n <= max) return key;
+		await addSlot(key, -1);
+		return null;
+	}
+
+	/** Has promo_watch.js finished a pass lately? Campaign codes stop working without it. */
+	async function watcherAlive() {
+		try {
+			const beat = await deps.getDb().collection(WATCH_STATE_COL).findOne({ _id: HEARTBEAT_ID });
+			return !!(beat && beat.at instanceof Date && now() - beat.at.getTime() < WATCH_STALE_MS);
+		} catch (err) {
+			log('signup: campaign watcher state not read: ' + (err && err.message));
+			return false;
+		}
+	}
+
 	/** Take one of the code's `daily_cap` signups for this UTC day. Returns the slot key or null. */
+	const codeDayKey = (promo) => 'promo_code_day:' + String(promo._id) + ':' + Math.floor(now() / DAY_MS);
 	async function reserveCodeDaySlot(promo) {
 		const day = Math.floor(now() / DAY_MS);
-		const key = 'promo_code_day:' + String(promo._id) + ':' + day;
+		const key = codeDayKey(promo);
 		const res = await rateCol().findOneAndUpdate({ _id: key },
 			{ $inc: { n: 1 }, $setOnInsert: { expires_at: new Date((day + 2) * DAY_MS) } },
 			{ upsert: true, returnDocument: 'after', includeResultMetadata: false });
@@ -514,6 +551,43 @@ function createSignupWithKeys(deps) {
 			out.afit_reward = deps.paidAfitReward();
 		}
 		return { status: 200, body: out };
+	}
+
+	// ---- offer: are free places open? ----------------------------------------------------------
+
+	/**
+	 * GET /app/signupOffer?page=<series> or ?code=<code>: whether a campaign code works right now
+	 * for this visitor, so a page never promises a free account it can't give. `page` finds the
+	 * code whose `offer_page` names it and answers the code too, so it can be changed without a
+	 * website release. Only campaign codes are ever described; any other code is 'unknown'.
+	 * Read-only: it takes no place, and submit checks everything again.
+	 */
+	async function offer(q, ip) {
+		const answer = (reason, extra) => ({ status: 200, body: Object.assign({ open: reason === 'open', reason }, extra) });
+		const { page, code } = q || {};
+		const by = typeof page === 'string' && PROMO_RE.test(page) ? { offer_page: page }
+			: typeof code === 'string' && PROMO_RE.test(code) ? { code } : null;
+		if (!by) return { status: 400, body: { open: false, reason: 'bad_request' } };
+		const promos = deps.getDb().collection('signup_promo_codes');
+		const mine = Object.assign({ source: 'campaign' }, by);
+		const promo = await promos.findOne(Object.assign({ entries: { $gt: 0 }, paused: { $ne: true },
+			$and: [promoNotExpired(now()), notLegacyAssigned] }, mine), { sort: { _id: 1 } });
+		if (!promo) {
+			const any = await promos.findOne(mine, { sort: { paused: -1 } });
+			return answer(!any ? 'unknown' : any.paused === true ? 'paused' : 'closed');
+		}
+		const s = await settings();
+		if (!s.enabled || !s.promo_enabled) return answer('closed');
+		if (s.promo_watch_required && !(await watcherAlive())) return answer('paused');
+		if (Number.isInteger(promo.daily_cap) && promo.daily_cap >= 0) {
+			const day = await rateCol().findOne({ _id: codeDayKey(promo) });
+			if (((day && day.n) || 0) >= promo.daily_cap) return answer('daily_limit');
+		}
+		const total = await rateCol().findOne({ _id: ipTotalKey(promo, ip) });
+		if (((total && total.n) || 0) >= s.promo_per_ip_total || (await ipUsedToday(ip)) >= s.promo_per_ip_daily || await promoLocked(ip)) {
+			return answer('network_limit');
+		}
+		return answer('open', { code: promo.code });
 	}
 
 	// ---- submit ------------------------------------------------------------------------------
@@ -829,14 +903,20 @@ function createSignupWithKeys(deps) {
 			// what kind of code this is decides which checks and caps apply (codes never change kind)
 			// The doc looked at here is the doc claimed below (same filter, by _id), so its checks
 			// and its day slot belong to the entry taken. Two docs sharing a code: lowest _id.
-			const claimable = () => ({ code: f.promo_code, entries: { $gt: 0 }, $and: [promoNotExpired(now()), notLegacyAssigned] });
+			const claimable = () => ({ code: f.promo_code, entries: { $gt: 0 }, paused: { $ne: true },
+				$and: [promoNotExpired(now()), notLegacyAssigned] });
 			const kind = await promos.findOne(claimable(),
-				{ sort: { _id: 1 }, projection: { source: 1, assigned_user: 1, captcha_required: 1, daily_cap: 1 } });
+				{ sort: { _id: 1 }, projection: { source: 1, assigned_user: 1, captcha_required: 1, daily_cap: 1, expires_at: 1 } });
+			if (!kind && await promos.findOne({ code: f.promo_code, paused: true }, { projection: { _id: 1 } })) {
+				await dropClaim();
+				return reply('promo_paused');
+			}
 			if (!kind) {
 				// unknown, used up, expired or retired: a wrong code must not lock these details, so
-				// drop the claim and count the miss (a retired earned code is not a guess)
+				// drop the claim and count the miss (a retired earned code or an ended campaign's
+				// public code is not a guess)
 				const any = await promos.findOne({ code: f.promo_code }, { projection: { source: 1, assigned_user: 1 } });
-				if (!(any && any.assigned_user && any.source === undefined)) await countPromoMiss(ip);
+				if (!(any && ((any.assigned_user && any.source === undefined) || any.source === 'campaign'))) await countPromoMiss(ip);
 				await dropClaim();
 				return reply('promo_invalid');
 			}
@@ -846,6 +926,11 @@ function createSignupWithKeys(deps) {
 			// refusal drops the claim (a fresh token can retry at once). Refusals have their own
 			// per-IP bucket: they never feed the wrong-code locks, which stop every promo signup.
 			const isCampaign = kind.source === 'campaign';
+			if (isCampaign && s.promo_watch_required && !(await watcherAlive())) {
+				log('signup: campaign code refused, its watcher has not run for an hour');
+				await dropClaim();
+				return reply('promo_paused');
+			}
 			if (s.promo_captcha_required && (isCampaign || kind.captcha_required === true)) {
 				if (await captchaLocked(ip)) {
 					await dropClaim();
@@ -897,8 +982,14 @@ function createSignupWithKeys(deps) {
 				// per-IP cap for campaign codes only: app users often share a carrier IP
 				if (isCampaign) {
 					const ipSlot = await reserveIpSlot(ip, s.promo_per_ip_daily);
-					if (!ipSlot) return await refuse('promo_ip_limit', { retryable: true, retry_after: 3600 });
+					if (!ipSlot) {
+						log('signup: campaign code refused, daily limit of its network');
+						return await refuse('promo_ip_limit', { retryable: true, retry_after: 3600 });
+					}
 					slots.push(ipSlot);
+					const totalSlot = await reserveIpTotalSlot(kind, ip, s.promo_per_ip_total);
+					if (!totalSlot) return await refuse('promo_ip_total');
+					slots.push(totalSlot);
 				}
 				if (Number.isInteger(kind.daily_cap) && kind.daily_cap >= 0) {
 					const daySlot = await reserveCodeDaySlot(kind);
@@ -1005,7 +1096,7 @@ function createSignupWithKeys(deps) {
 		return reply(outcome === 'node_down' ? 'server_error' : 'creation_failed', { retryable: true, retry_after: RETRY_AFTER_S });
 	}
 
-	return { quote, submit, settings, _transfers: transfers, _resetCache: () => { settingsCache = { at: 0, value: null }; } };
+	return { quote, submit, offer, settings, _transfers: transfers, _resetCache: () => { settingsCache = { at: 0, value: null }; } };
 }
 
 /** Indexes the claim table relies on. Idempotent; never throws. */
@@ -1050,6 +1141,16 @@ function registerSignupWithKeysRoutes(app, deps, opts = {}) {
 			res.status(500).send({ accountCreated: false, reason: 'server_error', retryable: true });
 		}
 	};
+	app.get('/app/signupOffer', ...(typeof opts.offerLimiter === 'function' ? [opts.offerLimiter] : []), async (req, res) => {
+		res.set('Cache-Control', 'no-store');
+		try {
+			const out = await svc.offer(req.query, ipOf(req));
+			res.status(out.status).send(out.body);
+		} catch (err) {
+			log('signup offer error: ' + (err && err.message));
+			res.status(500).send({ open: false, reason: 'server_error' });
+		}
+	});
 	app.post('/app/signupQuote', ...mw, handle(svc.quote));
 	app.post('/app/signupWithKeys', ...mw, handle(svc.submit));
 	return svc;
