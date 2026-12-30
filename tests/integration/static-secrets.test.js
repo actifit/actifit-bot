@@ -1,7 +1,7 @@
 /**
  * Routes called by our own services with a static shared secret in the query string
  * (/appendVerifiedPost, /sendNotification: the post creator and the notifier;
- * /updateProposalNotified: the notifier; /mintProducts: ops). The secret is compared in
+ * /mintProducts: ops). The secret is compared in
  * constant time and fails CLOSED. Callers keep passing it exactly as before. Runs the real
  * app.js on the in-memory mock DB with the secrets configured (test-config.json); the
  * missing-secret case is in admin-fail-closed.test.js.
@@ -61,10 +61,9 @@ afterAll(() => { global.fetch = realFetch; });
 const post = (q) => request(app).get('/appendVerifiedPost?author=alice&permlink=p1&json_metadata=%7B%7D' + q);
 const notif = (q) => request(app).get('/sendNotification?notifType=none&user=alice' + q);
 const mint = (q) => request(app).get('/mintProducts?minAmount=1' + q);
-const prop = (q) => request(app).get('/updateProposalNotified?author=alice&permlink=p1' + q);
 
 // test-config.json: verifyParam / verifyPostToken, verifyNotifParam / verifyNotifToken,
-// prop_key; prodMintSecret is not in it, so /mintProducts is the missing-secret case here
+// prodMintSecret is not in it, so /mintProducts is the missing-secret case here
 const WRONG = ['', '=', '=wrong', '=test-post-tokeX', '=test-post-token%20', '[]=test-post-token'];
 
 test('/appendVerifiedPost: the right secret stores the post; anything else stores nothing', async () => {
@@ -87,10 +86,8 @@ test('/sendNotification: only the right secret gets past the check', async () =>
 	expect((await notif('&verifyNotifParam=test-notif-token')).text).toBe('{error: not supported}');
 });
 
-test('/updateProposalNotified: only the right secret gets past the check', async () => {
-	expect((await prop('&secr=wrong')).body).toEqual({});
-	expect((await prop('&secr=test-prop-ke')).body).toEqual({});
-	expect((await prop('&secr=test-prop-key')).body).toEqual({ status: 'success' });
+test('/updateProposalNotified is gone', async () => {
+	expect((await request(app).get('/updateProposalNotified?author=alice&permlink=p1&secr=x')).status).toBe(404);
 });
 
 test('/mintProducts: with prodMintSecret not configured, nothing is minted (no secret, empty, or "undefined")', async () => {

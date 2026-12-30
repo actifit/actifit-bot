@@ -52,6 +52,12 @@ test('a phone that starts sending its session is not listed twice', async () => 
   expect(rows()).toEqual([expect.objectContaining({ token: 't1', proven: true })]);
 });
 
+test('a valid session in the authorization header counts too', async () => {
+  const { 'x-acti-token': bearer } = session('alice');
+  await register(phone('t1'), { authorization: bearer });
+  expect(rows()).toEqual([expect.objectContaining({ token: 't1', proven: true })]);
+});
+
 test('web registrations are kept per webid', async () => {
   const s = session('alice');
   await register(phone('w1', { app: 'web', webid: 'a' }), s);

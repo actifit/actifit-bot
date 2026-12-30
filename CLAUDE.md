@@ -214,6 +214,12 @@ Promo submits (never paid ones) pass these checks before an entry is taken (sett
   `promo_code_day:*` reserved before the entry (`promo_daily_limit`, retry_after = until UTC
   midnight). Give every campaign code a `daily_cap`; without one it is bounded only by its
   `entries`.
+- `promo_per_ip_total` (3), campaign codes only: signups per client IP over the code's whole life,
+  counter `promo_code_ip:<code id>:<ip>` (`promo_ip_total`, not retryable).
+- `paused: true` on a code: no signups, answered `promo_paused` (not a wrong guess).
+- the campaign watcher must have finished a pass in the last hour, else `promo_paused`
+  (`promo_watch_required: false` turns that off).
+An ended or used-up campaign code answers `promo_invalid` without counting as a wrong guess.
 Slots are given back with the entry when nothing was broadcast or anything fails before the
 claim holds them. The claim keeps `promo_code`, `promo_campaign` and `promo_ip` (server-side
 only, abuse checks; never in a public route). The global `promo_daily_cap` (10) is the
@@ -255,6 +261,17 @@ internal signup path, never from a client query). Success replies carry `event_i
   logs (dry run, naming the accounts it would undelegate) until `promo_undelegate_live: true`
   too. Cron `promo_undelegate_cron`
   (default `17 3 * * *`).
+- Watcher (`promo_watch.js`, api2, every 10 minutes, `promo_watch_cron`): pauses a campaign code
+  whose signups of the last 24 h look like one person (same network, numbered names, a burst with
+  another sign) and mails `report_emails`; a burst alone or few challenge joins only mail. Limits:
+  settings doc field `promo_watch` {net, numbered, burst_min, burst_minutes, join_sample, join_min}.
+  It never resumes a code. Resume by hand with `$unset: {paused: ''}`; pause by hand with
+  `$set: {paused: true, watch_after: new Date()}`. `promo_watch_enabled: false` in config stops the
+  watcher, and with it all campaign signups an hour later.
+- `GET /app/signupOffer?page=<series>` or `?code=<code>` -> `{open, reason, code?}`: whether a
+  campaign code works now for this visitor (reasons `open`, `paused`, `closed`, `daily_limit`,
+  `network_limit`, `unknown`). `page` matches the code's `offer_page`, so the code behind a page can
+  be changed in the database alone. Read-only; submit checks everything again.
 - Report: `node scripts/promo_report.js [--days N] [--campaign X] [--json]` or
   `GET /admin/promoReport?days=N&campaign=X` (`x-admin-token` header only, no `?token=`): per campaign/code/UTC day
   signups, arena joiners/joins, check-ins, plus clusters (same IP, same /24, numbered names),
@@ -575,11 +592,12 @@ to projects that used them before, and a new key gets `404 NOT_FOUND` (logged as
 
 ## Push registration (`notif_tokens.js`)
 
-`POST /registerUserNotification` takes an optional session (`x-acti-token`). With a valid one, the
+`POST /registerUserNotification` takes an optional session (`x-acti-token` or `authorization`). With a valid one, the
 token replaces the earlier token of that user and app (and `webid`), and the row is marked
 `proven: true`. Without one (the apps released up to 2026-12) the token is only added: rows marked
 `proven` are never changed, and at most `MAX_UNPROVEN` other rows are kept per user. An expired or
 replaced session counts as none, so the token is still added; a live session of another account is refused.
+An account on hold or restricted for age is answered 403 before that, also with a replaced session.
 `pushTokens` picks what a push goes to: each token once, `proven` rows first, 500 at most.
 An app that starts sending its session needs no server change.
 
