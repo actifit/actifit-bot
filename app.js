@@ -570,6 +570,7 @@ let checkHdrs = (req, res, next) => {
 		req.query.token = token;
 		jwt.verify(token, config.secret, async (err, decoded) => {
 		  if (err) {
+			if (req.sessionOptional) return next();
 			return res.json({
 			  success: false,
 			  message: 'Token is not valid'
@@ -608,6 +609,7 @@ let checkHdrs = (req, res, next) => {
 				return res.status(503).send({error: 'Please try again shortly'});
 			}
 			if (!Array.isArray(user_tkn) || user_tkn.length == 0){
+				if (req.sessionOptional) return next();
 				console.error('Authentication failed. Key not found');
 				return res.send({error: 'Authentication failed. Key not found'});
 			}
@@ -4803,10 +4805,14 @@ app.get('/buyGadgetHive/:user/:gadget/:blockNo/:trxID/:bchain', async function (
 	res.send(outc)
 });
 
-// The apps released so far send no session here, so one is optional: see notif_tokens.js. A session that
-// is sent must be valid and of the same account (checkHdrs answers otherwise).
+// The apps released so far send no session here, so one is optional: see notif_tokens.js. An expired or
+// replaced session counts as none (req.user stays unset). A valid one must be of the same account.
 const notifTokenRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
-const sessionIfSent = (req, res, next) => (req.headers['x-acti-token'] || req.headers['authorization'] ? checkHdrs(req, res, next) : next());
+const sessionIfSent = (req, res, next) => {
+	if (!req.headers['x-acti-token'] && !req.headers['authorization']) return next();
+	req.sessionOptional = true;
+	checkHdrs(req, res, next);
+};
 app.post('/registerUserNotification', notifTokenRateLimit, sessionIfSent, async function(req,res){
 	const entry = notifTokens.cleanRegistration(req.body, utils.isValidHiveAccountName);
 	if (!entry || (req.user && req.user._id !== entry.user)) return res.send({error: 'error'});

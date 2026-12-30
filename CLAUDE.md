@@ -578,7 +578,8 @@ to projects that used them before, and a new key gets `404 NOT_FOUND` (logged as
 `POST /registerUserNotification` takes an optional session (`x-acti-token`). With a valid one, the
 token replaces the earlier token of that user and app (and `webid`), and the row is marked
 `proven: true`. Without one (the apps released up to 2026-12) the token is only added: rows marked
-`proven` are never changed, and at most `MAX_UNPROVEN` other rows are kept per user.
+`proven` are never changed, and at most `MAX_UNPROVEN` other rows are kept per user. An expired or
+replaced session counts as none, so the token is still added; a live session of another account is refused.
 `pushTokens` picks what a push goes to: each token once, `proven` rows first, 500 at most.
 An app that starts sending its session needs no server change.
 
