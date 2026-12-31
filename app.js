@@ -21,6 +21,7 @@ const banCheck = require('./ban_check').createBanCheck({ getDb: () => db, log: (
 const ACCOUNT_SUSPENDED = { success: false, error: 'account_suspended', message: 'This account is suspended. Please contact Actifit support.' };
 const GADGET_BAN_REFUSAL = { 'error': 'This account cannot buy or use gadgets', 'reason': 'banned' };
 const cosmetics = require('./cosmetics');
+const gadgetBoostCaps = require('./gadget_boost_caps');
 const inviteRewards = require('./invite_rewards');
 const spotlightStar = require('./spotlight_star');
 const badgeClaims = require('./badge_claims');
@@ -8098,6 +8099,17 @@ app.get('/activeCosmetics/:user', cosmeticsReadRateLimit, async function(req, re
 	} catch (err) {
 		console.error('activeCosmetics failed', err && err.message);
 		res.status(500).json([]);
+	}
+});
+
+// The per-report caps on stacked gadget boosts, as the voter applies them. Public read; caps {}
+// when unknown.
+app.get('/gadgetBoostCaps', cosmeticsReadRateLimit, async function(req, res) {
+	try {
+		res.json(await gadgetBoostCaps.currentCaps(db));
+	} catch (err) {
+		console.error('gadgetBoostCaps failed', err && err.message);
+		res.status(500).json({ caps: {}, until: null });
 	}
 });
 
