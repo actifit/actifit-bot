@@ -314,6 +314,11 @@ rows only, not `benefic`) until `cosmetic_until`, so a copy the voter used up ke
 array `[{id, kind, until}]` (ISO until), `[]` for an unknown/malformed user or none, never a 404:
 Android v0.18.1 reads that shape. Cosmetics never change rewards.
 
+Gadget boost caps (`gadget_boost_caps.js`): the voter caps what stacked gadgets add per report and
+boost kind, and stores the caps in force each round in `settings` `{_id: 'gadget_boost_caps', caps,
+until, updated_at}`. `GET /gadgetBoostCaps` is public and answers `{caps: {'AFIT:unit': 100, ...}, until}`
+for display only; `caps` is `{}` when the doc is missing or older than 3 days. Never write the doc here.
+
 Reward-only gadgets (`reward_only: true`, e.g. Sleigh Bell, Spotlight Star) are given, never sold:
 `saleCheck` refuses them as `no_sale_window` whatever their dates. A granted copy is a normal
 user_gadgets row with `source: 'reward'`, `reward`, `reward_ref` and a unique `reward_key` (partial
