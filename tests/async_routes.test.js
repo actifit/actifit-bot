@@ -74,6 +74,54 @@ describe('the app', () => {
     }
   });
 
+  test('top token holders: the highest first, at most 1000 whatever is asked', async () => {
+    for (let i = 0; i < 1010; i++) ctx.fake.rows('user_tokens').push({ _id: 'u' + i, user: 'u' + i, tokens: i });
+    ctx.fake.rows('banned_accounts').push({ user: 'u1009', ban_status: 'active' });
+    for (const [query, count] of [['', 1000], ['?count=x', 1000], ['?count=', 1000], ['?count=0', 1000], ['?count=-5', 1000], ['?count=99999', 1000], ['?count=2', 2]]) {
+      const { body } = await get('/topTokenHolders' + query);
+      expect([query, body.length, body[0].user]).toEqual([query, count, 'u1008']);
+      const all = (await get('/topAFITHolders' + query)).body;
+      expect([query, all.length, all[0].user]).toEqual([query, count, 'u1009']);
+    }
+  });
+
+  test('transactions: at most 1000 rows a page, in general and per user', async () => {
+    for (let i = 0; i < 1010; i++) ctx.fake.rows('token_transactions').push({ user: 'ivy', date: new Date(i), token_count: i });
+    for (const path of ['/transactions', '/transactions/ivy']) {
+      for (const [query, count] of [['', 1000], ['?itemCount=0', 1000], ['?itemCount=', 1000], ['?itemCount[]=', 1000], ['?itemCount=0x0', 1000], ['?itemCount=0x10', 1000],
+        ['?itemCount=0.5', 1000], ['?itemCount=-3', 1000], ['?itemCount=5000', 1000], ['?itemCount=50', 50], ['?itemCount=1000&page=2', 10]]) {
+        const { body } = await get(path + query);
+        expect([path, query, body.length]).toEqual([path, query, count]);
+      }
+    }
+  });
+
+  test('posts by tag: the latest 1000', async () => {
+    const find = jest.spyOn(ctx.fake.db, 'collection');
+    const limit = jest.fn(() => ({ toArray: async () => [{ permlink: 'p' }] }));
+    find.mockImplementationOnce(() => ({ find: () => ({ sort: () => ({ limit }) }) }));
+    expect((await get('/postsbytag/actifit')).body).toEqual([{ permlink: 'p' }]);
+    expect(limit).toHaveBeenCalledWith(1000);
+    find.mockRestore();
+  });
+
+  test.each([['', 1], ['?days=7', 7], ['?days=36500', 31], ['?days=x', 1],
+    ['?days=0', 0], ['?days=-1e9', 0], ['?days=-Infinity', 0], ['?days=-1&targetDate=%2B275760-09-13', 0]])('moderator activity covers at most 31 days (%s)', async (query, days) => {
+    const pipelines = [];
+    const spy = jest.spyOn(ctx.fake.db, 'collection').mockImplementation(() => ({
+      find: () => ({ sort: () => ({ toArray: async () => [] }), toArray: async () => [] }),
+      aggregate: (p) => { pipelines.push(p); return { toArray: async () => [] }; },
+    }));
+    await get('/moderatorActivity' + query);
+    const conds = pipelines.pop()[2].$project.items.$filter.cond.$and;
+    spy.mockRestore();
+    expect((conds[0].$lte[1] - conds[1].$gt[1]) / 864e5).toBe(days);
+  });
+
+  test('the list of every gadget record is gone', async () => {
+    expect((await get('/gadgetsBought')).status).toBe(404);
+  });
+
   test.each(['datesort=x', 'datesort=0', 'sortByToken=7', 'datesort=-1'])('/transactionsByType sorts by 1 or -1 only (%s)', async (query) => {
     const res = await get('/transactionsByType/?type=Post&' + query);
     expect(res.status).toBe(200);
@@ -82,7 +130,7 @@ describe('the app', () => {
   test('a failed database read is answered', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     ctx.fake.failNext('user_gadgets', 'find');
-    const res = await get('/gadgetsBought');
+    const res = await get('/gadgetsBoughtByDate');
     expect([res.status, res.body]).toEqual([500, { error: 'error' }]);
     console.error.mockRestore();
   });
