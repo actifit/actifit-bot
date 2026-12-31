@@ -20,6 +20,7 @@ function matchValue(v, cond) {
 			switch (op) {
 			case '$exists': return (v !== undefined) === !!x;
 			case '$ne': return Array.isArray(v) ? !v.some((e) => same(e, x)) : !(v !== undefined && same(v, x));
+			case '$nin': return !matchValue(v, { $in: x });
 			case '$in': return x.some((e) => (Array.isArray(v) ? v.some((y) => same(y, e)) : v !== undefined && same(v, e)));
 			case '$lt': return v !== undefined && cmp(v, x) < 0;
 			case '$lte': return v !== undefined && cmp(v, x) <= 0;

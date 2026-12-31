@@ -74,6 +74,18 @@ describe('the app', () => {
     }
   });
 
+  test('top token holders: the highest first, at most 1000 whatever is asked', async () => {
+    for (let i = 0; i < 1005; i++) ctx.fake.rows('user_tokens').push({ _id: 'u' + i, user: 'u' + i, tokens: i });
+    for (const [query, count] of [['', 1000], ['?count=x', 1000], ['?count=', 1000], ['?count=0', 1000], ['?count=-5', 1000], ['?count=99999', 1000], ['?count=2', 2]]) {
+      const { body } = await get('/topTokenHolders' + query);
+      expect([query, body.length, body[0].user]).toEqual([query, count, 'u1004']);
+    }
+  });
+
+  test('the list of every gadget record is gone', async () => {
+    expect((await get('/gadgetsBought')).status).toBe(404);
+  });
+
   test.each(['datesort=x', 'datesort=0', 'sortByToken=7', 'datesort=-1'])('/transactionsByType sorts by 1 or -1 only (%s)', async (query) => {
     const res = await get('/transactionsByType/?type=Post&' + query);
     expect(res.status).toBe(200);
@@ -82,7 +94,7 @@ describe('the app', () => {
   test('a failed database read is answered', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     ctx.fake.failNext('user_gadgets', 'find');
-    const res = await get('/gadgetsBought');
+    const res = await get('/gadgetsBoughtByDate');
     expect([res.status, res.body]).toEqual([500, { error: 'error' }]);
     console.error.mockRestore();
   });

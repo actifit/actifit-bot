@@ -6365,7 +6365,7 @@ app.get('/products', async function (req, res) {
     res.send(gadgetExtras.listedProducts(productsList));
 });
 
-/* end point for returning current top AFIT token holders */
+/* end point for returning current top AFIT token holders: ?count= of them, at most (and by default) 1000 */
 app.get('/topTokenHolders', async function (req, res) {
 	var tokenHolders; 
 	
@@ -6375,11 +6375,8 @@ app.get('/topTokenHolders', async function (req, res) {
 	let banned_arr = banned_users.map(entr => entr.user);
 	banned_arr.push('');
 	
-	if (isNaN(req.query.count)){
-		tokenHolders = await db.collection('user_tokens').find({_id:{$nin: banned_arr}}).sort({tokens: -1}).toArray();
-	}else{
-		tokenHolders = await db.collection('user_tokens').find({_id:{$nin: banned_arr}}).sort({tokens: -1}).limit(parseInt(req.query.count)).toArray();
-	}
+	const asked = parseInt(req.query.count, 10);
+	tokenHolders = await db.collection('user_tokens').find({_id:{$nin: banned_arr}}).sort({tokens: -1}).limit(asked > 0 ? Math.min(asked, 1000) : 1000).toArray();
 	let output = tokenHolders;
 	if (req.query.pretty){
 		output = '#|Token Holder | AFIT Tokens Held |<br/>';
@@ -7996,11 +7993,6 @@ app.get("/gadgetBoughtName", async function(req, res) {
   res.send(gadget_match);
 });
 
-
-app.get("/gadgetsBought", async function(req, res){
-	let gadgets = await db.collection('user_gadgets').find().toArray();
-	res.send(gadgets);
-});
 
 app.get("/gadgetsBoughtByDate", async function(req, res){
 	let startDate = moment(moment().utc().startOf('date').toDate()).format('YYYY-MM-DD');
