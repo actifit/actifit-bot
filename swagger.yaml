@@ -2202,7 +2202,7 @@ paths:
   /postsbytag/{tag}:
     get:
       summary: Get posts by tag
-      description: Retrieves a list of verified posts filtered by a specific tag.
+      description: Retrieves the latest verified posts with a specific tag (at most 1000).
       parameters:
         - in: path
           name: tag
@@ -2862,7 +2862,7 @@ paths:
   /topAFITHolders:
     get:
       summary: Get top AFIT token holders
-      description: Retrieves a list of top AFIT token holders, optionally limited by count.
+      description: Retrieves a list of top AFIT token holders, optionally limited by count (at most, and by default, 1000).
       parameters:
         - in: query
           name: count
@@ -4426,7 +4426,7 @@ paths:
   /topTokenHolders:
     get:
       summary: Get top AFIT token holders
-      description: Retrieves a list of top AFIT token holders, excluding banned users, optionally formatted as a pretty markdown table.
+      description: Retrieves a list of top AFIT token holders, excluding banned users (at most, and by default, 1000), optionally formatted as a pretty markdown table.
       parameters:
         - in: query
           name: count
@@ -5872,21 +5872,6 @@ paths:
                 items:
                   $ref: '#/components/schemas/ActiveGadgetEntry' # Reusing schema structure
         '400': { description: 'Missing data.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
-        '500': { description: 'Internal server error.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
-
-  /gadgetsBought:
-    get:
-      summary: Get all bought gadgets
-      description: Retrieves a list of all gadgets bought by all users.
-      responses:
-        '200':
-          description: Successfully fetched all bought gadgets.
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/ActiveGadgetEntry'
         '500': { description: 'Internal server error.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
 
   /gadgetsBoughtByDate:

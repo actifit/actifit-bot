@@ -3205,13 +3205,15 @@ app.get('/thread_param/', async function(req, res) {
 	res.send(process.env.BOT_THREAD);
 })
 
+// How many rows a public list returns: the number asked for, at most `max`; `max` for anything that is
+// not a positive number. Never 0: MongoDB reads limit(0) as no limit.
+const listLimit = (asked, max) => { const n = parseInt(asked, 10); return n > 0 ? Math.min(n, max) : max; };
+
 /* end point for user transactions display (per user or general actifit token transactions, limited by 1000) */
 app.get('/transactions/:user?', async function (req, res) {
 	let query = {};
 	var transactions;
-	let pageSize = isNaN(req.query.itemCount)? 1000:parseInt(req.query.itemCount);
-	if (pageSize > 1000) pageSize = 1000;
-	
+	const pageSize = listLimit(req.query.itemCount, 1000);
 	const pageNumber = req.query.page || 1; // default page is 1
 	const skip = (pageNumber - 1) * pageSize;
 	
@@ -3233,11 +3235,12 @@ app.get('/transactions/:user?', async function (req, res) {
     res.send(transactions);
 });
 
+/* end point for the latest posts with a tag (limited by 1000) */
 app.get('/postsbytag/:tag', async function (req, res) {
 	let posts = {};
 	if(req.params.tag){
 		let query = {"json_metadata.tags": {$all: [req.params.tag]}};
-		posts = await db.collection('verified_posts').find(query, {projection : { _id:0} }).sort({date: -1}).toArray();
+		posts = await db.collection('verified_posts').find(query, {projection : { _id:0} }).sort({date: -1}).limit(1000).toArray();
 	}
 	res.send(posts);
 });
@@ -3777,12 +3780,7 @@ app.get('/getUserWalletAddress', async function (req, res){
 
 /* end point for user total token count display */
 app.get('/topAFITHolders', async function (req, res) {
-	let tokenHolders = [];
-	if (isNaN(req.query.count)){
-		tokenHolders = await db.collection('user_tokens').find().sort({tokens: -1}).toArray();
-	}else{
-		tokenHolders = await db.collection('user_tokens').find().sort({tokens: -1}).limit(parseInt(req.query.count)).toArray();
-	}
+	const tokenHolders = await db.collection('user_tokens').find().sort({tokens: -1}).limit(listLimit(req.query.count, 1000)).toArray();
     res.send(tokenHolders);
 });
 
@@ -6375,8 +6373,7 @@ app.get('/topTokenHolders', async function (req, res) {
 	let banned_arr = banned_users.map(entr => entr.user);
 	banned_arr.push('');
 	
-	const asked = parseInt(req.query.count, 10);
-	tokenHolders = await db.collection('user_tokens').find({_id:{$nin: banned_arr}}).sort({tokens: -1}).limit(asked > 0 ? Math.min(asked, 1000) : 1000).toArray();
+	tokenHolders = await db.collection('user_tokens').find({_id:{$nin: banned_arr}}).sort({tokens: -1}).limit(listLimit(req.query.count, 1000)).toArray();
 	let output = tokenHolders;
 	if (req.query.pretty){
 		output = '#|Token Holder | AFIT Tokens Held |<br/>';
@@ -7256,11 +7253,8 @@ app.get('/moderatorActivity', async function(req, res) {
 	if (req.query.targetDate){
 		startDate = moment(moment(req.query.targetDate).utc().startOf('date').toDate()).format('YYYY-MM-DD');
 	}
-	//default single day
-	let days = 1;
-	if (!isNaN(req.query.days)){
-		days = req.query.days;
-	}
+	//default single day, at most 31
+	const days = isNaN(req.query.days) ? 1 : Math.min(req.query.days, 31);
 	var endDate = moment(moment(startDate).utc().subtract(days, 'days').toDate()).format('YYYY-MM-DD');
 	console.log("startDate:"+startDate+" endDate:"+endDate);
 	
