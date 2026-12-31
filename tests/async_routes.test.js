@@ -88,7 +88,7 @@ describe('the app', () => {
   test('transactions: at most 1000 rows a page, in general and per user', async () => {
     for (let i = 0; i < 1010; i++) ctx.fake.rows('token_transactions').push({ user: 'ivy', date: new Date(i), token_count: i });
     for (const path of ['/transactions', '/transactions/ivy']) {
-      for (const [query, count] of [['', 1000], ['?itemCount=0', 1000], ['?itemCount=', 1000], ['?itemCount[]=', 1000], ['?itemCount=0x0', 1000],
+      for (const [query, count] of [['', 1000], ['?itemCount=0', 1000], ['?itemCount=', 1000], ['?itemCount[]=', 1000], ['?itemCount=0x0', 1000], ['?itemCount=0x10', 1000],
         ['?itemCount=0.5', 1000], ['?itemCount=-3', 1000], ['?itemCount=5000', 1000], ['?itemCount=50', 50], ['?itemCount=1000&page=2', 10]]) {
         const { body } = await get(path + query);
         expect([path, query, body.length]).toEqual([path, query, count]);
@@ -105,7 +105,8 @@ describe('the app', () => {
     find.mockRestore();
   });
 
-  test.each([['', 1], ['?days=7', 7], ['?days=36500', 31], ['?days=x', 1]])('moderator activity covers at most 31 days (%s)', async (query, days) => {
+  test.each([['', 1], ['?days=7', 7], ['?days=36500', 31], ['?days=x', 1],
+    ['?days=0', 0], ['?days=-1e9', 0], ['?days=-Infinity', 0], ['?days=-1&targetDate=%2B275760-09-13', 0]])('moderator activity covers at most 31 days (%s)', async (query, days) => {
     const pipelines = [];
     const spy = jest.spyOn(ctx.fake.db, 'collection').mockImplementation(() => ({
       find: () => ({ sort: () => ({ toArray: async () => [] }), toArray: async () => [] }),

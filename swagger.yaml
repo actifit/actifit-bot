@@ -4894,7 +4894,7 @@ paths:
           name: days
           schema: { type: 'integer', example: 1, default: 1 }
           required: false
-          description: The number of days prior to `targetDate` to include in the activity.
+          description: The number of days prior to `targetDate` to include in the activity (at most 31).
       responses:
         '200':
           description: Successfully fetched moderator activity.

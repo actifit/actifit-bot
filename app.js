@@ -7254,7 +7254,7 @@ app.get('/moderatorActivity', async function(req, res) {
 		startDate = moment(moment(req.query.targetDate).utc().startOf('date').toDate()).format('YYYY-MM-DD');
 	}
 	//default single day, at most 31
-	const days = isNaN(req.query.days) ? 1 : Math.min(req.query.days, 31);
+	const days = isNaN(req.query.days) ? 1 : Math.max(0, Math.min(req.query.days, 31));
 	var endDate = moment(moment(startDate).utc().subtract(days, 'days').toDate()).format('YYYY-MM-DD');
 	console.log("startDate:"+startDate+" endDate:"+endDate);
 	
