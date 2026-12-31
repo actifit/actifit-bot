@@ -22,6 +22,11 @@ describe('gadget boost caps', () => {
 		expect((await read(doc({ updated_at: new Date(NOW - MAX_AGE_MS) }))).caps['AFIT:unit']).toBe(100);
 	});
 
+	test('from the moment a temporary cap ends, none until the voter stores the normal ones', async () => {
+		expect(await read(doc({ until: new Date(NOW) }))).toEqual(NONE);
+		expect((await read(doc({ until: new Date(NOW + 1) }))).caps['AFIT:unit']).toBe(100);
+	});
+
 	test('a cap that is not a number is left out; 0 is kept', async () => {
 		expect((await read(doc({ caps: { a: 'x', b: -1, c: 0, d: Infinity } }))).caps).toEqual({ c: 0 });
 	});
