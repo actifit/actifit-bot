@@ -2155,33 +2155,6 @@ async function rewardPost(post_url, vp, bchain){
 	return  result;
 }
 
-async function verifyAFITBuyTransaction(userA, amount, afit_amount, matching_afit, tx_type, block_num, tx_id, bchain){
-	let trx;
-	console.log('verifyAFITBuyTransaction');
-	console.log('afit_amount:'+afit_amount);
-	console.log('matching_afit:'+matching_afit);
-	//item_price_alt = 0.001;
-	try{
-		trx = await hiveClient.database.getTransaction({id: tx_id, block_num: block_num});
-		console.log(trx);
-		if (trx && trx.operations
-			&& trx.operations.length > 0){
-				console.log(trx.operations[0][1]);
-				let trx_details = trx.operations[0][1];
-				let amnt = parseFloat(trx_details.amount.split(' ')[0]);
-				//let json_data = JSON.parse(trx_details.json);
-				console.log(trx_details);
-				if (trx_details.to == config.afit_buy_account && trx_details.memo == tx_type + ':' + afit_amount
-					&& amnt >= parseFloat(amount)){
-					return {'success': true, 'amount_hive': amnt};
-				}
-		}
-	}catch(err){
-		console.log(err);
-	}
-	return false;
-}
-
 // A gadget payment claimed with no order row written may go on to its order (see
 // hive_order_delivery.claimWithoutOrder). Off until hive_order_claim_recovery is set, once every
 // server runs this version.
@@ -2878,7 +2851,6 @@ const finiteAmount = afitBalance.finiteAmount;
    validateAccountLogin: validateAccountLogin,
    sendNotification: sendNotification,
    verifyGadgetPayTransaction: verifyGadgetPayTransaction,
-   verifyAFITBuyTransaction: verifyAFITBuyTransaction,
    verifyWorkoutTransaction: verifyWorkoutTransaction,
    getGadgetBuyTickets: getGadgetBuyTickets,
    grabLastDrawData: grabLastDrawData,
