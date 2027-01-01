@@ -247,13 +247,12 @@ The current test suite consists of:
 
 **Note:** `calcScore`, `calcScoreExtended`, `calculateVotes`, `checkBeneficiary`, `format`, `toTimer`, `toHrMn`, and `loadUserList` (null cases) are now tested.
 
-#### Account & Payment Verification (8 functions)
+#### Account & Payment Verification (7 functions)
 - `findVerifyTrx` — transaction verification
 - `storeVerifiedTrx` — verified transaction storage
 - `confirmPaymentReceived` — payment confirmation
 - `confirmPaymentReceivedBuy` — purchase payment confirmation
 - `verifyGadgetPayTransaction` — gadget payment verification
-- `verifyAFITBuyTransaction` — AFIT purchase verification
 - `verifyWorkoutTransaction` — workout payment verification
 
 **Risk:** Payment verification logic untested.

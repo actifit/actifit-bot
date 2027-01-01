@@ -311,3 +311,9 @@ describe('/userSettings/ (every user)', () => {
     expect(await get('/userSettings/nobody')).toEqual({});
   });
 });
+
+test('buying AFIT with HIVE is gone: the old address answers 404 and credits nothing', async () => {
+  const r = await request(ctx.app).get('/buyAFITHive/alice/5/100/1/r9/HIVE');
+  expect(r.status).toBe(404);
+  for (const c of ['user_tokens', 'token_transactions', 'afit_buy_transactions_hive', 'request_locks']) expect(mockFake.rows(c)).toHaveLength(0);
+});

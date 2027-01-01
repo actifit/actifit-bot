@@ -517,13 +517,6 @@ components:
       properties:
         status: { type: 'string', example: 'success' }
       required: [status]
-    AFITBuyHiveResponse:
-      type: object
-      properties:
-        status: { type: 'string', example: 'success' }
-        boughtAmnt: { type: 'number', format: 'float', example: 123.45 }
-        tokens: { type: 'number', format: 'float', example: 5000.00 }
-      required: [status, boughtAmnt, tokens]
     CancelRefundSuccess:
       type: object
       properties:
@@ -3120,51 +3113,6 @@ paths:
                 $ref: '#/components/schemas/NotificationUpdateStatus'
         '401': { description: 'Authenticated user not identified.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '500': { description: 'Internal server error.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
-
-  /buyAFITHive/{user}/{amnt}/{afitAmnt}/{blockNo}/{trxID}/{bchain}:
-    get:
-      summary: Buy AFIT with HIVE
-      description: Processes a transaction to buy AFIT tokens using HIVE.
-      parameters:
-        - in: path
-          name: user
-          schema: { type: 'string', example: 'actifit-user' }
-          required: true
-          description: The buyer's username.
-        - in: path
-          name: amnt
-          schema: { type: 'number', format: 'float', example: 10.5 }
-          required: true
-          description: The amount of HIVE paid.
-        - in: path
-          name: afitAmnt
-          schema: { type: 'number', format: 'float', example: 100.0 }
-          required: true
-          description: The amount of AFIT requested by the buyer.
-        - in: path
-          name: blockNo
-          schema: { type: 'integer', example: 123456789 }
-          required: true
-          description: The blockchain block number of the transaction.
-        - in: path
-          name: trxID
-          schema: { type: 'string', example: 'tx_hash_abc123' }
-          required: true
-          description: The transaction ID.
-        - in: path
-          name: bchain
-          schema: { type: 'string', example: 'HIVE', enum: ['HIVE', 'STEEM'] }
-          required: true
-          description: The blockchain used for payment.
-      responses:
-        '200':
-          description: AFIT purchase successful.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AFITBuyHiveResponse'
-        '400': { description: 'Transaction already verified or verification failed.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
-        '500': { description: 'Internal server error or DB storing issue.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
 
   /cancelAFITBuy:
     get:
