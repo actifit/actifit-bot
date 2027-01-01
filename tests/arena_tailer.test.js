@@ -143,6 +143,7 @@ describe('arena_tailer: posting-key rotation (same rule as the HTTP routes)', ()
 
   test('replayHeldOps: once the flag is cleared past the op, a dry run lists it, --apply indexes it once', async () => {
     const { db, opts } = setup([{ user: 'alice', since: new Date('2026-08-01T00:00:00Z') }]);
+    Object.assign(opts, { signedWithOwnKeys: async () => true, getAccounts: async () => [] });
     // two ops held while the flag is active: one before the key change, one signed after it
     await tailer.processArenaBlock(db, block([arenaOp(createBody('ch_before'))], ['trxBefore']), 140, opts);
     await tailer.processArenaBlock(db, block([arenaOp(createBody('ch_after'))], ['trxAfter']), 160, opts);
@@ -164,6 +165,18 @@ describe('arena_tailer: posting-key rotation (same rule as the HTTP routes)', ()
     expect(row.replayed_at).toBeInstanceOf(Date);
     // never replayed twice
     expect((await tailer.replayHeldOps(db, Object.assign({ apply: true }, opts))).map((r) => r.trx_id)).toEqual(['trxBefore']);
+  });
+
+  test('replayHeldOps: a row held without the own-key check stays held', async () => {
+    const { db, opts } = setup([{ user: 'alice', since: new Date('2026-08-01T00:00:00Z') }]);
+    await tailer.processArenaBlock(db, block([arenaOp(createBody('ch_unchecked'))], ['trxU']), 160, opts);
+    await db.collection('key_rotation_required').updateMany({ user: 'alice' }, { $set: { cleared_at: new Date('2026-08-26T00:00:00Z'), rotated_block: 150 } });
+    const still = [{ trx_id: 'trxU', block_num: 160, status: 'still_held', reason: 'OWN_KEY_UNCHECKED' }];
+    expect(await tailer.replayHeldOps(db, { ...opts, apply: true })).toEqual(still);
+    // rows from before the field existed
+    await db.collection(tailer.HELD_OPS).updateOne({ trx_id: 'trxU' }, { $unset: { own_key_checked: '' } });
+    expect(await tailer.replayHeldOps(db, { ...opts, apply: true })).toEqual(still);
+    expect(await db.collection('challenges').findOne({ id: 'ch_unchecked' })).toBeNull();
   });
 
   test('replayHeldOps refuses to run without the rotation check', async () => {
@@ -385,3 +398,53 @@ describe('arena_tailer.indexedThrough (#187)', () => {
   });
 });
 
+
+describe('processArenaBlock: ops must be signed with the own keys of the account', () => {
+  const opts = { signedWithOwnKeys: async (tx) => !tx.otherKey, getAccounts: async () => [] };
+  const mixed = () => {
+    const b = block([arenaOp(createBody('ch_own')), arenaOp(createBody('ch_other'), 'bob')], ['t1', 't2']);
+    b.transactions[1].otherKey = true;
+    return b;
+  };
+
+  test('own-key ops are indexed, any other is refused and not held', async () => {
+    const db = createMockDb();
+    const res = await tailer.processArenaBlock(db, mixed(), 10, { ...opts, keyRotationCheck: async () => ({ allowed: false }) });
+    expect(res[1]).toEqual({ trx_id: 't2', ok: false, reason: "not signed with the account's own key" });
+    const held = await db.collection(tailer.HELD_OPS).find({}).toArray();
+    expect(held.map((h) => h.trx_id)).toEqual(['t1']);
+
+    const db2 = createMockDb();
+    const res2 = await tailer.processArenaBlock(db2, mixed(), 10, opts);
+    expect(res2.map((r) => r.ok)).toEqual([true, false]);
+    expect((await db2.collection('challenges').find({}).toArray()).map((c) => c.id)).toEqual(['ch_own']);
+  });
+
+  test('a failing account lookup stops the block before anything is indexed', async () => {
+    const db = createMockDb();
+    await expect(tailer.processArenaBlock(db, mixed(), 10, { ...opts, getAccounts: async () => { throw new Error('node down'); } })).rejects.toThrow('node down');
+    expect(await db.collection('challenges').find({}).toArray()).toEqual([]);
+  });
+
+  test('the accounts of a block are read together, at most 1000 per call', async () => {
+    const names = Array.from({ length: 1500 }, (_, i) => 'u' + i);
+    const ops = names.map((n, i) => arenaOp({ v: 1, action: 'nothing', i }, n));
+    const b = block(ops, names.map((n) => 't-' + n));
+    // another custom_json in an arena transaction is checked too; other transactions are not read
+    b.transactions[0].operations.push(['custom_json', { id: 'other', json: '{}', required_posting_auths: ['extra'], required_auths: ['extra2'] }]);
+    b.transactions.push({ operations: [['custom_json', { id: 'other', json: '{}', required_posting_auths: ['unrelated'], required_auths: [] }]] });
+    b.transaction_ids.push('t-unrelated');
+    const getAccounts = jest.fn(async (wanted) => wanted.map((name) => ({ name })));
+    const seen = [];
+    const signedWithOwnKeys = async (tx, get) => {
+      const wanted = tx.operations.flatMap(([, op]) => [...op.required_posting_auths, ...op.required_auths]);
+      seen.push((await get(wanted)).map((a) => a.name));
+      return true;
+    };
+    await tailer.processArenaBlock(createMockDb(), b, 10, { signedWithOwnKeys, getAccounts });
+    expect(getAccounts.mock.calls.map(([w]) => w.length)).toEqual([1000, 502]);
+    expect(seen).toHaveLength(1500);
+    expect(seen[0]).toEqual(['u0', 'extra', 'extra2']);
+    expect(seen[1499]).toEqual(['u1499']);
+  });
+});

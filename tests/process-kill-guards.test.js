@@ -233,6 +233,54 @@ describe('findVerifyTrx — a bad RPC or DB answer must not kill the polling pro
     await expect(pending).resolves.toEqual(tx);
   });
 
+  it('a lookup that never answers costs one try, not the confirmation', async () => {
+    jest.useFakeTimers();
+    const insertOne = jest.fn(async () => ({ insertedId: 'x' }));
+    const db = { collection: () => ({ findOne: async () => null, insertOne }) };
+    const tx = { transaction_id: 'deadbeef', ref_block_num: 42, operations: OPS, expiration: new Date(Date.now() + 60000).toISOString() };
+    jest.spyOn(hive.api, 'getTransactionAsync').mockReturnValueOnce(new Promise(() => {})).mockResolvedValue(tx);
+
+    const pending = utils.findVerifyTrx(makeReq(JSON.stringify(OPS)), db);
+    await jest.advanceTimersByTimeAsync(30000);
+
+    await expect(pending).resolves.toEqual(tx);
+    expect(insertOne).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not give up while a check is still recording the match', async () => {
+    jest.useFakeTimers();
+    let finishInsert;
+    const insertOne = jest.fn(() => new Promise((res) => { finishInsert = () => res({ insertedId: 'x' }); }));
+    const db = { collection: () => ({ findOne: async () => null, insertOne }) };
+    const tx = { transaction_id: 'deadbeef', ref_block_num: 42, operations: OPS, expiration: new Date(Date.now() + 60000).toISOString() };
+    jest.spyOn(hive.api, 'getTransactionAsync').mockResolvedValue(tx);
+
+    let answer = 'none yet';
+    utils.findVerifyTrx(makeReq(JSON.stringify(OPS)), db).then((r) => { answer = r; });
+    await jest.advanceTimersByTimeAsync(170000);
+    expect(answer).toBe('none yet');
+    finishInsert();
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(answer).toEqual(tx);
+    expect(insertOne).toHaveBeenCalledTimes(1);
+  });
+
+  it('nothing is recorded after it has answered that the transaction was not found', async () => {
+    jest.useFakeTimers();
+    const insertOne = jest.fn(async () => ({ insertedId: 'x' }));
+    const db = { collection: () => ({ findOne: async () => null, insertOne }) };
+    const tx = { transaction_id: 'deadbeef', ref_block_num: 42, operations: OPS, expiration: new Date(Date.now() + 600000).toISOString() };
+    const late = [];
+    jest.spyOn(hive.api, 'getTransactionAsync').mockImplementation(() => new Promise((res) => late.push(() => res(tx))));
+
+    const pending = utils.findVerifyTrx(makeReq(JSON.stringify(OPS)), db);
+    await jest.advanceTimersByTimeAsync(180000);
+    await expect(pending).resolves.toBe(false);
+    late.forEach((answer) => answer());
+    await jest.advanceTimersByTimeAsync(60000);
+    expect(insertOne).not.toHaveBeenCalled();
+  });
+
   it('answers "trx already exists" at once when a concurrent request stored the same transaction first', async () => {
     // the unique index verified_tx_unique refuses the second insert with E11000
     jest.useFakeTimers();
