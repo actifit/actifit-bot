@@ -37,6 +37,7 @@ const TAILER_STATE = 'arena_tailer_state';
 // scripts/replay_arena_held_ops.js) indexes the ones the CURRENT flag state allows.
 const HELD_OPS = 'arena_held_ops';
 const CURSOR_ID = 'cursor';
+const MAX_ACCOUNTS_PER_LOOKUP = 1000; // what a Hive node answers in one call
 const DEFAULT_NODES = ['https://api.hive.blog', 'https://api.deathwing.me'];
 
 /**
@@ -90,7 +91,7 @@ async function holdForKeyRotation(db, chainOp, opts) {
 			const reason = verdict.code || 'KEY_ROTATION_REQUIRED';
 			await db.collection(HELD_OPS).updateOne(
 				{ trx_id: chainOp.trx_id, block_num: chainOp.block_num, json: chainOp.json },
-				{ $setOnInsert: Object.assign({}, chainOp, { account, reason, held_at: new Date() }) },
+				{ $setOnInsert: Object.assign({}, chainOp, { account, reason, held_at: new Date(), own_key_checked: typeof opts.signedWithOwnKeys === 'function' }) },
 				{ upsert: true }
 			);
 			return { ok: false, held: true, reason };
@@ -109,7 +110,8 @@ const CHAIN_OP_FIELDS = ['id', 'json', 'required_posting_auths', 'required_auths
  * signed with the new key before the account's flag was cleared becomes allowed once the
  * clear records the key-change block (decideChainOp). Each replayed row is marked with
  * `replayed_at` and `replay_result` (indexArenaOp's answer, which may be a rejection) and is
- * never replayed again. Without `apply` nothing is written (dry run).
+ * never replayed again. Without `apply` nothing is written (dry run). A row held without the
+ * own-key check (no `own_key_checked`) stays held.
  *
  * @param {object} db
  * @param {object} opts  keyRotationCheck (required), apply, and the indexArenaOp options
@@ -123,8 +125,8 @@ async function replayHeldOps(db, opts = {}) {
 		const chainOp = {};
 		for (const k of CHAIN_OP_FIELDS) chainOp[k] = row[k];
 		const ref = { trx_id: row.trx_id, block_num: row.block_num };
-		let blocked = null;
-		for (const account of opSigners(chainOp)) {
+		let blocked = row.own_key_checked === true ? null : 'OWN_KEY_UNCHECKED';
+		for (const account of blocked ? [] : opSigners(chainOp)) {
 			const verdict = await opts.keyRotationCheck(account, chainOp);
 			if (verdict && verdict.allowed === false) { blocked = verdict.code || 'KEY_ROTATION_REQUIRED'; break; }
 		}
@@ -140,12 +142,42 @@ async function replayHeldOps(db, opts = {}) {
 	return out;
 }
 
+/**
+ * Arena ops must be signed with the account's own keys: the ids of the block's arena
+ * transactions for which `opts.signedWithOwnKeys(tx, getAccounts)` is false. They are refused,
+ * not held. The accounts are read once for the whole block (`opts.getAccounts`). A failing
+ * check throws, so the block is retried.
+ */
+async function notOwnKeyTrxIds(block, chainOps, opts) {
+	const out = new Set();
+	if (typeof opts.signedWithOwnKeys !== 'function') return out;
+	const txs = new Map(chainOps.map(({ trx_id }) => [trx_id, block.transactions[(block.transaction_ids || []).indexOf(trx_id)]]));
+	const named = new Set();
+	for (const tx of txs.values()) {
+		for (const [type, op] of tx ? tx.operations : []) {
+			if (type === 'custom_json') opSigners(op).forEach((name) => named.add(name));
+		}
+	}
+	const names = [...named];
+	const accounts = new Map();
+	for (let i = 0; i < names.length; i += MAX_ACCOUNTS_PER_LOOKUP) {
+		for (const a of await opts.getAccounts(names.slice(i, i + MAX_ACCOUNTS_PER_LOOKUP))) accounts.set(a.name, a);
+	}
+	const fromBlock = async (wanted) => wanted.filter((n) => accounts.has(n)).map((n) => accounts.get(n));
+	for (const [trxId, tx] of txs) {
+		if (!tx || !(await opts.signedWithOwnKeys(tx, fromBlock))) out.add(trxId);
+	}
+	return out;
+}
+
 /** Apply every arena op in one block to the index. Returns the per-op results. */
 async function processArenaBlock(db, block, blockNum, opts = {}) {
 	const chainOps = extractArenaOps(block, blockNum);
+	const notOwnKey = await notOwnKeyTrxIds(block, chainOps, opts);
 	const results = [];
 	for (const chainOp of chainOps) {
-		const res = (await holdForKeyRotation(db, chainOp, opts)) || await arena.indexArenaOp(db, chainOp, opts);
+		const res = notOwnKey.has(chainOp.trx_id) ? { ok: false, reason: 'not signed with the account\'s own key' }
+			: (await holdForKeyRotation(db, chainOp, opts)) || await arena.indexArenaOp(db, chainOp, opts);
 		results.push({ trx_id: chainOp.trx_id, ...res });
 		if (typeof opts.log === 'function') {
 			const status = res.ok ? `${res.action}${res.noop ? ' (noop)' : ''}` : `${res.held ? 'HELD' : 'REJECTED'} ${res.reason}`;

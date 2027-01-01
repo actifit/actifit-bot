@@ -29,6 +29,7 @@ for (const m of ['node:fs', 'fs']) {
 	});
 }
 const appClients = [];
+let mockGetAccounts = async () => { throw new Error('no chain'); };
 jest.doMock('mongodb', () => {
 	const actual = jest.requireActual('mongodb');
 	class TrackedClient extends actual.MongoClient {
@@ -39,7 +40,7 @@ jest.doMock('mongodb', () => {
 jest.doMock('firebase-admin', () => ({ initializeApp: jest.fn(), credential: { cert: jest.fn() }, messaging: jest.fn(() => ({})) }));
 jest.doMock('@hiveio/dhive', () => {
 	const actual = jest.requireActual('@hiveio/dhive');
-	return { ...actual, Client: jest.fn(() => ({ database: { call: jest.fn(async (m) => (m === 'get_account_history' ? [] : null)) } })) };
+	return { ...actual, Client: jest.fn(() => ({ database: { call: jest.fn(async (m) => (m === 'get_account_history' ? [] : null)), getAccounts: (...a) => mockGetAccounts(...a) } })) };
 });
 jest.doMock('web3', () => { const W = jest.fn(() => ({ eth: { Contract: jest.fn(() => ({ methods: {} })), accounts: { wallet: { add: jest.fn(), create: jest.fn() } } }, utils: {} })); W.Web3 = W; return W; });
 jest.doMock('sscjs', () => jest.fn(() => ({ find: jest.fn(() => Promise.resolve([])), findOne: jest.fn(() => Promise.resolve(null)) })));
@@ -56,6 +57,11 @@ const chainTx = (trxID, operations) => ({
 	block_num: 99000000,
 	expiration: new Date(Date.now() + 10 * 60 * 1000).toISOString().slice(0, 19),
 	operations,
+});
+// the same, signed by `key` as on chain
+const signedTx = (trxID, operations, key) => ({
+	...chainTx(trxID, operations),
+	...dhive.cryptoUtils.signTransaction({ ...(({ ref_block_num, expiration }) => ({ ref_block_num, expiration }))(chainTx(trxID, operations)), ref_block_prefix: 5, operations, extensions: [] }, [key]),
 });
 
 (MONGO_URI ? describe : describe.skip)('removed signing routes and Keychain confirmations (real app, real MongoDB)', () => {
@@ -514,6 +520,11 @@ const chainTx = (trxID, operations) => ({
 		const gadget = new ObjectId();
 		const actOp = signedOp('alice', { transaction: 'activate-gadget', gadget: String(gadget) });
 		const wkOp = signedOp('alice', { transaction: 'generate-workout-wizard' });
+		const setOp = [['custom_json', { required_auths: [], required_posting_auths: ['alice'], id: 'actifit-settings', json: '{"vote":true}' }]];
+		const delOp = [['custom_json', { required_auths: [], required_posting_auths: ['alice'], id: 'actifit-delete-acct', json: '{}' }]];
+		const OTHER_KEY = dhive.PrivateKey.fromSeed('another-key');
+		const own = (k) => ({ weight_threshold: 1, account_auths: [['bob', 1]], key_auths: [[pub(k), 1]] });
+		const ALICE = { name: 'alice', posting: own(KEY), active: own(dhive.PrivateKey.fromSeed('a')), owner: own(dhive.PrivateKey.fromSeed('o')) };
 		const q = (ops) => '?operation=' + encodeURIComponent(JSON.stringify(ops));
 		const status = async () => (await db.collection('user_gadgets').findOne({ user: 'alice', gadget })).status;
 		let txSpy;
@@ -523,12 +534,48 @@ const chainTx = (trxID, operations) => ({
 			await db.collection('user_gadgets').insertOne({ user: 'alice', gadget, status: 'bought' });
 			// the chain knows exactly these transactions
 			const onChain = {
-				actR: chainTx('actR', actOp),
-				wkR: chainTx('wkR', wkOp),
+				actR: signedTx('actR', actOp, KEY),
+				wkR: signedTx('wkR', wkOp, KEY),
+				actOther: signedTx('actOther', actOp, OTHER_KEY),
+				setR: signedTx('setR', setOp, KEY),
+				setOther: signedTx('setOther', setOp, OTHER_KEY),
+				delOther: signedTx('delOther', delOp, OTHER_KEY),
 			};
+			mockGetAccounts = jest.fn(async () => [ALICE]);
 			txSpy = jest.spyOn(hive.api, 'getTransactionAsync').mockImplementation(async (id) => onChain[id] || null);
 		});
 		afterEach(() => { fastPoll = false; txSpy.mockRestore(); });
+
+		test('a transaction must be signed with the own key of the account; otherwise nothing is recorded', async () => {
+			const r = await request(app).get('/activateGadgetKeychain/alice/' + gadget + '/actOther/HIVE' + q(actOp)).set('X-Forwarded-For', ip());
+			expect(r.body).toEqual({ status: 'error' });
+			expect(await status()).toBe('bought');
+			expect(await db.collection('verified_tx').countDocuments({})).toBe(0);
+		}, 20000);
+
+		test('settings and account deletion: the own key is required', async () => {
+			await db.collection('user_settings').deleteMany({});
+			await db.collection('deleted_accounts').deleteMany({});
+			const go = (route, id, ops) => request(app).get('/' + route + '/' + id + q(ops) + '&user=alice').set('X-Forwarded-For', ip());
+			expect((await go('updateSettingsKeychain', 'setOther', setOp)).body).toEqual({ status: 'error' });
+			expect((await go('deleteAccountKeychain', 'delOther', delOp)).body).toEqual({ status: 'error' });
+			expect(await db.collection('user_settings').countDocuments({})).toBe(0);
+			expect(await db.collection('deleted_accounts').countDocuments({})).toBe(0);
+			expect((await go('updateSettingsKeychain', 'setR', setOp)).body).toEqual({ success: true });
+			expect(await db.collection('user_settings').countDocuments({})).toBe(1);
+		}, 20000);
+
+		test('a node failure is retried, and a request that ran out can be sent again', async () => {
+			mockGetAccounts = jest.fn(async () => { throw new Error('node down'); });
+			const go = () => request(app).get('/activateGadgetKeychain/alice/' + gadget + '/actR/HIVE' + q(actOp)).set('X-Forwarded-For', ip());
+			expect((await go()).body).toEqual({ status: 'error' });
+			expect(mockGetAccounts.mock.calls.length).toBeGreaterThan(5);
+			expect(await status()).toBe('bought');
+			expect(await db.collection('verified_tx').countDocuments({})).toBe(0);
+			mockGetAccounts = jest.fn().mockRejectedValueOnce(new Error('node down')).mockResolvedValue([ALICE]);
+			expect((await go()).body).toEqual({ status: 'success' });
+			expect(await db.collection('verified_tx').countDocuments({})).toBe(1);
+		}, 60000);
 
 		test('a missing ?operation is refused before any chain lookup', async () => {
 			const r = await request(app).get('/activateGadgetKeychain/alice/' + gadget + '/actR/HIVE').set('X-Forwarded-For', ip());

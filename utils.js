@@ -613,6 +613,10 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 		return true;
 	}
 	
+	function getHiveAccounts(names){
+		return withTimeout(hiveClient.database.getAccounts(names), NODE_CALL_TIMEOUT_MS, 'getAccounts');
+	}
+
 	async function findVerifyTrx (req, db, nostore){
 		getConfig();
 		console.log('findverify')
@@ -643,6 +647,7 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 		let fv_th_id;
 		let matchFound = false;
 		let matchTrx;
+		let checking = false; // a slow node can make one tick outlast the interval
 
 		// Parse the caller-supplied operation ONCE, before polling starts. It is
 		// deterministic input: if it is malformed, every one of the 30 ticks below would
@@ -660,6 +665,12 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 
 		return new Promise((resolve, reject) => {
 			fv_th_id = setInterval(async function(){
+			  // Give up only once no check is running: one that is may still record the match.
+			  if (checking){
+				if (attempts < max_attempts) attempts += 1;
+				return;
+			  }
+			  checking = true;
 			  // EVERYTHING awaited in here must stay inside this try. This callback is
 			  // async, so any rejection that escapes it is unhandled and ends the process
 			  // - and this poll runs for 150s (30 x 5s) per signup/payment verification,
@@ -672,7 +683,7 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 					let chainLnk = await setProperNode(bchain);
 					console.log('check trx');
 					//transactions = await hiveClient.database.call('get_transaction', req.query.txid);
-					matchTrx = await chainLnk.api.getTransactionAsync(req.params.trxID);
+					matchTrx = await withTimeout(chainLnk.api.getTransactionAsync(req.params.trxID), NODE_CALL_TIMEOUT_MS, 'getTransaction');
 					console.log(matchTrx);
 					
 					//chainLnk.api.getAccountHistory(config.signup_account, -1, 1000, (err, transactions) => {
@@ -690,6 +701,14 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 							//transaction needs to have been concluded within 7 hours.
 							console.log(hrs);
 							if (hrs < 7){
+								// Must be signed with the account's own keys. An unreadable account
+								// throws: the next tick retries and nothing is recorded meanwhile.
+								if (bchain !== 'BLURT' && !(await signedTx.signedWithOwnKeys(matchTrx, getHiveAccounts))){
+									console.log('findVerifyTrx: ' + req.params.trxID + ' was not signed with the account\'s own key; refused');
+									clearInterval(fv_th_id);
+									resolve({error: 'not signed with the account\'s own key'});
+									return;
+								}
 								// Record BEFORE declaring a match. verified_tx is the
 								// replay guard this function checks on entry, so a store
 								// that failed while matchFound was already true would
@@ -730,6 +749,7 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 				// already handles.
 				console.log('findVerifyTrx: attempt ' + attempts + ' failed for ' + req.params.trxID + ' - ' + (err && err.message ? err.message : err));
 			  }
+			  checking = false;
 				if (matchFound){
 					//need to look again
 					console.log('found');
@@ -2851,6 +2871,7 @@ const finiteAmount = afitBalance.finiteAmount;
    blurtCallWithFailover: blurtCallWithFailover,
    getChainInfo: getChainInfo,
    rewardPost: rewardPost,
+   getHiveAccounts: getHiveAccounts,
    verifyFriendTransaction: verifyFriendTransaction,
    verifyGadgetTransaction: verifyGadgetTransaction,
    removeArrMatchLodash: removeArrMatchLodash,

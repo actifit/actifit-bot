@@ -69,6 +69,7 @@ jest.doMock('sscjs', () => jest.fn(() => ({ find: jest.fn(() => Promise.resolve(
 		spy('../../arena_spotlight', 'runSpotlight', {});
 		spy('../../invite_rewards', 'runInviteRewards', { ok: true, rounds: 0 });
 		spy('../../spotlight_star', 'runSpotlightStar', { ok: true, granted: 0 });
+		spy('../../mail', 'sendPlainMail'); // the resolve tick's alert: no real mail server
 		jest.spyOn(require('../../ad_reward'), 'handleCallback').mockImplementation(async (dbArg, q, opts) => { seen.handleCallback = opts; return { status: 200, body: 'ok' }; });
 		const express = require('express');
 		const listen = express.application.listen;

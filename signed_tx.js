@@ -13,6 +13,8 @@
  *   Gadget transactions are exempt (KEY_ROTATION_EXEMPT).
  */
 
+const dhive = require('@hiveio/dhive');
+
 const SIGNED_TX_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 // Gadget buys, activations and deactivations act only on the signer's own AFIT and gadgets,
@@ -96,8 +98,50 @@ async function signedAfterKeyChange(db, tx, now = Date.now) {
 	return true;
 }
 
+// Whether the signing keys meet one of the account's authority levels through its key_auths.
+function satisfiedBy(account, levels, signingKeys) {
+	return levels.some((level) => {
+		const authority = account[level];
+		if (!authority || !Array.isArray(authority.key_auths)) return false;
+		const weight = authority.key_auths.reduce((sum, [key, w]) => sum + (signingKeys.has(key) ? Number(w) : 0), 0);
+		return weight > 0 && weight >= Number(authority.weight_threshold);
+	});
+}
+
+/**
+ * A transaction's custom_json operations must be signed with the own keys of every account
+ * they name. As on chain, the active or owner key may stand in for the posting key. Other
+ * operations are not checked here.
+ * @param {object} tx  the full transaction with its signatures
+ * @param {(names: string[]) => Promise<object[]>} getAccounts  the accounts from the chain
+ * @returns {Promise<boolean>}  rejects when the accounts cannot be read: retry, decide nothing
+ */
+async function signedWithOwnKeys(tx, getAccounts) {
+	const posting = new Set(), active = new Set();
+	for (const [type, op] of tx.operations) {
+		if (type !== 'custom_json') continue;
+		for (const name of op.required_posting_auths || []) posting.add(name);
+		for (const name of op.required_auths || []) active.add(name);
+	}
+	const names = [...new Set([...posting, ...active])];
+	if (!names.length) return true;
+	let signingKeys;
+	try {
+		const { ref_block_num, ref_block_prefix, expiration, operations, extensions } = tx;
+		// the default chain id is Hive's
+		const digest = dhive.cryptoUtils.transactionDigest({ ref_block_num, ref_block_prefix, expiration, operations, extensions });
+		signingKeys = new Set(tx.signatures.map((s) => dhive.Signature.fromString(s).recover(digest).toString()));
+	} catch (err) {
+		return false;
+	}
+	const accounts = new Map((await getAccounts(names)).map((a) => [a.name, a]));
+	if (names.some((name) => !accounts.has(name))) throw new Error('account lookup incomplete');
+	return [...posting].every((name) => satisfiedBy(accounts.get(name), ['posting', 'active', 'owner'], signingKeys))
+		&& [...active].every((name) => satisfiedBy(accounts.get(name), ['active', 'owner'], signingKeys));
+}
+
 function normalizeAccountName(name) {
 	return String(name == null ? '' : name).replace(/^@/, '').trim().toLowerCase();
 }
 
-module.exports = { claimVerifiedTx, claimableTxFilter, normalizeAccountName, txSigners, signedAfterKeyChange, SIGNED_TX_MAX_AGE_MS };
+module.exports = { claimVerifiedTx, claimableTxFilter, normalizeAccountName, txSigners, signedAfterKeyChange, signedWithOwnKeys, SIGNED_TX_MAX_AGE_MS };

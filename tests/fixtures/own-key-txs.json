@@ -1,0 +1,62 @@
+{
+ "own": {
+  "tx": {
+   "ref_block_num": 50869,
+   "ref_block_prefix": 895525281,
+   "extensions": [],
+   "expiration": "2027-01-01T13:36:09",
+   "operations": [
+    [
+     "custom_json",
+     {
+      "id": "actifit_arena",
+      "json": "{\"op\":\"challenge_create\",\"v\":1,\"id\":\"def_daily_focus@2027-01-01\",\"type\":\"daily_focus\",\"origin_tier\":\"official\",\"title\":\"Daily Focus Goal\",\"visibility\":\"public\",\"community\":null,\"participants_kind\":\"user\",\"window\":{\"start\":\"2027-01-01T13:06:26.509Z\",\"end\":\"2027-01-02T13:06:26.509Z\",\"tz\":\"UTC\"},\"entry\":{\"mode\":\"free\"},\"scoring\":{\"metric\":\"goal_hit\",\"rule\":\"threshold\",\"threshold\":5000},\"rewards\":null,\"parent_id\":\"def_daily_focus\",\"tagline\":\"Hit your daily step goal and keep your streak alive.\",\"how_it_works\":\"Reach the daily target to clear the challenge. It resets every day, so consistency is everything.\",\"prize_summary\":\"Collect AFIT for every day you reach your goal.\",\"recurrence\":\"Daily\",\"art\":\"daily-focus\"}",
+      "required_auths": [],
+      "required_posting_auths": [
+       "actifit"
+      ]
+     }
+    ]
+   ],
+   "signatures": [
+    "1f673c383f187eed7f5c41613d25b6cf0a6bb8018fb806fc76f31182bf72fa2ed82787c5743d43be7382c54b54d34e58b4fa8187bd7453b3b84d792a962dd95ac6"
+   ],
+   "transaction_id": "484ed6119e05ccac631654dadf55da808fc29314",
+   "block_num": 113034934,
+   "transaction_num": 5
+  },
+  "account": {
+   "name": "actifit",
+   "posting": {
+    "weight_threshold": 1,
+    "account_auths": [],
+    "key_auths": [
+     [
+      "STM681mj7t76AU2VPgRioyy4xUn4ncS2Fp4h6CoLb8KNgJpF6EJmA",
+      1
+     ]
+    ]
+   },
+   "active": {
+    "weight_threshold": 1,
+    "account_auths": [],
+    "key_auths": [
+     [
+      "STM7mVQojvtKBZGcb72V2ajCwmfANg1CskEaQLQXiGERTCW8X6i8k",
+      1
+     ]
+    ]
+   },
+   "owner": {
+    "weight_threshold": 1,
+    "account_auths": [],
+    "key_auths": [
+     [
+      "STM5guZHyYFfwhZ331UTWhMDCTm7RyQzrMewzrY6cbUbQcGpBodwd",
+      1
+     ]
+    ]
+   }
+  }
+ }
+}
