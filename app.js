@@ -373,6 +373,9 @@ function onDbConnected (client) {
 	        // Same posting-key rotation rule as the HTTP routes: ops signed by a flagged
 	        // account (or before a cleared account's key change) are held, not indexed.
 	        keyRotationCheck: keyRotationTracker.checkChainOp,
+	        // Ops must be signed with the account's own keys.
+	        signedWithOwnKeys: signedTx.signedWithOwnKeys,
+	        getAccounts: utils.getHiveAccounts,
 	        // JoinChallenge CAPI event for consented campaign accounts (fire and forget)
 	        onJoined: (ev) => promoJoinConversions(ev),
 	        // Age assurance (18+): join, checkin and challenge_create from a flagged signer are refused,
