@@ -9,7 +9,7 @@
     "@hiveio/dhive": "^1.2.0",
     "@hiveio/hive-js": ">=2.0.4",
     "admob-rewarded-ads-ssv": "^1.0.1",
-    "axios": "^1.12.1",
+    "axios": "^1.20.0",
     "cheerio": "^1.0.0",
     "dayjs": "^1.11.0",
     "dblurt": "^0.1.2",
@@ -21,7 +21,7 @@
     "firebase-admin": "^13.10.0",
     "jsonwebtoken": "^9.0.0",
     "lodash": "^4.18.0",
-    "moment": "^2.29.4",
+    "moment": "^2.31.0",
     "mongodb": "^5.9.2",
     "node-schedule": "^1.3.0",
     "nodemailer": "^8.0.5",
@@ -58,6 +58,6 @@
   "author": "cryptouru",
   "license": "MIT",
   "overrides": {
-    "ws": "^8.20.0"
+    "ws": "^8.23.1"
   }
 }
