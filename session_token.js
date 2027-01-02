@@ -21,4 +21,27 @@ function sessionFilter(user, token) {
 	return { user: String(user), $or: [{ token_hash: hashToken(t) }, { token: t }] };
 }
 
-module.exports = { hashToken, sessionFilter };
+// Sessions stay 12 hours after the login; with "keep me logged in" the row stays until the next
+// login, and the token itself ends after 24 hours.
+const KEEP_LOGGED_IN = [true, 'true']; // rows from before store what the client sent
+const KEEP_MS = 12 * 60 * 60 * 1000;
+
+/** Moves old sessions to the history, without keys or tokens. Answers how many. */
+async function cleanOldSessions(db, now = Date.now()) {
+	const old = { lastlogin: { $lt: new Date(now - KEEP_MS) }, keeploggedin: { $nin: KEEP_LOGGED_IN } };
+	const rows = await db.collection('user_login_token').find(old).toArray();
+	if (!rows.length) return 0;
+	const ids = rows.map((r) => r._id);
+	for (const row of rows) {
+		delete row._id; // a login reuses its row, so the same one can come here again
+		delete row.ppkey;
+		delete row.token;
+		delete row.token_hash;
+	}
+	await db.collection('user_login_history').insertMany(rows);
+	// only the rows just moved, and not one that logged in again meanwhile
+	const gone = await db.collection('user_login_token').deleteMany({ _id: { $in: ids }, ...old });
+	return gone.deletedCount;
+}
+
+module.exports = { hashToken, sessionFilter, cleanOldSessions, KEEP_LOGGED_IN };
