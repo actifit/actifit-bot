@@ -2104,6 +2104,7 @@ paths:
         '400': { description: 'Authentication failed! Please check the request.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '403': { description: 'Incorrect username or ppkey.', content: { 'application/json': { schema: { $ref: '#/components/schemas/AccessDeniedResponse' } } } }
         '500': { description: 'Internal server error.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '503': { description: 'The account could not be checked right now. Try again shortly.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
 
   /user/{user}:
     get:
@@ -3122,8 +3123,8 @@ paths:
         - in: query
           name: specPass
           schema: { type: 'string', example: 'your_secret_pass' }
-          required: true
-          description: Special password for access.
+          required: false
+          description: Special password for access. Preferably sent in the x-spec-pass header instead.
         - in: query
           name: user
           schema: { type: 'string', example: 'actifit-user' }
@@ -3139,6 +3140,11 @@ paths:
           schema: { type: 'string', enum: ['1'] }
           required: false
           description: 'Ops claw-back override: 1 deducts the amount even if the balance goes negative (the ledger row is marked forced). Without it, a balance that does not cover the amount is refused.'
+        - in: query
+          name: ref
+          schema: { type: 'string', pattern: '^[\w.:-]{1,64}$' }
+          required: false
+          description: The operator's own reference. The same amount is taken back once; a new ref allows a further one.
       responses:
         '200':
           description: AFIT purchase cancellation and refund processed.
@@ -3157,8 +3163,8 @@ paths:
         - in: query
           name: specPass
           schema: { type: 'string', example: 'your_secret_pass' }
-          required: true
-          description: Special password for access.
+          required: false
+          description: Special password for access. Preferably sent in the x-spec-pass header instead.
         - in: query
           name: user
           schema: { type: 'string', example: 'actifit-user' }
@@ -3174,6 +3180,16 @@ paths:
           schema: { type: 'number', format: 'float', example: 500.0 }
           required: true
           description: The amount of AFIT to refund (credit).
+        - in: query
+          name: trx_id
+          schema: { type: 'string', example: '651a9e8f1d2e3f4a5b6c7d8e' }
+          required: false
+          description: The ID of the product order. Needed when the user has more than one order of the product. An order is refunded once without ref.
+        - in: query
+          name: ref
+          schema: { type: 'string', pattern: '^[\w.:-]{1,64}$' }
+          required: false
+          description: The operator's own reference, needed for a further refund of a product (for example the rest of an order refunded in part). Each ref pays once per product, and all refunds of an order together are at most what it paid. Refunds not tied to the order (made before 0.3.56, or while the order was not on record) are not counted in that limit.
       responses:
         '200':
           description: Product purchase refunded successfully.
@@ -3192,8 +3208,8 @@ paths:
         - in: query
           name: specPass
           schema: { type: 'string', example: 'your_secret_pass' }
-          required: true
-          description: Special password for access.
+          required: false
+          description: Special password for access. Preferably sent in the x-spec-pass header instead.
         - in: query
           name: user
           schema: { type: 'string', example: 'actifit-user' }

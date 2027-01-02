@@ -7,6 +7,7 @@ const loginChallenge = require('./login_challenge');
 const modActions = require('./mod_actions');
 const { createFetchUserDataHandler } = require('./fetch_user_data');
 const sessionToken = require('./session_token');
+const sessionCount = require('./session_count');
 // Atomic off-chain AFIT balance writes + the shared per-user AFIT lock (load-time safe).
 const afitBalance = require('./afit_balance');
 const adReward = require('./ad_reward');
@@ -471,33 +472,17 @@ if (process.env.NODE_ENV !== 'test') {
     //only run cleanup on secondary thread to avoid duplication of effort and collision
     if (process.env.BOT_THREAD == 'SECOND_API'){
       disableUserLogin();
-      start3SpeakLinker();
+      link3SpeakUploads();
     }
   });
 }
 
 // Links uploaded videos to their report posts on 3Speak (mandatory, or the video never
 // shows in 3Speak's feeds). SECOND_API only, so each video is linked once.
-function start3SpeakLinker(){
-	if (!config.threespeak_embed_api_key) return;
-	let running = false;
-	const run = async () => {
-		if (running) return;
-		running = true;
-		try {
-			const out = await threespeakUpload.linkPendingUploads(db, {
-				apiKey: config.threespeak_embed_api_key,
-				getContent: (author, permlink) => utils.hive.api.getContentAsync(author, permlink),
-			});
-			if (out.linked || out.failed) console.log('3speak linker: ' + JSON.stringify(out));
-		} catch (err) {
-			console.log('3speak linker: ' + err.message);
-		} finally {
-			running = false;
-		}
-	};
-	setInterval(run, 5 * 60000);
-}
+const link3SpeakUploads = threespeakUpload.createLinker(() => threespeakUpload.linkPendingUploads(db, {
+	apiKey: config.threespeak_embed_api_key,
+	getContent: (author, permlink) => utils.hive.api.getContentAsync(author, permlink),
+}));
 
 ////CORS IS NOW HANDLED AT LEVEL OF NGINX
 //allows setting acceptable origins to be included across all function calls
@@ -631,6 +616,15 @@ let checkHdrs = (req, res, next) => {
 		});
 	  }
 };	
+
+// How many gadget and friend confirm calls come with a login (session_count.js). Counts only.
+const sessionCounter = sessionCount.createSessionCounter({
+	userOf: (token) => { try { return jwt.verify(token, config.secret).username || null; } catch (_) { return null; } },
+	hasSession: async (user, token) => !!(await db.collection('user_login_token').findOne(sessionToken.sessionFilter(user, token), { projection: { _id: 1 }, maxTimeMS: 5000 })),
+	log: (m) => console.log(m),
+});
+app.use(sessionCounter.middleware);
+setInterval(sessionCounter.flush, 10 * 60 * 1000);
 
 // Posting-key rotation notice and gate for flagged accounts (see key_rotation.js).
 const keyRotationTracker = keyRotation.createTracker({
@@ -1809,26 +1803,8 @@ loadAccountData();
 
 async function disableUserLogin(){
 	console.log('check outdated logins');
-	let db_col = db.collection('user_login_token');
-	let db_hist_col = db.collection('user_login_history');
-	let dateTarget = new Date();
-	//allow logins to remain valid for 12 hours
-	dateTarget.setHours(dateTarget.getHours()-12);
-	console.log(dateTarget);
-	//find existing login entry in DB to move to history and then remove .. only if user wants to get logged out
-	let items_to_move = await db_col.find({lastlogin: {$lt: dateTarget }, keeploggedin: {$ne: true}}).toArray();
-	if (Array.isArray(items_to_move) && items_to_move.length > 0){
-		console.log('moving and deleting '+ items_to_move.length + ' old logins');
-		//cleanup data to prevent keeping keys
-		items_to_move.forEach(function(ent){ delete ent.ppkey; delete ent.token; delete ent.token_hash });
-		
-		await db_hist_col.insertMany(items_to_move);
-		let result = await db_col.deleteMany({lastlogin: {$lt: dateTarget }});
-	}else{
-		console.log('noting to clean');
-	}
-	
-	//console.log(result);
+	const removed = await sessionToken.cleanOldSessions(db);
+	console.log(removed ? 'moved ' + removed + ' old logins' : 'noting to clean');
 }
 
 let exchangeAfitPrice = {};
@@ -2993,7 +2969,7 @@ app.get('/notificationTypes/', async function (req, res) {
 
 const loginRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
 // the specPass admin routes share one count
-const adminPassRateLimit = wrongSecretLimit((req) => req.query.specPass, () => config.specPass);
+const adminPassRateLimit = wrongSecretLimit((req) => specPassProvided(req), () => config.specPass);
 const modActionRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
 // moderator actions: one action uses two requests (challenge + signed approval)
 const modSignedRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 40, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey });
@@ -3041,9 +3017,8 @@ async function completeLogin(req, res, username, account, loginsrc) {
 	user_tkn.lastlogin = new Date();
 
 	// Keep record free from deletion on cleanup
-	if (req.body && req.body.keeploggedin) {
-		user_tkn.keeploggedin = req.body.keeploggedin;
-	}
+	// (iOS sends the text 'true'); a login without it ends the earlier choice
+	user_tkn.keeploggedin = sessionToken.KEEP_LOGGED_IN.includes(req.body && req.body.keeploggedin);
 
 	// Keep record of login source
 	if (loginsrc) {
@@ -3168,6 +3143,9 @@ app.post('/loginAuth', loginRateLimit, async function (req, res) {
 						console.error('loginAuth error:', err && err.message ? err.message : err);
 						if (!res.headersSent) return res.status(500).json({ success: false, message: 'Database error' });
 					}
+				  } else if (isValidUser.node_error){
+					// the account could not be read, so nothing is known about the key
+					res.status(503).send({ success: false, message: 'Please try again shortly' });
 				  } else {
 					res.status(403).send({
 					  success: false,
@@ -3979,6 +3957,7 @@ app.get('/markRead/:notif_id', checkHdrs, async function (req, res) {
 	try {
 		notif_to_update = {
 			_id: new ObjectId(req.params.notif_id),
+			user: req.user._id,
 		};
 	} catch (e) {
 		res.send({status: 'error'});
@@ -3986,6 +3965,7 @@ app.get('/markRead/:notif_id', checkHdrs, async function (req, res) {
 	}
 	try{
 		let transaction = await db.collection('notifications').updateOne(notif_to_update, { $set: {status: 'read'} } );
+		if (transaction.matchedCount === 0) return res.send({status: 'error'});
 		console.log('success updating notification status');
 		res.send({status: 'success'});
 	}catch(err){
@@ -4000,6 +3980,7 @@ app.get('/markUnread/:notif_id', checkHdrs, async function (req, res) {
 	try {
 		notif_to_update = {
 			_id: new ObjectId(req.params.notif_id),
+			user: req.user._id,
 		};
 	} catch (e) {
 		res.send({status: 'error'});
@@ -4007,6 +3988,7 @@ app.get('/markUnread/:notif_id', checkHdrs, async function (req, res) {
 	}
 	try{
 		let transaction = await db.collection('notifications').updateOne(notif_to_update, { $set: {status: 'unread'} } );
+		if (transaction.matchedCount === 0) return res.send({status: 'error'});
 		console.log('success updating notification status');
 		res.send({status: 'success'});
 	}catch(err){
@@ -4034,8 +4016,49 @@ app.get('/markAllRead/', checkHdrs, async function (req, res) {
 });
 
 
+const ADMIN_REF = /^[\w.:-]{1,64}$/;
+// The specPass of an admin route, from the `x-spec-pass` header (an address ends up in logs)
+// or, for the existing callers, the query parameter.
+const specPassProvided = (req) => req.headers['x-spec-pass'] || req.query.specPass;
+
+// What a product refund is for, so that a repeat is never paid: the order (`trx_id`, or the only
+// order of that product), or else the product itself. Any earlier refund of the product stops a
+// further one, whatever it was for, unless `trx_id` names another order or the operator gives a
+// `ref` not used before. All refunds of one order together are at most what it paid (an order
+// without a usable afit_paid has no such limit; refunds not tied to the order, such as those
+// from before refund_key, are not counted). Call it under the user's AFIT lock.
+// Answers {key} or {error}.
+async function productRefundKey(user, product, amount, query) {
+	const ref = query.ref;
+	if (ref !== undefined && !(typeof ref === 'string' && ADMIN_REF.test(ref))) return { error: 'Invalid ref' };
+	const filter = { user: user, gadget: product._id };
+	if (query.trx_id !== undefined) {
+		if (!ObjectId.isValid(query.trx_id)) return { error: 'Invalid transaction ID format' };
+		filter._id = new ObjectId(query.trx_id);
+	}
+	const orders = await db.collection('products_bought').find(filter).limit(2).toArray();
+	if (query.trx_id !== undefined && !orders.length) return { error: 'Transaction not found' };
+	if (orders.length > 1) return { error: 'More than one order of this product: add trx_id' };
+	const base = orders.length ? 'order:' + orders[0]._id : 'product:' + product._id;
+	const ofOrder = (row) => String(row.refund_key).split(':').slice(0, 2).join(':') === base;
+	// refunds made before refund_key existed have none; the product id may be in any letter case
+	const earlier = (await db.collection('token_transactions').find({ user: user, reward_activity: 'Refund Product' }).toArray())
+		.filter((row) => String(row.product_id).toLowerCase() === String(product._id));
+	if (ref !== undefined) {
+		if (earlier.some((row) => row.ref === ref)) return { error: 'This ref was already used for this product. Use a new ref' };
+	} else if (orders.length && earlier.some(ofOrder)) {
+		return { error: 'Already refunded. For a further refund that is really meant, add a new ref' };
+	} else if (earlier.some((row) => query.trx_id === undefined || !String(row.refund_key).startsWith('order:'))) {
+		return { error: 'An earlier refund of this product is on record. Check it first; to refund anyway, add a new ref' };
+	}
+	const paid = orders.length ? afitBalance.positiveAmount(orders[0].afit_paid) : null;
+	const refunded = earlier.filter(ofOrder).reduce((sum, row) => sum + (afitBalance.finiteAmount(row.token_count) || 0), 0);
+	if (paid !== null && refunded + amount > paid + 1e-6) return { error: 'More than the order paid: ' + paid + ' AFIT, refunded so far ' + refunded };
+	return { key: base + (ref === undefined ? '' : ':' + ref) };
+}
+
 app.get('/cancelAFITBuy', adminPassRateLimit, async function(req, res){
-	if (!adminSecretOk(req.query.specPass, config.specPass)){
+	if (!adminSecretOk(specPassProvided(req), config.specPass)){
 		res.send({error:'error'});
 		return;
 	}
@@ -4045,6 +4068,15 @@ app.get('/cancelAFITBuy', adminPassRateLimit, async function(req, res){
 		res.send({'error': 'invalid user or AFIT amount'});
 		return;
 	}
+
+	// the same amount is taken back from an account once; `ref` is the operator's own reference
+	// for a further one that really is meant
+	const ref = req.query.ref;
+	if (ref !== undefined && !(typeof ref === 'string' && ADMIN_REF.test(ref))){
+		res.send({'error': 'Invalid ref'});
+		return;
+	}
+	const earlier = { user: user, reward_activity: 'AFIT Buy Cancellation', ...(ref !== undefined ? { ref: ref } : { token_count: -afit_amnt_refund }) };
 
 	//perform transaction
 	let recordTrans = {
@@ -4059,9 +4091,13 @@ app.get('/cancelAFITBuy', adminPassRateLimit, async function(req, res){
 	// ops claw-back: it takes the amount even if the balance goes negative.
 	const force = req.query.force === '1';
 	if (force) recordTrans.forced = true;
+	if (ref !== undefined) recordTrans.ref = ref;
 	let debit;
 	try {
-		debit = await withAfitLock(user, () => afitBalance.debitAfit(db, user, afit_amnt_refund, { ledgerRow: recordTrans, allowNegative: force, context: 'cancel-afit-buy' }));
+		debit = await withAfitLock(user, async () => {
+			if (await db.collection('token_transactions').findOne(earlier)) return { ok: false, reason: 'already_done' };
+			return afitBalance.debitAfit(db, user, afit_amnt_refund, { ledgerRow: recordTrans, allowNegative: force, context: 'cancel-afit-buy' });
+		});
 	} catch (err) {
 		console.log('cancelAFITBuy failed for ' + user + ' - ' + (err && err.message));
 		res.send({'error': 'Error performing buy action. DB storing issue'});
@@ -4070,6 +4106,10 @@ app.get('/cancelAFITBuy', adminPassRateLimit, async function(req, res){
 	if (debit.busy || !debit.value.ok){
 		const reason = debit.busy ? 'busy' : debit.value.reason;
 		console.log('cancelAFITBuy: not applied for ' + user + ' - ' + reason);
+		if (reason === 'already_done'){
+			res.send({'error': ref !== undefined ? 'This ref was already used for this account' : 'This amount was already taken back from this account. To take it again, add a new ref'});
+			return;
+		}
 		res.send({'error': reason === 'insufficient_funds' ? 'Account does not have enough AFIT funds' : 'Error performing buy action. DB storing issue'});
 		return;
 	}
@@ -4083,7 +4123,7 @@ app.get('/cancelAFITBuy', adminPassRateLimit, async function(req, res){
 });
 
 app.get('/refundPurchase', adminPassRateLimit, async function(req, res){
-	if (!adminSecretOk(req.query.specPass, config.specPass)){
+	if (!adminSecretOk(specPassProvided(req), config.specPass)){
 		res.send({error:'error'});
 		return;
 	}
@@ -4103,7 +4143,7 @@ app.get('/refundPurchase', adminPassRateLimit, async function(req, res){
 	//perform transaction
 	let recordTrans = {
 		reward_activity: 'Refund Product',
-		product_id: product_id,
+		product_id: String(product._id), // productRefundKey looks earlier refunds up by it
 		product_name: product.name,
 		buyer: user,
 		seller: 'actifit',
@@ -4113,13 +4153,20 @@ app.get('/refundPurchase', adminPassRateLimit, async function(req, res){
 	// ledger row first, then an atomic $inc of the cached balance (afit_balance.creditAfit)
 	let credit;
 	try {
-		credit = await withAfitLock(user, () => afitBalance.creditAfit(db, user, afit_amnt_refund, recordTrans, { context: 'refund-purchase' }));
+		credit = await withAfitLock(user, async () => {
+			const refund = await productRefundKey(user, product, afit_amnt_refund, req.query);
+			if (refund.error) return { ok: false, reason: 'refused', message: refund.error };
+			recordTrans.refund_key = refund.key;
+			if (req.query.ref !== undefined) recordTrans.ref = req.query.ref;
+			return afitBalance.creditAfit(db, user, afit_amnt_refund, recordTrans, { dedupe: { user: user, refund_key: refund.key }, context: 'refund-purchase' });
+		});
 	} catch (err) {
 		credit = { value: { ok: false, reason: err && err.message } };
 	}
 	if (credit.busy || !credit.value.ok){
 		console.log('refundPurchase: not applied for ' + user + ' - ' + (credit.busy ? 'busy' : credit.value.reason));
-		res.send({'error': 'Error performing buy action. DB storing issue'});
+		const value = credit.value || {};
+		res.send({'error': value.duplicate ? 'Already refunded' : value.message || 'Error performing buy action. DB storing issue'});
 		return;
 	}
 	console.log('new_token_count:' + credit.value.balance);
@@ -4133,7 +4180,7 @@ app.get('/refundPurchase', adminPassRateLimit, async function(req, res){
 
 
 app.get('/updateProdStatus', adminPassRateLimit, async function(req, res){
-	if (!adminSecretOk(req.query.specPass, config.specPass) || !req.query.user || !req.query.status || !req.query.trx_id){
+	if (!adminSecretOk(specPassProvided(req), config.specPass) || !req.query.user || !req.query.status || !req.query.trx_id){
 		res.send({error:'error'});
 		return;
 	}

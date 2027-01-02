@@ -16,7 +16,8 @@
  *
  *   debitAfit  - take the AFIT first with ONE conditional $inc that only matches while
  *                the stored balance still covers it, then write the ledger row. If the
- *                ledger write fails the AFIT is given back.
+ *                ledger write fails the AFIT is given back, once it is certain that the row is
+ *                not and will not be there.
  *   creditAfit - write the ledger row first (optionally de-duplicated by a key, so a
  *                repeated call credits once), then $inc the cached balance.
  *
@@ -31,6 +32,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { ObjectId } = require('mongodb');
 
 const LEDGER = 'token_transactions';
 const BALANCES = 'user_tokens';
@@ -116,7 +118,8 @@ async function restoreAfit(db, user, amount, context) {
  *                                      exist; minBalance is ignored)
  * @param {string} [opts.context]       label for log lines
  * @returns {Promise<{ok:true, amount, balance, ledgerId}|{ok:false, reason, error?}>}
- *          reason: 'invalid_amount' | 'insufficient_funds' | 'ledger_failed'
+ *          reason: 'invalid_amount' | 'insufficient_funds' | 'ledger_failed' (unconfirmed: true
+ *          when the row may exist: the AFIT is then not given back, and the daily rebuild settles it)
  */
 async function debitAfit(db, user, amount, opts = {}) {
 	const amt = positiveAmount(amount);
@@ -134,10 +137,21 @@ async function debitAfit(db, user, amount, opts = {}) {
 	if (opts.ledgerRow) {
 		const row = Object.assign({}, opts.ledgerRow, { user, token_count: -amt });
 		if (!row.date) row.date = new Date();
+		// its _id is set here, so the row can be looked for when its insert fails without a clear answer
+		if (!row._id) row._id = new ObjectId();
 		try {
-			const r = await db.collection(LEDGER).insertOne(row);
-			ledgerId = r && r.insertedId;
+			await db.collection(LEDGER).insertOne(row);
+			ledgerId = row._id;
 		} catch (err) {
+			// a failed insert may still have been written, or arrive later: an empty row under its
+			// _id replaces it or refuses it. Without that certainty the AFIT is not given back: the
+			// rebuild would charge it again if the row is there, and restores it if it is not
+			try {
+				await db.collection(LEDGER).replaceOne({ _id: row._id }, { debit_cancelled_at: new Date() }, { upsert: true });
+			} catch (err2) {
+				logLoud('DEBIT NOT CONFIRMED (manual check needed) for ' + user + ' ' + amt + ' AFIT, token_transactions _id ' + row._id + (opts.context ? ' [' + opts.context + ']' : '') + ' - ' + (err2 && err2.message));
+				return { ok: false, reason: 'ledger_failed', unconfirmed: true, error: err };
+			}
 			logLoud('debit ledger write failed for ' + user + ' ' + amt + ' AFIT' + (opts.context ? ' [' + opts.context + ']' : '') + ' - ' + (err && err.message) + '; giving the AFIT back');
 			await restoreAfit(db, user, amt, opts.context);
 			return { ok: false, reason: 'ledger_failed', error: err };

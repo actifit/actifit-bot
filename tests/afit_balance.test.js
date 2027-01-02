@@ -244,11 +244,50 @@ const MONGO_URI = process.env.MONGO_TEST_URI;
 		expect(await rows({})).toHaveLength(0);
 	});
 
+	// insert: what happens to the row before the failed answer; cancelFails: the empty row cannot be written
+	const ledgerFails = ({ written = false, cancelFails = false } = {}) => ({
+		collection: (name) => {
+			const col = db.collection(name);
+			if (name !== 'token_transactions') return col;
+			return {
+				insertOne: async (row) => { if (written) await col.insertOne(row); throw new Error('no answer'); },
+				replaceOne: (...a) => (cancelFails ? Promise.reject(new Error('db down')) : col.replaceOne(...a)),
+			};
+		},
+	});
+
+	test.each([[true], [false]])('a ledger insert without an answer (row written: %s) neither charges nor is found later', async (written) => {
+		await db.collection('user_tokens').insertOne({ _id: 'carol', user: 'carol', tokens: 100 });
+		const spy = jest.spyOn(console, 'log').mockImplementation(() => {});
+		const r = await afit.debitAfit(ledgerFails({ written }), 'carol', 40, { ledgerRow: { reward_activity: 'x' } });
+		spy.mockRestore();
+		expect(r).toMatchObject({ ok: false, reason: 'ledger_failed' });
+		expect(r.unconfirmed).toBeUndefined();
+		expect(await balance('carol')).toBe(100);
+		expect(await rows({ user: 'carol' })).toHaveLength(0);
+		// the empty row keeps the place, so a late insert is refused
+		const left = await rows({});
+		expect(left).toEqual([{ _id: expect.anything(), debit_cancelled_at: expect.any(Date) }]);
+		await expect(db.collection('token_transactions').insertOne({ _id: left[0]._id, user: 'carol', token_count: -40 })).rejects.toMatchObject({ code: 11000 });
+	});
+
+	test('when the row may exist the AFIT is not given back: the balance agrees with the ledger', async () => {
+		await db.collection('user_tokens').insertOne({ _id: 'carol', user: 'carol', tokens: 100 });
+		const spy = jest.spyOn(console, 'log').mockImplementation(() => {});
+		const r = await afit.debitAfit(ledgerFails({ written: true, cancelFails: true }), 'carol', 40, { ledgerRow: { reward_activity: 'x' } });
+		const said = spy.mock.calls.flat().join('\n');
+		spy.mockRestore();
+		expect(r).toMatchObject({ ok: false, reason: 'ledger_failed', unconfirmed: true });
+		expect(said).toMatch(/DEBIT NOT CONFIRMED/);
+		expect(await balance('carol')).toBe(60);
+		expect(await rows({ user: 'carol' })).toHaveLength(1);
+	});
+
 	test('the AFIT is given back when the ledger row cannot be written', async () => {
 		await db.collection('user_tokens').insertOne({ _id: 'carol', user: 'carol', tokens: 100 });
 		const broken = {
 			collection: (name) => name === 'token_transactions'
-				? { insertOne: () => Promise.reject(new Error('write failed')) }
+				? { insertOne: () => Promise.reject(new Error('write failed')), replaceOne: async () => ({}) }
 				: db.collection(name),
 		};
 		const spy = jest.spyOn(console, 'log').mockImplementation(() => {});

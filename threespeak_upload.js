@@ -191,7 +191,24 @@ function ensureUploadIndexes(db) {
 	}
 }
 
+/** `link` (linkPendingUploads) for a timer: one run at a time, results and errors only logged. */
+function createLinker(link) {
+	let running = false;
+	return async () => {
+		if (running) return;
+		running = true;
+		try {
+			const out = await link();
+			if (out.linked || out.failed) console.log('3speak linker: ' + JSON.stringify(out));
+		} catch (err) {
+			console.log('3speak linker: ' + (err && err.message));
+		} finally {
+			running = false;
+		}
+	};
+}
+
 module.exports = {
 	EMBED_BASE, FRONTEND_APP, DAILY_LIMIT, COLLECTION,
-	fetchToken, issueUploadToken, listUploads, linkToPost, linkPendingUploads, ensureUploadIndexes,
+	fetchToken, issueUploadToken, listUploads, linkToPost, linkPendingUploads, createLinker, ensureUploadIndexes,
 };
