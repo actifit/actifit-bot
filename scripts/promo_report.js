@@ -31,6 +31,8 @@ const campaign = arg('--campaign');
 		if (args.includes('--json')) { console.log(JSON.stringify(report, null, 2)); return; }
 		console.log('promo signups since ' + report.since + (campaign ? ' (campaign ' + campaign + ')' : ''));
 		console.table(report.rows);
+		console.log('where people stop (page visits per step, signup_steps.js)');
+		console.table(report.steps);
 		if (!report.clusters.length) { console.log('no suspicious clusters'); return; }
 		console.log('suspicious clusters:');
 		for (const c of report.clusters) {
