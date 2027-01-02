@@ -24,6 +24,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { stepsReport } = require('./signup_steps');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const META_GRAPH_VERSION = 'v24.0';
@@ -279,7 +280,8 @@ function findClusters(accounts) {
 
 /**
  * @returns {{since, rows: Array<{day, campaign, code, signups, arena_joiners, arena_joins, checkins}>,
- *   clusters: Array<{campaign, code, kind, group, accounts}>}}
+ *   clusters: Array<{campaign, code, kind, group, accounts}>,
+ *   steps: Array<{day, campaign, code, <step>: count}>}} steps: signup_steps.js, page visits
  */
 async function buildPromoReport(db, { days = 7, now = Date.now, campaign } = {}) {
 	const since = new Date(Math.floor(now() / DAY_MS) * DAY_MS - (days - 1) * DAY_MS);
@@ -325,7 +327,7 @@ async function buildPromoReport(db, { days = 7, now = Date.now, campaign } = {})
 		for (const cl of findClusters(accounts)) clusters.push(Object.assign({ campaign: camp, code }, cl));
 	}
 	const sorted = [...rows.values()].sort((a, b) => a.day.localeCompare(b.day) || a.campaign.localeCompare(b.campaign) || a.code.localeCompare(b.code));
-	return { since: since.toISOString(), rows: sorted, clusters };
+	return { since: since.toISOString(), rows: sorted, clusters, steps: await stepsReport(db, { since, campaign }) };
 }
 
 module.exports = {

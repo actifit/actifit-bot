@@ -8,6 +8,7 @@ const modActions = require('./mod_actions');
 const { createFetchUserDataHandler } = require('./fetch_user_data');
 const sessionToken = require('./session_token');
 const sessionCount = require('./session_count');
+const signupStepsLib = require('./signup_steps');
 // Atomic off-chain AFIT balance writes + the shared per-user AFIT lock (load-time safe).
 const afitBalance = require('./afit_balance');
 const adReward = require('./ad_reward');
@@ -322,6 +323,7 @@ function onDbConnected (client) {
 	    // the small request_locks collection. It checks the verified_tx unique index on
 	    // tx_id the same way. Never rejects; the .catch() is belt and braces.
 	    signupWithKeys.ensureSignupIndexes(db, (m) => utils.log(m, 'api')); // signup claims; async, never throws
+	    signupStepsLib.ensureStepIndexes(db, (m) => utils.log(m, 'api')); // campaign step counts; never throws
 	    earnedSignups.ensureEarnedSignupIndexes(db, (m) => utils.log(m, 'api')); // earned signup caps/codes; never throws
 	    afitBalance.ensureLedgerIndexes(db, (m) => { console.log(m); try { utils.log(m, 'api'); } catch (_) { /* logging must not throw */ } })
 	      .catch(() => { /* never rejects; see afit_balance.ensureLedgerIndexes */ });
@@ -8997,6 +8999,18 @@ signupWithKeys.registerSignupWithKeysRoutes(app, {
 	},
 }, { ipOf: clientIpKey,
 	offerLimiter: rateLimit({ windowMs: 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey }) });
+
+// Where people stop on a campaign link (signup_steps.js): anonymous daily counts, in /admin/promoReport.
+// Always the same empty answer: it tells nothing about a code, and the page doesn't wait for it.
+const signupSteps = signupStepsLib.createSignupSteps({ getDb: () => db });
+app.post('/app/signupStep', rateLimit({ windowMs: 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIpKey }), async function (req, res) {
+	try {
+		await signupSteps.count(req.body);
+	} catch (err) {
+		utils.log('signup step not counted: ' + (err && err.message), 'api');
+	}
+	res.status(204).end();
+});
 
 // Signup watcher (signup_watch.js): one email digest to report_emails for refunds owed,
 // rewards not recorded, unmatched payments, low claimed tokens and new signups.
