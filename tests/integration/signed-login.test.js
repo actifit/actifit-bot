@@ -102,10 +102,10 @@ const upd = (ts, keys, block) => [0, Object.assign({ timestamp: ts, op: ['accoun
 	test('/loginAuth and /loginVerify both issue working sessions; stored keys are dropped, other fields kept', async () => {
 		chain.alice = acct([OLD]);
 		await db.collection('user_login_token').insertOne({ user: 'alice', token: 'x', ppkey: 'old', keeploggedin: true, custom: 1 });
-		const r1 = await request(app).post('/loginAuth').send({ username: 'alice', ppkey: OLD.toString(), keeploggedin: 'yes', loginsource: 'web' });
+		const r1 = await request(app).post('/loginAuth').send({ username: 'alice', ppkey: OLD.toString(), keeploggedin: 'true', loginsource: 'web' });
 		expect(r1.status).toBe(200);
 		const row1 = await db.collection('user_login_token').findOne({ user: 'alice' });
-		expect(row1).toMatchObject({ token_hash: sha256(r1.body.token), keeploggedin: 'yes', loginsrc: 'web', custom: 1 });
+		expect(row1).toMatchObject({ token_hash: sha256(r1.body.token), keeploggedin: true, loginsrc: 'web', custom: 1 });
 		expect(row1.token).toBeUndefined(); // only the hash is stored
 		expect(row1.ppkey).toBeUndefined();
 

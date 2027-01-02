@@ -1014,6 +1014,117 @@ const pub = (k) => k.createPublic().toString();
 			expect((await request(app).get('/cancelAFITBuy?specPass=nope&user=alice&afit=1').set('X-Forwarded-For', ip())).body).toEqual({ error: 'error' });
 		});
 
+		describe('/refundPurchase', () => {
+			let p, q;
+			const ok = { status: 'success' };
+			const EARLIER = /^An earlier refund/; const ALREADY = /^Already refunded/; const USED = /^This ref was already used for this product/; const TOO_MUCH = /^More than the order paid/;
+			const order = async (afit_paid) => { const _id = new ObjectId(); await db.collection('products_bought').insertOne({ _id, user: 'alice', gadget: p._id, ...(afit_paid === undefined ? {} : { afit_paid }) }); return _id; };
+			beforeEach(async () => {
+				p = { _id: new ObjectId(), name: 'Shirt', type: 'real' };
+				await db.collection('products').insertOne(p);
+				await setBal('alice', 0);
+				q = (extra) => request(app).get('/refundPurchase?user=alice&product_id=' + p._id + extra).set('x-spec-pass', 'test-spec-pass').set('X-Forwarded-For', ip()).then((r) => r.body);
+			});
+			afterEach(async () => {
+				const rows = await ledger({ user: 'alice', reward_activity: 'Refund Product', product_name: 'Shirt' });
+				expect(await bal('alice')).toBe(rows.reduce((a, r) => a + r.token_count, 0));
+				await db.collection('token_transactions').deleteMany({ user: 'alice' });
+			});
+
+			test('no order on record: once, also when sent together; a new ref pays once more', async () => {
+				const many = await Promise.all([1, 2, 3, 4].map(() => q('&afit_paid=10')));
+				expect(many.filter((r) => r.status === 'success')).toHaveLength(1);
+				expect((await q('&afit_paid=10')).error).toMatch(EARLIER);
+				expect(await q('&afit_paid=10&ref=x')).toEqual(ok);
+				expect((await q('&afit_paid=10&ref=x')).error).toMatch(USED);
+				expect(await q('&afit_paid=10&ref=$bad')).toEqual({ error: 'Invalid ref' });
+				expect(await bal('alice')).toBe(20);
+			});
+
+			test('a repeat is not paid when what is on record changed in between', async () => {
+				// first with a ref, then without
+				expect(await q('&afit_paid=10&ref=x')).toEqual(ok);
+				expect((await q('&afit_paid=10')).error).toMatch(EARLIER);
+				// the order row is added by hand afterwards
+				const o = await order(30);
+				expect((await q('&afit_paid=10')).error).toMatch(EARLIER);
+				expect((await q('&afit_paid=10&trx_id=' + o)).error).toMatch(EARLIER);
+				expect((await q('&afit_paid=10&ref=x')).error).toMatch(USED);
+				// refunded as an order, then its row is removed
+				expect(await q('&afit_paid=10&ref=y')).toEqual(ok);
+				await db.collection('products_bought').deleteOne({ _id: o });
+				expect((await q('&afit_paid=10')).error).toMatch(EARLIER);
+				expect((await q('&afit_paid=10&ref=y')).error).toMatch(USED);
+				expect(await bal('alice')).toBe(20);
+			});
+
+			test('two orders: each once by trx_id; a removed one does not open the other unasked', async () => {
+				const o1 = await order(30); const o2 = await order(30);
+				expect(await q('&afit_paid=30')).toEqual({ error: 'More than one order of this product: add trx_id' });
+				expect(await q('&afit_paid=30&trx_id=' + o1)).toEqual(ok);
+				expect((await q('&afit_paid=30&trx_id=' + o1)).error).toMatch(ALREADY);
+				await db.collection('products_bought').deleteOne({ _id: o1 });
+				expect((await q('&afit_paid=30')).error).toMatch(EARLIER);
+				expect(await q('&afit_paid=30&trx_id=' + o2)).toEqual(ok);
+				expect((await q('&afit_paid=30&trx_id=' + o2)).error).toMatch(ALREADY);
+				expect(await q('&afit_paid=30&trx_id=' + new ObjectId())).toEqual({ error: 'Transaction not found' });
+				expect(await q('&afit_paid=30&trx_id=zz')).toEqual({ error: 'Invalid transaction ID format' });
+				expect(await bal('alice')).toBe(60);
+			});
+
+			test('a refund in parts needs a ref for each further part and never passes what was paid', async () => {
+				await order(30);
+				expect((await q('&afit_paid=31')).error).toMatch(TOO_MUCH);
+				expect(await q('&afit_paid=10')).toEqual(ok);
+				expect((await q('&afit_paid=20')).error).toMatch(ALREADY);
+				expect((await q('&afit_paid=20.5&ref=rest')).error).toMatch(TOO_MUCH);
+				const many = await Promise.all(['a', 'b', 'c'].map((r) => q('&afit_paid=20&ref=' + r)));
+				expect(many.filter((r) => r.status === 'success')).toHaveLength(1);
+				expect((await q('&afit_paid=1&ref=more')).error).toMatch(TOO_MUCH);
+				expect(await bal('alice')).toBe(30);
+			});
+
+			test('the product id is recorded as text however it was sent, so the checks still find the refund', async () => {
+				await order(100);
+				const nested = (extra) => request(app).get('/refundPurchase?user=alice&product_id[id]=' + p._id + extra).set('x-spec-pass', 'test-spec-pass').set('X-Forwarded-For', ip()).then((r) => r.body);
+				expect(await nested('&afit_paid=100&ref=a')).toEqual(ok);
+				expect((await nested('&afit_paid=100&ref=a')).error).toMatch(USED);
+				expect((await nested('&afit_paid=100&ref=b')).error).toMatch(TOO_MUCH);
+				expect((await q('&afit_paid=100')).error).toMatch(ALREADY);
+				expect((await ledger({ user: 'alice', reward_activity: 'Refund Product' })).map((r) => r.product_id)).toEqual([String(p._id)]);
+			});
+
+			test('an order without a usable price has no limit, but still needs a ref to pay again', async () => {
+				await order(undefined);
+				expect(await q('&afit_paid=5')).toEqual(ok);
+				expect((await q('&afit_paid=5')).error).toMatch(ALREADY);
+				expect(await q('&afit_paid=50&ref=x')).toEqual(ok);
+				expect(await bal('alice')).toBe(55);
+			});
+
+			test.each([['small', (h) => h], ['capital', (h) => h.toUpperCase()]])('stops at a refund from before refund_key (id in %s letters)', async (_n, form) => {
+				await db.collection('token_transactions').insertOne({ user: 'alice', reward_activity: 'Refund Product', product_id: form(String(p._id)), token_count: 5 });
+				const o = await order(30);
+				expect((await q('&afit_paid=5')).error).toMatch(EARLIER);
+				expect((await q('&afit_paid=5&trx_id=' + o)).error).toMatch(EARLIER);
+				expect(await q('&afit_paid=5&ref=checked')).toEqual(ok);
+				expect(await bal('alice')).toBe(5);
+			});
+		});
+
+		test('/cancelAFITBuy takes one amount back once, a new ref allows a further one', async () => {
+			await setBal('alice', 100);
+			const q = (extra) => request(app).get('/cancelAFITBuy?specPass=test-spec-pass&user=alice&afit=20' + extra).set('X-Forwarded-For', ip()).then((r) => r.body);
+			const many = await Promise.all([1, 2, 3].map(() => q('')));
+			expect(many.filter((r) => r.status === 'success')).toHaveLength(1);
+			expect((await q('')).error).toMatch(/already taken back/);
+			expect(await q('&ref=b')).toEqual({ status: 'success' });
+			expect((await q('&ref=b')).error).toMatch(/ref was already used/);
+			expect((await request(app).get('/cancelAFITBuy?specPass=test-spec-pass&user=alice&afit=5&ref=b').set('X-Forwarded-For', ip())).body.error).toMatch(/ref was already used/);
+			expect((await q('&ref=a%20b')).error).toBe('Invalid ref');
+			expect(await bal('alice')).toBe(60);
+		});
+
 		test('/cancelOutdatedAfitSteemExchange refunds each overdue exchange exactly once', async () => {
 			await setBal('alice', 0);
 			const old = new Date(Date.now() - 400 * 24 * 3600 * 1000);

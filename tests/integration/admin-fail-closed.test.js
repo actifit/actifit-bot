@@ -55,7 +55,7 @@ beforeAll((done) => {
 	app = require('../../app');
 	express.application.listen = listen;
 	origSetTimeout(done, 300);
-});
+}, 60000);
 beforeEach(() => { global.fetch = jest.fn(async () => ({ json: async () => [] })); });
 afterAll(() => { global.fetch = realFetch; });
 

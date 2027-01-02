@@ -344,11 +344,12 @@ async function fetchOneAccount(chainLnk, account_name, label, outcome){
 	// This lookup used to be unbounded and unguarded: a stalled node hung the login
 	// request forever, and a node answering 200 OK with result: null threw
 	// "Cannot read properties of null (reading '0')" and killed the API process.
-	let acct = await fetchOneAccount(chainLnk, username, 'validateAccountLogin');
+	const outcome = {};
+	let acct = await fetchOneAccount(chainLnk, username, 'validateAccountLogin', outcome);
 	if (!acct || !acct.posting || !acct.posting.key_auths || !acct.posting.key_auths.length){
-		// node problem, not a bad password - fail fast rather than hanging the request
-		console.log('validateAccountLogin: no usable account data for ' + username + ' (node issue?)');
-		return {result: false, node_error: true};
+		// node_error: a node problem, not a bad password; without it the account does not exist
+		console.log('validateAccountLogin: no usable account data for ' + username + (outcome.failed ? ' (node issue)' : ''));
+		return outcome.failed ? {result: false, node_error: true} : {result: false};
 	}
 	let pub_pkey = acct.posting.key_auths[0][0];
 	try{

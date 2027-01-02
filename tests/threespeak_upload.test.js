@@ -301,3 +301,42 @@ describe('linkPendingUploads', () => {
 		expect(none).toEqual({ checked: 0, linked: 0, failed: 0 });
 	});
 });
+
+describe('createLinker', () => {
+	let spy;
+	beforeEach(() => { spy = jest.spyOn(console, 'log').mockImplementation(() => {}); });
+	afterEach(() => spy.mockRestore());
+
+	test('one run at a time; the next call after it runs again', async () => {
+		const waiting = [];
+		const link = jest.fn(() => new Promise((r) => waiting.push(r)));
+		const run = tu.createLinker(link);
+		const first = run();
+		await run(); await run();
+		expect(link).toHaveBeenCalledTimes(1);
+		waiting[0]({ linked: 0, failed: 0 });
+		await first;
+		expect(spy).not.toHaveBeenCalled();
+		const second = run();
+		expect(link).toHaveBeenCalledTimes(2);
+		waiting[1]({ linked: 1, failed: 0 });
+		await second;
+		expect(spy).toHaveBeenCalledWith('3speak linker: {"linked":1,"failed":0}');
+	});
+
+	test('a failed run is logged and does not stop the next one', async () => {
+		const link = jest.fn().mockRejectedValueOnce(new Error('db down')).mockResolvedValue({ linked: 0, failed: 0 });
+		const run = tu.createLinker(link);
+		await run();
+		expect(spy).toHaveBeenCalledWith('3speak linker: db down');
+		await run();
+		expect(link).toHaveBeenCalledTimes(2);
+	});
+
+	// app.js calls it from its own 5-minute job: a timer of its own would add one more each time
+	test('app.js starts no timer for it', () => {
+		const app = require('fs').readFileSync(require('path').join(__dirname, '../app.js'), 'utf8');
+		expect(app.match(/link3SpeakUploads\(\);/g)).toHaveLength(1);
+		expect(app).not.toMatch(/setInterval\((run|link3SpeakUploads)/);
+	});
+});
